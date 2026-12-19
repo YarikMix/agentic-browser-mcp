@@ -13,8 +13,6 @@ import {PageNetworkOverrides} from '../src/network/PageNetworkOverrides.js';
 import {zod} from '../src/third_party/index.js';
 import {getNetworkRequest, listNetworkRequests} from '../src/tools/network.js';
 
-import {serverHooks} from './server.js';
-import {withMcpContext} from './utils.js';
 import {
   fetchResult,
   pageAt,
@@ -22,6 +20,8 @@ import {
   withOverrideBrowser,
   type OverrideClient,
 } from './network/overrideTestHarness.js';
+import {serverHooks} from './server.js';
+import {withMcpContext} from './utils.js';
 
 describe('network overrides observation gate', () => {
   const server = serverHooks();

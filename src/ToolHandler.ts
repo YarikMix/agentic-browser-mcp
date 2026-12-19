@@ -11,8 +11,8 @@ import type {ParsedArguments} from './config/mcp-options.js';
 import type {ReadonlyServerConfig} from './config/ServerConfig.js';
 import type {McpContext} from './McpContext.js';
 import type {McpPage} from './McpPage.js';
-import {redactOwnershipTokens} from './ownership/redactTokens.js';
 import type {McpResponse, DataFormat} from './McpResponse.js';
+import {redactOwnershipTokens} from './ownership/redactTokens.js';
 import {ClearcutLogger} from './telemetry/ClearcutLogger.js';
 import type {Browser} from './third_party/browser.js';
 import {

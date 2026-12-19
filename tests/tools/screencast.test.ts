@@ -12,7 +12,6 @@ import os from 'node:os';
 import path from 'node:path';
 import {describe, it} from 'node:test';
 import {runInNewContext} from 'node:vm';
-
 import sinon from 'sinon';
 
 import {ConfigLocator} from '../../src/config/ConfigLocator.js';

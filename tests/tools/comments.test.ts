@@ -8,7 +8,6 @@
 import assert from 'node:assert';
 import {describe, it} from 'node:test';
 import {runInNewContext} from 'node:vm';
-
 import sinon from 'sinon';
 
 import {DevToolsCommentBridge} from '../../src/devtools/DevToolsCommentBridge.js';

@@ -5,15 +5,13 @@
  * Изменено в независимом форке agentic-browser-mcp.
  */
 
+import {GoogleGenAI, mcpToTool} from '@google/genai';
+import {Client} from '@modelcontextprotocol/client';
+import {StdioClientTransport} from '@modelcontextprotocol/client/stdio';
 import fs from 'node:fs';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {parseArgs} from 'node:util';
-
-import {GoogleGenAI, mcpToTool} from '@google/genai';
-
-import {Client} from '@modelcontextprotocol/client';
-import {StdioClientTransport} from '@modelcontextprotocol/client/stdio';
 
 import {TestServer} from '../../out/Default/gen/for_agents/tests/server.js';
 

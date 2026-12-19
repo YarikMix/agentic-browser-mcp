@@ -27,10 +27,9 @@ import './setupDevTools.js';
 
 import {ChildProcess} from 'node:child_process';
 import {PassThrough} from 'node:stream';
-
-import {BrowserManager} from '../src/BrowserManager.js';
 import sinon from 'sinon';
 
+import {BrowserManager} from '../src/BrowserManager.js';
 import type {ParsedArguments} from '../src/config/mcp-options.js';
 import {ServerConfig} from '../src/config/ServerConfig.js';
 import type {TargetUniverse} from '../src/devtools/DevtoolsUtils.js';
@@ -38,10 +37,8 @@ import {McpContext} from '../src/McpContext.js';
 import {McpPage} from '../src/McpPage.js';
 import {McpResponse} from '../src/McpResponse.js';
 import {McpWorker, type WorkerType} from '../src/McpWorker.js';
-import {TabOwnershipContext} from '../src/TabOwnershipContext.js';
-import {TabSession} from '../src/ownership/TabSession.js';
 import {TabRegistry} from '../src/ownership/TabRegistry.js';
-import {TaskRunner, type TaskQueue} from '../src/utils/TaskRunner.js';
+import {TabSession} from '../src/ownership/TabSession.js';
 import type {
   DuplicateStringGroup,
   HeapSnapshotAggregate,
@@ -52,7 +49,7 @@ import type {
   HeapSnapshotDiff,
   HeapSnapshotDiffObject,
 } from '../src/processors/HeapSnapshotManager.js';
-import type {Result, RunnerResult} from '../src/third_party/index.js';
+import {TabOwnershipContext} from '../src/TabOwnershipContext.js';
 import {
   Accessibility,
   CdpBrowser,
@@ -90,6 +87,8 @@ import {
   type Realm,
   type SerializedAXNode,
 } from '../src/third_party/browser.js';
+import type {Result, RunnerResult} from '../src/third_party/index.js';
+import {TaskRunner, type TaskQueue} from '../src/utils/TaskRunner.js';
 
 export type MockPuppeteerPage = sinon.SinonStubbedInstance<Page> & {
   webmcp: sinon.SinonStubbedInstance<WebMCP>;
@@ -443,7 +442,8 @@ export class MockTarget extends Target {
   override close(): Promise<void> {
     throw new Error('Not implemented');
   }
-  _getTargetInfo(): Protocol.Target.TargetInfo {
+  // Puppeteer обращается к этому методу по точному имени.
+  ['_getTargetInfo'](): Protocol.Target.TargetInfo {
     throw new Error('Not implemented');
   }
 }

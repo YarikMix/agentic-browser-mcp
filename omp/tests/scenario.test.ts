@@ -4,14 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {groupMCPNamespaces} from '@oh-my-pi/pi-coding-agent/mcp/eval-namespaces';
+import {test} from 'bun:test';
 import assert from 'node:assert/strict';
 import {mkdir, readFile, rm, writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {test} from 'bun:test';
-import {groupMCPNamespaces} from '@oh-my-pi/pi-coding-agent/mcp/eval-namespaces';
+
 import {registerBrowserTools} from '../extension.mjs';
 import {runScenario as unstampedScenario} from '../scenario.mjs';
+
 import {
   agentFixture,
   fixture,

@@ -10,6 +10,7 @@ import path from 'node:path';
 import {describe, it} from 'node:test';
 
 import {probePlugin} from '../../marketplace/lib/probe.mjs';
+
 import {installation, version} from './installations.js';
 
 describe('isolated plugin stdio probe', () => {

@@ -10,13 +10,15 @@ import path from 'node:path';
 import {describe, it} from 'node:test';
 
 import {McpResponse} from '../src/McpResponse.js';
-import {cookieDeleteSchema} from '../src/network/Cookies.js';
-import type {CookieDeleteInput} from '../src/network/Cookies.js';
+import {
+  cookieDeleteSchema,
+  type CookieDeleteInput,
+} from '../src/network/Cookies.js';
 import {listCookies, deleteCookies} from '../src/tools/cookies.js';
 import {flushLogs, logger, saveLogsToFile} from '../src/utils/logger.js';
 
-import {serverHooks} from './server.js';
 import {createMockServerConfig} from './mocks.js';
+import {serverHooks} from './server.js';
 import {createTempDir, withMcpContext} from './utils.js';
 
 describe('isolated Chrome cookie acceptance', () => {

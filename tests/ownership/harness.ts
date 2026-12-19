@@ -4,14 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {Client} from '@modelcontextprotocol/client';
+import {StdioClientTransport} from '@modelcontextprotocol/client/stdio';
 import assert from 'node:assert';
 import {randomUUID} from 'node:crypto';
 import {once} from 'node:events';
 import net from 'node:net';
 import path from 'node:path';
-
-import {Client} from '@modelcontextprotocol/client';
-import {StdioClientTransport} from '@modelcontextprotocol/client/stdio';
 import type {Browser, Page} from 'puppeteer';
 
 import {createTempDir, withBrowser} from '../utils.js';

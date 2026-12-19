@@ -12,7 +12,6 @@ import type {ParsedArguments} from '../src/config/mcp-options.js';
 import type {TargetUniverse} from '../src/devtools/DevtoolsUtils.js';
 import {ConsoleFormatter} from '../src/formatters/ConsoleFormatter.js';
 import type {McpContext} from '../src/McpContext.js';
-import type {PageOwnershipView} from '../src/tools/ToolDefinition.js';
 import {McpResponse, type DataFormat} from '../src/McpResponse.js';
 import {
   parseRawTraceBuffer,
@@ -29,6 +28,7 @@ import {
   newPage,
   selectPage,
 } from '../src/tools/pages.js';
+import type {PageOwnershipView} from '../src/tools/ToolDefinition.js';
 import type {TextSnapshotNode} from '../src/types.js';
 import {parseByteSizeRange} from '../src/utils/bytes.js';
 

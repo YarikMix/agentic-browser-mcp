@@ -5,17 +5,17 @@
 import {Client, type ClientCapabilities} from '@modelcontextprotocol/client';
 import {StdioClientTransport} from '@modelcontextprotocol/client/stdio';
 import assert from 'node:assert';
-import {getOffByDefaultCategories} from '../src/config/category-options.js';
-import {createTools} from '../src/tools/tools.js';
-import {createMockParsedArguments} from './mocks.js';
-import type {ToolCategory} from '../src/tools/categories.js';
 import os from 'node:os';
 import path from 'node:path';
 import {describe, it} from 'node:test';
 import {pathToFileURL} from 'node:url';
 
+import {getOffByDefaultCategories} from '../src/config/category-options.js';
 import type {TextContent} from '../src/third_party/index.js';
+import type {ToolCategory} from '../src/tools/categories.js';
+import {createTools} from '../src/tools/tools.js';
 
+import {createMockParsedArguments} from './mocks.js';
 import {
   createTempDir,
   getExecutablePath,

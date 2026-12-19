@@ -4,10 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
-import {createHash} from 'node:crypto';
 
 const root = process.argv[2];
 const trace = path.join(root, 'calls.jsonl');

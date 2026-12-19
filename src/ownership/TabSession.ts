@@ -7,6 +7,12 @@
 import {randomBytes, randomUUID} from 'node:crypto';
 
 import {
+  ownershipHash,
+  ownershipStoreError,
+  type FileLease,
+} from './FileLocks.js';
+import type {OwnershipStore} from './OwnershipStore.js';
+import {
   defaultStateDirectory,
   loadState,
   resolveClientKey,
@@ -14,15 +20,11 @@ import {
   SessionStateError,
   type ClientKey,
 } from './session-state.mjs';
-
-import {ownershipHash, ownershipStoreError} from './FileLocks.js';
-import type {FileLease} from './FileLocks.js';
-import type {OwnershipStore} from './OwnershipStore.js';
-import {OwnershipError} from './types.js';
-import type {
-  SessionBootstrapResult,
-  SessionInfo,
-  SessionRecord,
+import {
+  OwnershipError,
+  type SessionBootstrapResult,
+  type SessionInfo,
+  type SessionRecord,
 } from './types.js';
 
 interface PreviousSession {

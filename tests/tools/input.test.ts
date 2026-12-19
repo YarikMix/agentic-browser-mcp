@@ -7,10 +7,10 @@ import {describe, it} from 'node:test';
 import sinon from 'sinon';
 
 import {McpResponse} from '../../src/McpResponse.js';
-import {ToolHandler} from '../../src/ToolHandler.js';
 import {TextSnapshot} from '../../src/TextSnapshot.js';
 import {TimeoutError} from '../../src/third_party/browser.js';
 import {zod} from '../../src/third_party/index.js';
+import {ToolHandler} from '../../src/ToolHandler.js';
 import {
   click,
   hover,

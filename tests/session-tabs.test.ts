@@ -4,21 +4,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {Client} from '@modelcontextprotocol/client';
+import {StdioClientTransport} from '@modelcontextprotocol/client/stdio';
 import assert from 'node:assert';
-import fs from 'node:fs/promises';
 import {once} from 'node:events';
+import fs from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import {describe, it} from 'node:test';
-
-import {Client} from '@modelcontextprotocol/client';
-import {StdioClientTransport} from '@modelcontextprotocol/client/stdio';
 import type {Browser, Page} from 'puppeteer';
 
 import {OwnershipStore} from '../src/ownership/OwnershipStore.js';
-import {VERSION} from '../src/version.js';
-import {zod} from '../src/third_party/index.js';
 import {loadState, resolveClientKey} from '../src/ownership/session-state.mjs';
+import {zod} from '../src/third_party/index.js';
+import {VERSION} from '../src/version.js';
 
 import {
   withOwnershipBrowser,

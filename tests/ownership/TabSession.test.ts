@@ -10,17 +10,16 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {describe, it} from 'node:test';
 import {promisify} from 'node:util';
-
 import sinon from 'sinon';
 
 import {OwnershipStore} from '../../src/ownership/OwnershipStore.js';
-import {TabSession} from '../../src/ownership/TabSession.js';
-import {OwnershipError} from '../../src/ownership/types.js';
 import {
   loadState,
   resolveClientKey,
   saveState,
 } from '../../src/ownership/session-state.mjs';
+import {TabSession} from '../../src/ownership/TabSession.js';
+import {OwnershipError} from '../../src/ownership/types.js';
 import {createTempDir} from '../utils.js';
 
 import {createSessionPair, hash, startWorker} from './utils.js';

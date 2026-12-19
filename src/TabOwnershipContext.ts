@@ -4,16 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type {TabSession} from './ownership/TabSession.js';
 import type {TabRegistry} from './ownership/TabRegistry.js';
-import {OwnershipError} from './ownership/types.js';
-import type {
-  OwnershipCommand,
-  OwnershipResult,
-  SessionInfo,
-  SessionBootstrapResult,
-  TabKey,
-  TabOwnership,
+import type {TabSession} from './ownership/TabSession.js';
+import {
+  OwnershipError,
+  type OwnershipCommand,
+  type OwnershipResult,
+  type SessionInfo,
+  type SessionBootstrapResult,
+  type TabKey,
+  type TabOwnership,
 } from './ownership/types.js';
 
 export class TabOwnershipContext {

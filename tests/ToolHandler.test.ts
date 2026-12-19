@@ -4,8 +4,8 @@
 
 import assert from 'node:assert';
 import {ChildProcess, spawn} from 'node:child_process';
-import {readFile} from 'node:fs/promises';
 import {getEventListeners} from 'node:events';
+import {readFile} from 'node:fs/promises';
 import path from 'node:path';
 import {afterEach, describe, it} from 'node:test';
 import {pathToFileURL} from 'node:url';
@@ -16,13 +16,15 @@ import {ConfigParser} from '../src/config/ConfigParser.js';
 import {McpContext} from '../src/McpContext.js';
 import {McpPage} from '../src/McpPage.js';
 import {McpResponse, type DataFormat} from '../src/McpResponse.js';
-import {SlimMcpResponse} from '../src/SlimMcpResponse.js';
 import {ownershipStoreError} from '../src/ownership/FileLocks.js';
 import {OwnershipError} from '../src/ownership/types.js';
+import {HeapSnapshotManager} from '../src/processors/HeapSnapshotManager.js';
+import {SlimMcpResponse} from '../src/SlimMcpResponse.js';
 import {ClearcutLogger} from '../src/telemetry/ClearcutLogger.js';
 import {FilePersistence} from '../src/telemetry/persistence.js';
 import {McpClient, WatchdogMessageType} from '../src/telemetry/types.js';
 import {WatchdogClient} from '../src/telemetry/WatchdogClient.js';
+import {TimeoutError} from '../src/third_party/browser.js';
 import {
   ProtocolError,
   ProtocolErrorCode,
@@ -30,7 +32,6 @@ import {
 } from '../src/third_party/index.js';
 import {TOOL_CALL_TIMEOUT_MS, ToolHandler} from '../src/ToolHandler.js';
 import {ToolCategory} from '../src/tools/categories.js';
-import {managePageOwnership, newPage, selectPage} from '../src/tools/pages.js';
 import {emulate} from '../src/tools/emulation.js';
 import {
   click,
@@ -40,6 +41,11 @@ import {
   pressKey,
   typeText,
 } from '../src/tools/input.js';
+import {mockNetwork, listNetworkRequests} from '../src/tools/network.js';
+import {managePageOwnership, newPage, selectPage} from '../src/tools/pages.js';
+import {screenshot} from '../src/tools/screenshot.js';
+import {evaluateScript} from '../src/tools/script.js';
+import {takeSnapshot, waitFor} from '../src/tools/snapshot.js';
 import {
   defineBrowserlessTool,
   definePageTool,
@@ -51,11 +57,10 @@ import {
   type ToolDefinition,
   type ToolConcurrency,
 } from '../src/tools/ToolDefinition.js';
-import {HeapSnapshotManager} from '../src/processors/HeapSnapshotManager.js';
-import {evaluateScript} from '../src/tools/script.js';
-import {executeWebMcpTool} from '../src/tools/webmcp.js';
-import {mockNetwork, listNetworkRequests} from '../src/tools/network.js';
 import {createTools} from '../src/tools/tools.js';
+import {executeWebMcpTool} from '../src/tools/webmcp.js';
+import {TaskRunner, type TaskQueue} from '../src/utils/TaskRunner.js';
+
 import {
   createMockMcpContext,
   createMockParsedArguments,
@@ -68,6 +73,7 @@ import {
   createMockDialog,
   createMockWebMCPTool,
 } from './mocks.js';
+import {createSessionPair} from './ownership/utils.js';
 import {
   createTempDir,
   createTestTabOwnership,
@@ -75,11 +81,6 @@ import {
   settle,
   withMcpContext,
 } from './utils.js';
-import {TaskRunner, type TaskQueue} from '../src/utils/TaskRunner.js';
-import {createSessionPair} from './ownership/utils.js';
-import {screenshot} from '../src/tools/screenshot.js';
-import {takeSnapshot, waitFor} from '../src/tools/snapshot.js';
-import {TimeoutError} from '../src/third_party/browser.js';
 
 describe('ToolHandler', () => {
   for (const name of ['list_cookies', 'delete_cookies']) {

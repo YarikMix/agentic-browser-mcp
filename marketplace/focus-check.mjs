@@ -3,6 +3,7 @@
 // Запуск: node focus-check.mjs <путь к out/Default/gen/src/bin/chrome-devtools-mcp.js>
 // Код 0 — схема без background/bringToFront, лишний параметр отклонён, окно браузера не вышло вперёд.
 import {execSync, spawn} from 'node:child_process';
+import {log} from 'node:console';
 import readline from 'node:readline';
 
 const BIN = process.argv[2];
@@ -80,8 +81,8 @@ try {
 
   const strict = await call('new_page', {url: MARK, background: false});
   checks.push(['new_page с background: false отклонён', rejected(strict)]);
-  console.log(`ответ на background: false → ${text(strict).split('\n')[0].slice(0, 160)}`);
-  if (!rejected(strict)) pageId = Number(text(strict).match(/(\d+): about:blank#bring-pages-to-front-check/)?.[1]) || undefined;
+  log(`ответ на background: false → ${text(strict).split('\n')[0].slice(0, 160)}`);
+  if (!rejected(strict)) {pageId = Number(text(strict).match(/(\d+): about:blank#bring-pages-to-front-check/)?.[1]) || undefined;}
 
   const before = front();
   const beforePid = frontPid();
@@ -90,21 +91,21 @@ try {
   await sleep(1500);
   const afterNewPage = front();
   pageId = Number(text(opened).match(/(\d+): about:blank#bring-pages-to-front-check/)?.[1]) || undefined;
-  if (!pageId) throw new Error(`не нашёл свою вкладку в ответе new_page:\n${text(opened)}`);
+  if (!pageId) {throw new Error(`не нашёл свою вкладку в ответе new_page:\n${text(opened)}`);}
   await call('select_page', {pageId});
   await sleep(1500);
   const afterSelect = front();
 
-  console.log(`передний план до:             ${before}`);
-  console.log(`после new_page:               ${afterNewPage}`);
-  console.log(`после select_page:            ${afterSelect}`);
+  log(`передний план до:             ${before}`);
+  log(`после new_page:               ${afterNewPage}`);
+  log(`после select_page:            ${afterSelect}`);
   checks.push(['окно не вышло вперёд после new_page', afterNewPage === before]);
   checks.push(['окно не вышло вперёд после select_page', afterSelect === before]);
 } finally {
-  if (pageId) await call('close_page', {pageId}).catch(() => {});
+  if (pageId) {await call('close_page', {pageId}).catch(() => {});}
   child.kill();
 }
-for (const [name, ok] of checks) console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}`);
+for (const [name, ok] of checks) {log(`${ok ? 'OK  ' : 'FAIL'} ${name}`);}
 const ok = checks.length === 6 && checks.every(([, v]) => v);
-console.log(ok ? 'PASS' : 'FAIL');
+log(ok ? 'PASS' : 'FAIL');
 process.exit(ok ? 0 : 1);

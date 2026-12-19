@@ -9,13 +9,14 @@ import assert from 'node:assert/strict';
 import {afterEach, describe, it, mock} from 'node:test';
 import util from 'node:util';
 import sinon from 'sinon';
-import {BrowserContext, type Cookie} from '../../src/third_party/browser.js';
+
 import {
   cookieListSchema,
   cookieDeleteSchema,
   listCookies,
   deleteCookies,
 } from '../../src/network/Cookies.js';
+import {BrowserContext, type Cookie} from '../../src/third_party/browser.js';
 
 const ordinary: Cookie = {
   name: 'solution429',

@@ -3,6 +3,7 @@
 
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+
 import {runDoctor} from './doctor/doctor.mjs';
 import {renderJson, renderText} from './doctor/report.mjs';
 import {DoctorSystem} from './doctor/system.mjs';
@@ -28,14 +29,14 @@ export function parseArgs(argv) {
   const options = {help: false, json: false, repair: false, pluginRoot: defaultRoot};
   for (let index = 0; index < argv.length; index++) {
     const arg = argv[index];
-    if (arg === '--help') options.help = true;
-    else if (arg === '--json') options.json = true;
-    else if (arg === '--repair') options.repair = true;
+    if (arg === '--help') {options.help = true;}
+    else if (arg === '--json') {options.json = true;}
+    else if (arg === '--repair') {options.repair = true;}
     else if (arg === '--plugin-root') {
       const value = argv[++index];
-      if (!value?.trim() || value.startsWith('-')) throw new Error('У --plugin-root должен быть непустой аргумент пути.');
+      if (!value?.trim() || value.startsWith('-')) {throw new Error('У --plugin-root должен быть непустой аргумент пути.');}
       options.pluginRoot = path.resolve(value);
-    } else throw new Error('Неизвестный аргумент или лишний позиционный параметр.');
+    } else {throw new Error('Неизвестный аргумент или лишний позиционный параметр.');}
   }
   return options;
 }
@@ -64,7 +65,7 @@ export async function main(argv, {
     const message = 'Ошибка аргументов: используйте --help; --plugin-root требует непустого пути, позиционные параметры не поддерживаются.';
     if (argv.includes('--json')) {
       writeOut(`${renderJson(failure(defaultRoot, false, 'cli_arguments_invalid', message, 2))}\n`);
-    } else writeErr(`${message}\n`);
+    } else {writeErr(`${message}\n`);}
     return 2;
   }
   if (args.help) {
@@ -76,7 +77,7 @@ export async function main(argv, {
     report = await diagnose({pluginRoot: args.pluginRoot, repair: args.repair}, {
       system: new DoctorSystem(),
       ...doctorOptions,
-      onNotice: message => {if (!args.json) writeErr(`${message}\n`);},
+      onNotice: message => {if (!args.json) {writeErr(`${message}\n`);}},
     });
   } catch {
     report = failure(args.pluginRoot, args.repair, 'doctor_internal_error', 'Не удалось завершить диагностику; подробности внутренних ошибок скрыты.', 1);
@@ -85,4 +86,4 @@ export async function main(argv, {
   return report.exitCode;
 }
 
-if (import.meta.main) process.exitCode = await main(process.argv.slice(2));
+if (import.meta.main) {process.exitCode = await main(process.argv.slice(2));}

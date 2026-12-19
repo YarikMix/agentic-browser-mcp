@@ -15,18 +15,6 @@ import type {
 } from '../formatters/HeapSnapshotFormatter.js';
 import type {McpWorker} from '../McpWorker.js';
 import type {
-  NetworkOverride,
-  NetworkMockFilter,
-  NetworkMockInput,
-} from '../NetworkOverrideManager.js';
-import type {
-  OwnershipCommand,
-  OwnershipResult,
-  OwnershipErrorCode,
-  SessionInfo,
-  SessionBootstrapResult,
-} from '../ownership/types.js';
-import type {
   CookieListInput,
   CookieDeleteInput,
   CookieListing,
@@ -39,6 +27,18 @@ import type {
   OverrideRemoveResult,
   OverrideClearResult,
 } from '../network/NetworkOverrideRule.js';
+import type {
+  NetworkOverride,
+  NetworkMockFilter,
+  NetworkMockInput,
+} from '../NetworkOverrideManager.js';
+import type {
+  OwnershipCommand,
+  OwnershipResult,
+  OwnershipErrorCode,
+  SessionInfo,
+  SessionBootstrapResult,
+} from '../ownership/types.js';
 import type {
   HeapSnapshotAggregateData,
   HeapSnapshotDiff,

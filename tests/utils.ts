@@ -8,28 +8,25 @@
 import './setupDevTools.js';
 
 import assert from 'node:assert';
-import crypto, {randomUUID} from 'node:crypto';
 import {spawn, type ChildProcess} from 'node:child_process';
+import crypto, {randomUUID} from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {after, type TestContext} from 'node:test';
-
 import sinon from 'sinon';
 
 import type {ParsedArguments} from '../src/config/mcp-options.js';
 import {stopDaemon} from '../src/daemon/client.js';
 import {isDaemonRunning} from '../src/daemon/utils.js';
 import {McpContext, type McpContextOptions} from '../src/McpContext.js';
-import {TabOwnershipContext} from '../src/TabOwnershipContext.js';
-import {OwnershipStore} from '../src/ownership/OwnershipStore.js';
-import {TabSession} from '../src/ownership/TabSession.js';
-import {TabRegistry} from '../src/ownership/TabRegistry.js';
 import {McpResponse} from '../src/McpResponse.js';
+import {OwnershipStore} from '../src/ownership/OwnershipStore.js';
+import {TabRegistry} from '../src/ownership/TabRegistry.js';
+import {TabSession} from '../src/ownership/TabSession.js';
 import {HeapSnapshotManager} from '../src/processors/HeapSnapshotManager.js';
-import {TaskRunner} from '../src/utils/TaskRunner.js';
+import {TabOwnershipContext} from '../src/TabOwnershipContext.js';
 import {TextSnapshot} from '../src/TextSnapshot.js';
-import type {CallToolResult} from '../src/third_party/index.js';
 import {
   BrowserEnum,
   computeExecutablePath,
@@ -46,8 +43,10 @@ import {
   type Protocol,
   type Target,
 } from '../src/third_party/browser.js';
-import {stableIdSymbol} from '../src/utils/id.js';
+import type {CallToolResult} from '../src/third_party/index.js';
 import {getTempFilePath} from '../src/utils/files.js';
+import {stableIdSymbol} from '../src/utils/id.js';
+import {TaskRunner} from '../src/utils/TaskRunner.js';
 
 import {
   createMockTabOwnershipContext,

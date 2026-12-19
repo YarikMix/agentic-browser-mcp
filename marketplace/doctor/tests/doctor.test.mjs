@@ -5,8 +5,10 @@ import assert from 'node:assert/strict';
 import {stat} from 'node:fs/promises';
 import path from 'node:path';
 import {beforeEach, test} from 'node:test';
-import {DoctorSystem} from '../system.mjs';
+
 import {runDoctor} from '../doctor.mjs';
+import {DoctorSystem} from '../system.mjs';
+
 import {closedPort, deferredService, httpService, stdioPlugin} from './fixtures.mjs';
 
 const home = '/Users/doctor test';
@@ -34,10 +36,10 @@ beforeEach(t => {
   t.mock.method(system, 'home', () => home);
   t.mock.method(system, 'isExecutable', async () => true);
   t.mock.method(system, 'run', async (file, args) => {
-    if (file === '/usr/bin/plutil') return output(JSON.stringify({Label: 'local.chrome-agents', ProgramArguments: [launcher], AbandonProcessGroup: true}));
-    if (file === '/usr/bin/pgrep') return scenario.processes?.shift() ?? output('', 1);
-    if (file === '/bin/launchctl' && args[0] === 'print') return scenario.jobs?.shift() ?? output(stopped);
-    if (file === '/bin/launchctl' && args[0] === 'kickstart') return scenario.kickstart ?? output();
+    if (file === '/usr/bin/plutil') {return output(JSON.stringify({Label: 'local.chrome-agents', ProgramArguments: [launcher], AbandonProcessGroup: true}));}
+    if (file === '/usr/bin/pgrep') {return scenario.processes?.shift() ?? output('', 1);}
+    if (file === '/bin/launchctl' && args[0] === 'print') {return scenario.jobs?.shift() ?? output(stopped);}
+    if (file === '/bin/launchctl' && args[0] === 'kickstart') {return scenario.kickstart ?? output();}
     throw new Error('Unexpected diagnostic command');
   });
 });
@@ -182,7 +184,7 @@ for (const tcp of [false, true]) {
     assert.equal(report.repair.attempted, false);
     assert.equal(report.exitCode, tcp ? 1 : 0);
     assert.ok(checks(report, 'recheck').some(check => check.code === (tcp ? 'port_occupied' : 'mcp_call_ok')));
-    if (!tcp) assert.equal((await plugin.read('messages.json')).filter(message => message.method === 'tools/call').length, 1);
+    if (!tcp) {assert.equal((await plugin.read('messages.json')).filter(message => message.method === 'tools/call').length, 1);}
   });
 }
 

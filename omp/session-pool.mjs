@@ -4,14 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import fs from 'node:fs/promises';
-import {constants} from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import {randomUUID} from 'node:crypto';
-import {isDeepStrictEqual} from 'node:util';
 import {isJsonSchemaValueValid} from '@oh-my-pi/pi-ai/utils/schema';
-import {publicTools} from './catalog.mjs';
+import {customToolToDefinition} from '@oh-my-pi/pi-coding-agent';
 import {
   callTool,
   connectToServer,
@@ -19,8 +13,15 @@ import {
   listTools,
   MCPTool,
 } from '@oh-my-pi/pi-coding-agent/mcp';
-import {customToolToDefinition} from '@oh-my-pi/pi-coding-agent';
 import {untilAborted} from '@oh-my-pi/pi-utils';
+import {randomUUID} from 'node:crypto';
+import {constants} from 'node:fs';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {isDeepStrictEqual} from 'node:util';
+
+import {publicTools} from './catalog.mjs';
 
 const native = {
   callTool,

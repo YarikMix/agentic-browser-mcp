@@ -4,10 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {Client} from '@modelcontextprotocol/client';
 import assert from 'node:assert/strict';
 import {describe, it} from 'node:test';
-
-import {Client} from '@modelcontextprotocol/client';
 import sinon from 'sinon';
 
 import {OwnershipResources} from './harness.js';

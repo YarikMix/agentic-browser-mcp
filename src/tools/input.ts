@@ -3,18 +3,18 @@
 // found in the LICENSE file.
 
 import type {ParsedArguments} from '../config/mcp-options.js';
-import {loadBrowser, zod} from '../third_party/index.js';
 import type {
   ElementHandle,
   KeyInput,
   MouseClickOptions,
 } from '../third_party/browser.js';
+import {loadBrowser, zod} from '../third_party/index.js';
 import type {TextSnapshotNode} from '../types.js';
+import {validateBackgroundPopupUrl} from '../utils/backgroundPopup.js';
 import {parseKey, throwIfInvalidKey} from '../utils/keyboard.js';
 import {logger} from '../utils/logger.js';
 import {raceWithSignal} from '../utils/raceWithSignal.js';
 import type {WaitForEventsResult} from '../utils/WaitForHelper.js';
-import {validateBackgroundPopupUrl} from '../utils/backgroundPopup.js';
 import {zodTransform} from '../utils/zod.js';
 
 import {ToolCategory} from './categories.js';

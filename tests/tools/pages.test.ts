@@ -8,9 +8,11 @@
 import assert from 'node:assert';
 import path from 'node:path';
 import {describe, it} from 'node:test';
-
 import sinon from 'sinon';
 
+import type {OwnershipCommand} from '../../src/ownership/types.js';
+import type {Dialog} from '../../src/third_party/browser.js';
+import {zod} from '../../src/third_party/index.js';
 import {
   listPages,
   newPage,
@@ -21,11 +23,14 @@ import {
   handleDialog,
   getTabId,
 } from '../../src/tools/pages.js';
-import type {Dialog} from '../../src/third_party/browser.js';
-import {zod} from '../../src/third_party/index.js';
-import {createTools} from '../../src/tools/tools.js';
 import type {ToolDefinition} from '../../src/tools/ToolDefinition.js';
-import type {OwnershipCommand} from '../../src/ownership/types.js';
+import {createTools} from '../../src/tools/tools.js';
+import {
+  createHandlerMocks,
+  createMockDialog,
+  createMockMcpPage,
+  createMockParsedArguments,
+} from '../mocks.js';
 import {
   assertNoServiceWorkerReported,
   getTextContent,
@@ -34,12 +39,6 @@ import {
   stabilizeResponseOutput,
   stabilizeStructuredContent,
 } from '../utils.js';
-import {
-  createHandlerMocks,
-  createMockDialog,
-  createMockMcpPage,
-  createMockParsedArguments,
-} from '../mocks.js';
 
 const EXTENSION_SW_PATH = path.resolve('tests/tools/fixtures/extension-sw');
 const EXTENSION_PATH = path.resolve('tests/tools/fixtures/extension');

@@ -11,23 +11,28 @@ import os from 'node:os';
 import path from 'node:path';
 import {afterEach, describe, it} from 'node:test';
 import {pathToFileURL} from 'node:url';
-
 import sinon from 'sinon';
 
 import {UncaughtError} from '../src/collectors/PageCollector.js';
 import {ExtensionItemStore} from '../src/collectors/ServiceWorkerCollector.js';
+import type {ParsedArguments} from '../src/config/mcp-options.js';
+import type {ServerConfig} from '../src/config/ServerConfig.js';
 import {NetworkFormatter} from '../src/formatters/NetworkFormatter.js';
 import {McpContext} from '../src/McpContext.js';
-import {TabOwnershipContext} from '../src/TabOwnershipContext.js';
-import {OwnershipStore} from '../src/ownership/OwnershipStore.js';
-import {TabSession} from '../src/ownership/TabSession.js';
-import {TabRegistry} from '../src/ownership/TabRegistry.js';
-import {OwnershipError} from '../src/ownership/types.js';
 import {McpPage} from '../src/McpPage.js';
-import {NetworkOverrides} from '../src/network/NetworkOverrides.js';
 import type {NetworkOverrideInput} from '../src/network/NetworkOverrideRule.js';
+import {NetworkOverrides} from '../src/network/NetworkOverrides.js';
+import {OwnershipStore} from '../src/ownership/OwnershipStore.js';
+import {TabRegistry} from '../src/ownership/TabRegistry.js';
+import {TabSession} from '../src/ownership/TabSession.js';
+import {OwnershipError} from '../src/ownership/types.js';
 import {HeapSnapshotManager} from '../src/processors/HeapSnapshotManager.js';
-import {TaskRunner} from '../src/utils/TaskRunner.js';
+import {
+  parseRawTraceBuffer,
+  type TraceResult,
+  traceResultIsSuccess,
+} from '../src/processors/PerformanceTrace.js';
+import {TabOwnershipContext} from '../src/TabOwnershipContext.js';
 import {TextSnapshot} from '../src/TextSnapshot.js';
 import {
   type Browser,
@@ -40,16 +45,10 @@ import {
   type Target,
   TargetType,
 } from '../src/third_party/browser.js';
-import {
-  parseRawTraceBuffer,
-  type TraceResult,
-  traceResultIsSuccess,
-} from '../src/processors/PerformanceTrace.js';
 import {resolveCanonicalPath} from '../src/utils/files.js';
 import {stableIdSymbol} from '../src/utils/id.js';
+import {TaskRunner} from '../src/utils/TaskRunner.js';
 
-import type {ServerConfig} from '../src/config/ServerConfig.js';
-import type {ParsedArguments} from '../src/config/mcp-options.js';
 import {
   createMockExtension,
   createMockHTTPRequest,

@@ -3,12 +3,14 @@
 // Проверяет штатные аргументы OMP, адрес браузера заменён на заведомо пустой порт.
 // Проверяет обычный запуск, отсутствие ffmpeg, extraArgs и явный legacy recorder. Бинарник ffmpeg не нужен.
 // Запуск из корня репозитория: node marketplace/check-server.mjs. Код 0 — все проверки прошли.
+import {log} from 'node:console';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+
+import {OMP_RUNTIME_FILES} from './lib/omp-package.mjs';
 import {probeStdio, verifyRuntime, hasTool, toolProperty, hasHiddenFocus, hasNativeVideo, hasRightButton} from './lib/probe.mjs';
 import {inspectPlugin} from './lib/release-store.mjs';
-import {OMP_RUNTIME_FILES} from './lib/omp-package.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const PLUGIN = path.join(ROOT, 'plugins', 'chrome-devtools');
@@ -80,22 +82,22 @@ function hasCookieSchemas(tools) {
     if (tool?.annotations?.readOnlyHint !== readOnlyHint ||
         !strictObject(schema, ['pageId', 'domain', ...(readOnlyHint ? [] : ['selection'])]) ||
         schema.properties?.pageId?.type !== 'integer' || schema.properties.pageId.exclusiveMinimum !== 0 ||
-        schema.properties?.domain?.type !== 'string') return false;
-    if (readOnlyHint) continue;
+        schema.properties?.domain?.type !== 'string') {return false;}
+    if (readOnlyHint) {continue;}
     const variants = schema.properties.selection?.oneOf ?? schema.properties.selection?.anyOf;
-    if (!Array.isArray(variants) || variants.length !== 2) return false;
+    if (!Array.isArray(variants) || variants.length !== 2) {return false;}
     const one = variants.find(item => item.properties?.kind?.const === 'one');
     const all = variants.find(item => item.properties?.kind?.const === 'all');
     if (!strictObject(one, ['kind', 'name']) || one.properties?.name?.type !== 'string' ||
         one.properties?.path?.type !== 'string' ||
-        !strictObject(all, ['kind', 'confirmDomain']) || all.properties?.confirmDomain?.type !== 'string') return false;
+        !strictObject(all, ['kind', 'confirmDomain']) || all.properties?.confirmDomain?.type !== 'string') {return false;}
     const partitionVariants = one.properties.partitionKey?.anyOf;
     if (!Array.isArray(partitionVariants) || partitionVariants.length !== 2 ||
-        !partitionVariants.some(item => item.type === 'null')) return false;
+        !partitionVariants.some(item => item.type === 'null')) {return false;}
     const partition = partitionVariants.find(item => item.type === 'object');
     if (!strictObject(partition, ['sourceOrigin', 'hasCrossSiteAncestor']) ||
         partition.properties?.sourceOrigin?.type !== 'string' ||
-        partition.properties?.hasCrossSiteAncestor?.type !== 'boolean') return false;
+        partition.properties?.hasCrossSiteAncestor?.type !== 'boolean') {return false;}
   }
   return true;
 }
@@ -189,14 +191,14 @@ const runs = [
   ],
 ];
 
-console.log('— статические проверки');
+log('— статические проверки');
 const checks = [];
 for (const [name, ok] of staticChecks) {
   checks.push(ok);
-  console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}`);
+  log(`${ok ? 'OK  ' : 'FAIL'} ${name}`);
 }
 for (const [index, [title, env, verify]] of runs.entries()) {
-  console.log(`— ${title}`);
+  log(`— ${title}`);
   try {
     const r = await probeStdio(PLUGIN, args, 30000, {
       env,
@@ -205,15 +207,15 @@ for (const [index, [title, env, verify]] of runs.entries()) {
       command: 'sh',
       launcher: path.join(PLUGIN, 'bin/run.sh'),
     });
-    if (requireVersion) verifyRuntime(r, version, upstreamVersion, sourceCommit);
+    if (requireVersion) {verifyRuntime(r, version, upstreamVersion, sourceCommit);}
     if (requireVersion && index === 0) {
       checks.push(hasBootstrap(r));
-      console.log(`${checks.at(-1) ? 'OK  ' : 'FAIL'} automatic bootstrap schema and packaged state helper`);
+      log(`${checks.at(-1) ? 'OK  ' : 'FAIL'} automatic bootstrap schema and packaged state helper`);
     }
-    console.log(`инструментов: ${r.tools.length}`);
+    log(`инструментов: ${r.tools.length}`);
     for (const [name, ok] of [...verify(r), ['fork tool schemas', hasForkSchemas(r.tools)], ...(requireVersion ? [['release runtime identity', true]] : [])]) {
       checks.push(ok);
-      console.log(`${ok ? 'OK  ' : 'FAIL'} ${name}`);
+      log(`${ok ? 'OK  ' : 'FAIL'} ${name}`);
     }
   } catch (e) {
     checks.push(false);
@@ -222,6 +224,6 @@ for (const [index, [title, env, verify]] of runs.entries()) {
 }
 fs.rmSync(fsRoot, {recursive: true, force: true});
 const ok = checks.every(Boolean);
-console.log(`проверок: ${checks.length}`);
-console.log(ok ? 'PASS' : 'FAIL');
+log(`проверок: ${checks.length}`);
+log(ok ? 'PASS' : 'FAIL');
 process.exit(ok ? 0 : 1);

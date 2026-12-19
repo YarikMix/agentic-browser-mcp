@@ -4,6 +4,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {
+  AssistantMessageEventStream,
+  type Api,
+  type AssistantMessage,
+  type Context,
+  type Model,
+} from '@oh-my-pi/pi-ai';
+import * as sdk from '@oh-my-pi/pi-coding-agent';
+import * as mcp from '@oh-my-pi/pi-coding-agent/mcp';
+import type {MCPServerConnection} from '@oh-my-pi/pi-coding-agent/mcp';
+import {initializeExtensions} from '@oh-my-pi/pi-coding-agent/modes/runtime-init';
 import assert from 'node:assert/strict';
 import {watch} from 'node:fs';
 import {
@@ -16,12 +27,7 @@ import {
 } from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {AssistantMessageEventStream} from '@oh-my-pi/pi-ai';
-import type {Api, AssistantMessage, Context, Model} from '@oh-my-pi/pi-ai';
-import * as sdk from '@oh-my-pi/pi-coding-agent';
-import * as mcp from '@oh-my-pi/pi-coding-agent/mcp';
-import type {MCPServerConnection} from '@oh-my-pi/pi-coding-agent/mcp';
-import {initializeExtensions} from '@oh-my-pi/pi-coding-agent/modes/runtime-init';
+
 import {publicTools} from '../../catalog.mjs';
 
 const testRoot = process.env.OMP_BROWSER_TEST_ROOT;

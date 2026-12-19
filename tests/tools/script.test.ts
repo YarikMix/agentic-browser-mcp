@@ -10,12 +10,12 @@ import {describe, it} from 'node:test';
 import {pathToFileURL} from 'node:url';
 import sinon from 'sinon';
 
+import {McpResponse} from '../../src/McpResponse.js';
 import {TextSnapshot} from '../../src/TextSnapshot.js';
 import {zod} from '../../src/third_party/index.js';
+import {ToolHandler} from '../../src/ToolHandler.js';
 import {installExtension} from '../../src/tools/extensions.js';
 import {evaluateScript} from '../../src/tools/script.js';
-import {ToolHandler} from '../../src/ToolHandler.js';
-import {McpResponse} from '../../src/McpResponse.js';
 import {WaitForHelper} from '../../src/utils/WaitForHelper.js';
 import {
   createHandlerMocks,

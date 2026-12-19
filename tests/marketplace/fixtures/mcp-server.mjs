@@ -4,8 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import readline from 'node:readline';
 import fs from 'node:fs';
+import readline from 'node:readline';
 import {setTimeout} from 'node:timers/promises';
 
 const mode = process.argv[2];

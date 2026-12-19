@@ -18,17 +18,18 @@ import {
 import {ServerConfig} from './config/ServerConfig.js';
 import {loadIssueDescriptions} from './devtools/issueDescriptions.js';
 import type {McpContext} from './McpContext.js';
-import {TabOwnershipContext} from './TabOwnershipContext.js';
 import {OwnershipStore} from './ownership/OwnershipStore.js';
-import {TabSession} from './ownership/TabSession.js';
 import {TabRegistry} from './ownership/TabRegistry.js';
+import {TabSession} from './ownership/TabSession.js';
 import {HeapSnapshotManager} from './processors/HeapSnapshotManager.js';
 import {
   createServerRuntimeInfo,
   registerServerVersionTool,
 } from './serverInfo.js';
+import {TabOwnershipContext} from './TabOwnershipContext.js';
 import {ClearcutLogger} from './telemetry/ClearcutLogger.js';
 import {FilePersistence} from './telemetry/persistence.js';
+import type {Browser} from './third_party/browser.js';
 import {
   type CallToolResult,
   McpServer as SdkMcpServer,
@@ -38,7 +39,6 @@ import {
   type Root,
   type Transport,
 } from './third_party/index.js';
-import type {Browser} from './third_party/browser.js';
 import {ToolHandler} from './ToolHandler.js';
 import type {AnyToolDefinition} from './tools/ToolDefinition.js';
 import {createTools} from './tools/tools.js';

@@ -4,11 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import fs from 'node:fs/promises';
-import {constants} from 'node:fs';
-import path from 'node:path';
-import {randomUUID} from 'node:crypto';
-import {isDeepStrictEqual} from 'node:util';
 import {
   readMCPConfigFile,
   setServerDisabled,
@@ -18,6 +13,13 @@ import {
   getPluginsLockfile,
   getPluginsNodeModules,
 } from '@oh-my-pi/pi-utils';
+import {randomUUID} from 'node:crypto';
+import {constants} from 'node:fs';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {isDeepStrictEqual} from 'node:util';
+
+import {probeStdio, verifyRuntime} from '../marketplace/lib/probe.mjs';
 import {
   ReleaseStore,
   inspectPlugin,
@@ -26,7 +28,7 @@ import {
   acquireUpdateLock,
   checkPrivateState,
 } from '../marketplace/lib/transaction.mjs';
-import {probeStdio, verifyRuntime} from '../marketplace/lib/probe.mjs';
+
 import {readCatalog, publicTools, writeCatalog} from './catalog.mjs';
 import {
   actorOptions,

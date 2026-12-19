@@ -6,6 +6,7 @@
 
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+
 import {runInstallerCli} from '../omp/install.mjs';
 
 export {installOmpBrowser} from '../omp/install.mjs';

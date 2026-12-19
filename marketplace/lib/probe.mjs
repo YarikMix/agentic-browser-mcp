@@ -18,7 +18,7 @@ export async function probeStdio(root, args, timeoutMs = 30000, options = {}) {
     CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: '1',
     ...options.env,
   };
-  if (!options.env?.CDM_FILESYSTEM_ROOT) delete env.CDM_FILESYSTEM_ROOT;
+  if (!options.env?.CDM_FILESYSTEM_ROOT) {delete env.CDM_FILESYSTEM_ROOT;}
   const child = spawn(options.command ?? 'sh', [
     options.launcher ?? path.join(root, 'bin/run.sh'),
     ...args,
@@ -81,7 +81,7 @@ export async function probeStdio(root, args, timeoutMs = 30000, options = {}) {
           !Object.hasOwn(message, 'result') ||
           Object.hasOwn(message, 'error')
         )
-          throw new Error();
+          {throw new Error();}
         const resolve = pending.get(message.id);
         pending.delete(message.id);
         resolve(message.result);
@@ -107,10 +107,10 @@ export async function probeStdio(root, args, timeoutMs = 30000, options = {}) {
       clientInfo: {name: 'chrome-devtools-update-probe', version: '1'},
     });
     if (initialize?.protocolVersion !== '2025-06-18' || !initialize?.serverInfo)
-      throw new Error('Invalid initialize response');
+      {throw new Error('Invalid initialize response');}
     send({method: 'notifications/initialized', params: {}});
     const tools = (await rpc('tools/list', {}))?.tools;
-    if (!Array.isArray(tools)) throw new Error('Invalid tools response');
+    if (!Array.isArray(tools)) {throw new Error('Invalid tools response');}
     const versionTool =
       options.requireVersion !== false &&
       tools.find(tool => tool.name === 'get_server_version');
@@ -126,7 +126,7 @@ export async function probeStdio(root, args, timeoutMs = 30000, options = {}) {
           arguments: {action: 'bootstrap', client: 'omp', conversationId: 'release-package-check'},
         })
       : undefined;
-    if (buffer.length) throw new Error('Unexpected stdout');
+    if (buffer.length) {throw new Error('Unexpected stdout');}
     return {initialize, tools, version, repeated, bootstrap, ffmpegWarning};
   };
   try {
@@ -139,11 +139,11 @@ export async function probeStdio(root, args, timeoutMs = 30000, options = {}) {
         try {
           process.kill(-child.pid, signal);
         } catch (error) {
-          if (error.code !== 'ESRCH') throw error;
+          if (error.code !== 'ESRCH') {throw error;}
         }
       }
     };
-    if (!closed) kill('SIGTERM');
+    if (!closed) {kill('SIGTERM');}
     const force = setTimeout(() => kill('SIGKILL'), 100);
     await close;
     clearTimeout(force);
@@ -168,11 +168,11 @@ export const hasNativeVideo = tools => {
 };
 
 function verifySchemas(tools, vision) {
-  if (!hasHiddenFocus(tools)) throw new Error('Focus schema check failed');
+  if (!hasHiddenFocus(tools)) {throw new Error('Focus schema check failed');}
   if (!hasRightButton(tools, 'click') || (vision && !hasRightButton(tools, 'click_at')))
-    throw new Error('Click schema check failed');
+    {throw new Error('Click schema check failed');}
   if (!hasNativeVideo(tools) || !hasTool(tools, 'screencast_stop') || !hasTool(tools, 'list_extensions'))
-    throw new Error('MP4 or extension schema check failed');
+    {throw new Error('MP4 or extension schema check failed');}
 }
 
 export function verifyRuntime(result, manifestVersion, upstream, commit) {
@@ -217,7 +217,7 @@ export function verifyRuntime(result, manifestVersion, upstream, commit) {
     !isDeepStrictEqual(info, text) ||
     !isDeepStrictEqual(result.version, result.repeated)
   )
-    throw new Error('Release runtime identity check failed');
+    {throw new Error('Release runtime identity check failed');}
   return {
     upstreamVersion: info.upstreamVersion,
     pluginVersion: info.pluginVersion,
@@ -236,7 +236,7 @@ export async function probePlugin(pluginDir, kind, timeoutMs = 30000) {
     !Number.isFinite(timeoutMs) ||
     timeoutMs <= 0
   )
-    throw new Error('Invalid probe options');
+    {throw new Error('Invalid probe options');}
   const plugin = await inspectPlugin(pluginDir);
   const root = plugin.directory;
   const args = [
@@ -250,7 +250,7 @@ export async function probePlugin(pluginDir, kind, timeoutMs = 30000) {
   const base = await probeStdio(root, args, timeoutMs);
   verifySchemas(base.tools, false);
   if (!hasTool(base.tools, 'get_server_version'))
-    throw new Error('Release has no runtime identity API');
+    {throw new Error('Release has no runtime identity API');}
   const upstream = JSON.parse(
     await fs.readFile(path.join(root, 'server/package.json'), 'utf8'),
   ).version;
