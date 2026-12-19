@@ -16,6 +16,7 @@ concurrency:
 
 # Ubuntu 22.04 позволяет использовать user-namespace sandbox Chrome без изменения AppArmor.
 env:
+  BUN_VERSION: '1.4.4'
   PUPPETEER_SKIP_DOWNLOAD: 'true'
   NODE_TEST_REPORTER: spec
   LC_ALL: C.UTF-8
@@ -52,8 +53,8 @@ jobs:
           isolated_home=$(mktemp -d "$RUNNER_TEMP/home.XXXXXX")
           echo "HOME=$isolated_home" >> "$GITHUB_ENV"
           echo "PUPPETEER_CACHE_DIR=$isolated_home/.cache/puppeteer" >> "$GITHUB_ENV"
-          npm install --global bun@1.3.3
-          bun --version
+          npm install --global "bun@$BUN_VERSION"
+          test "$(bun --version)" = "$BUN_VERSION"
 
       - name: Sync pinned DevTools
         run: |
@@ -168,8 +169,8 @@ jobs:
           test ! -e plugins/chrome-devtools/omp
           test ! -e plugins/chrome-devtools/SOURCE.md
           echo "HOME=$(mktemp -d "$RUNNER_TEMP/home.XXXXXX")" >> "$GITHUB_ENV"
-          npm install --global bun@1.3.3
-          bun --version
+          npm install --global "bun@$BUN_VERSION"
+          test "$(bun --version)" = "$BUN_VERSION"
 
       - name: Build and verify plugin from source
         run: |
