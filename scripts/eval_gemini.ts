@@ -15,7 +15,7 @@ import {GoogleGenAI, mcpToTool} from '@google/genai';
 import {Client} from '@modelcontextprotocol/client';
 import {StdioClientTransport} from '@modelcontextprotocol/client/stdio';
 
-import {TestServer} from '#test-server';
+import {TestServer} from '../../out/Default/gen/for_agents/tests/server.js';
 
 import {
   Result,
@@ -23,8 +23,9 @@ import {
   type TestScenario,
 } from './eval_result.ts';
 
-const ROOT_DIR = path.resolve(import.meta.dirname, '..');
-const SCENARIOS_DIR = path.join(import.meta.dirname, 'eval_scenarios');
+// npm запускает копию скрипта в for_agents из корня форка.
+const ROOT_DIR = process.cwd();
+const SCENARIOS_DIR = path.join(ROOT_DIR, 'scripts', 'eval_scenarios');
 const SKILL_PATH = path.join(ROOT_DIR, 'skills', 'chrome-devtools', 'SKILL.md');
 export type {CapturedFunctionCall, TestScenario};
 export {Result};

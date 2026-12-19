@@ -162,22 +162,14 @@ if (lintFiles) {
     files: lintFiles,
     fix: values.fix,
     runLint: () => {
-      // scripts/tsconfig.json наследует конфигурацию с путями относительно for_agents.
-      fs.writeFileSync(
-        path.join(fixture, 'tsconfig.json'),
-        execFileSync('git', ['show', 'HEAD:for_agents/tsconfig.json'], {
-          cwd: devtoolsDir,
-        }),
-      );
       execFileSync(
         process.execPath,
         [
-          '--stack-trace-limit=60',
-          'scripts/lint/run_lint_check.mjs',
+          path.join(devtoolsDir, 'scripts/lint/run_lint_check.mjs'),
           ...(values.fix ? [] : ['--no-fix']),
-          'for_agents',
+          '.',
         ],
-        {cwd: devtoolsDir, stdio: 'inherit'},
+        {cwd: fixture, stdio: 'inherit'},
       );
     },
   });
