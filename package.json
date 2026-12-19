@@ -9,6 +9,12 @@
     "chrome-devtools": "./out/Default/gen/src/bin/chrome-devtools.js"
   },
   "main": "./out/Default/gen/src/index.js",
+  "imports": {
+    "#test-server": {
+      "types": "./tests/server.ts",
+      "default": "./build/devtools-frontend/out/Default/gen/for_agents/tests/server.js"
+    }
+  },
   "scripts": {
     "sync": "npm ci && node scripts/build-fork.ts --sync",
     "build": "node scripts/build-fork.ts",

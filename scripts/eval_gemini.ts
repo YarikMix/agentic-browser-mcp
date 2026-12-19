@@ -14,7 +14,8 @@ import {GoogleGenAI, mcpToTool} from '@google/genai';
 
 import {Client} from '@modelcontextprotocol/client';
 import {StdioClientTransport} from '@modelcontextprotocol/client/stdio';
-import {TestServer} from '../build/devtools-frontend/out/Default/gen/for_agents/tests/server.js';
+
+import {TestServer} from '#test-server';
 
 import {
   Result,
