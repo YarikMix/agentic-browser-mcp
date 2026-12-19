@@ -3,6 +3,7 @@
 
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
+import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
@@ -274,7 +275,8 @@ for (const [outcome, meaning] of [
 
 for (const argv of [['--help'], ['--unknown'], ['--plugin-root']]) {
   test(`CLI subprocess is safe for ${JSON.stringify(argv)}`, () => {
-    const child = spawnSync(process.execPath, [cli, ...argv], {encoding: 'utf8', cwd: '/private/tmp', timeout: 2000});
+    const child = spawnSync(process.execPath, [cli, ...argv], {encoding: 'utf8', cwd: tmpdir(), timeout: 2000});
+    assert.ifError(child.error);
     assert.equal(child.status, argv[0] === '--help' ? 0 : 2);
     assert.equal(child.signal, null);
   });
