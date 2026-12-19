@@ -2489,7 +2489,7 @@ describe('server ownership lifecycle', () => {
         await f.context.createPagesSnapshot();
         const [page] = f.context.getPages();
         assert.ok(page);
-        const recorder = sinon.createStubInstance(ScreenRecorder);
+        const recorder = sinon.createStubInstance(CdpScreenRecording);
         const stop =
           resource === 'screencast' ? recorder.stop : pptrPage.tracing.stop;
         const stopError = new Error(`${resource} stop unconfirmed`);

@@ -17,7 +17,10 @@ import {listPages} from '../src/tools/pages.js';
 import {TaskRunner} from '../src/utils/TaskRunner.js';
 import {withTimeout} from '../src/utils/timeout.js';
 
-import {createMockServerConfig} from './mocks.js';
+import {
+  createMockServerConfig,
+  createMockTabOwnershipContext,
+} from './mocks.js';
 import {serverHooks} from './server.js';
 import {createTempDir, getExecutablePath, html} from './utils.js';
 
@@ -182,6 +185,7 @@ describe('discarded tabs', () => {
         config,
         heapSnapshotManager: new HeapSnapshotManager(taskRunner),
         taskRunner,
+        tabOwnership: createMockTabOwnershipContext(),
         getBrowser: () => manager.ensureBrowser(),
       });
 
