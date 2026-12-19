@@ -162,28 +162,23 @@ if (lintFiles) {
     files: lintFiles,
     fix: values.fix,
     runLint: () => {
-      const project = path.join(
-        devtoolsDir,
-        'config/typescript/tsconfig.eslint.json',
+      // scripts/tsconfig.json наследует конфигурацию с путями относительно for_agents.
+      fs.writeFileSync(
+        path.join(fixture, 'tsconfig.json'),
+        execFileSync('git', ['show', 'HEAD:for_agents/tsconfig.json'], {
+          cwd: devtoolsDir,
+        }),
       );
-      const original = fs.readFileSync(project, 'utf8');
-      const config = JSON.parse(original);
-      // Без paths TypeScript 6.0.2 теряет базовый каталог при выводе типов для ESLint.
-      config.compilerOptions.paths ??= {};
-      try {
-        fs.writeFileSync(project, JSON.stringify(config));
-        execFileSync(
-          process.execPath,
-          [
-            path.join(devtoolsDir, 'scripts/lint/run_lint_check.mjs'),
-            ...(values.fix ? [] : ['--no-fix']),
-            '.',
-          ],
-          {cwd: fixture, stdio: 'inherit'},
-        );
-      } finally {
-        fs.writeFileSync(project, original);
-      }
+      execFileSync(
+        process.execPath,
+        [
+          '--stack-trace-limit=60',
+          'scripts/lint/run_lint_check.mjs',
+          ...(values.fix ? [] : ['--no-fix']),
+          'for_agents',
+        ],
+        {cwd: devtoolsDir, stdio: 'inherit'},
+      );
     },
   });
 } else if (!values.sync) {
