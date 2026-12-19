@@ -16,7 +16,6 @@ import * as mcp from '@oh-my-pi/pi-coding-agent/mcp';
 import type {MCPServerConnection} from '@oh-my-pi/pi-coding-agent/mcp';
 import {initializeExtensions} from '@oh-my-pi/pi-coding-agent/modes/runtime-init';
 import assert from 'node:assert/strict';
-import {watch} from 'node:fs';
 import {
   mkdtemp,
   mkdir,
@@ -26,6 +25,7 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import path from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 
 import {publicTools} from '../../catalog.mjs';
@@ -121,35 +121,14 @@ export async function fixture() {
     }
   };
   const until = async (predicate: (entries: Trace[]) => boolean) => {
-    const {promise, resolve, reject} = Promise.withResolvers<void>();
-    const watcher = watch(root, () => {
-      void check();
-    });
-    const timer = setTimeout(() => {
-      watcher.close();
-      reject(new Error('Fixture event deadline'));
-    }, 5000);
-    const check = async () => {
-      try {
-        if (!predicate(await trace())) {
-          return;
-        }
-        clearTimeout(timer);
-        watcher.close();
-        resolve();
-      } catch (error) {
-        clearTimeout(timer);
-        watcher.close();
-        reject(error);
+    // На Linux уведомления каталога могут объединять несколько записей журнала.
+    const deadline = performance.now() + 5000;
+    while (!predicate(await trace())) {
+      if (performance.now() >= deadline) {
+        throw new Error('Fixture event deadline');
       }
-    };
-    watcher.on('error', error => {
-      clearTimeout(timer);
-      watcher.close();
-      reject(error);
-    });
-    void check();
-    await promise;
+      await delay(10);
+    }
   };
   const releaseAll = async () => {
     for (const entry of await trace()) {
