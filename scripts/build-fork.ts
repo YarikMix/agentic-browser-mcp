@@ -162,15 +162,28 @@ if (lintFiles) {
     files: lintFiles,
     fix: values.fix,
     runLint: () => {
-      execFileSync(
-        process.execPath,
-        [
-          path.join(devtoolsDir, 'scripts/lint/run_lint_check.mjs'),
-          ...(values.fix ? [] : ['--no-fix']),
-          '.',
-        ],
-        {cwd: fixture, stdio: 'inherit'},
+      const project = path.join(
+        devtoolsDir,
+        'config/typescript/tsconfig.eslint.json',
       );
+      const original = fs.readFileSync(project, 'utf8');
+      const config = JSON.parse(original);
+      // Без paths TypeScript 6.0.2 теряет базовый каталог при выводе типов для ESLint.
+      config.compilerOptions.paths ??= {};
+      try {
+        fs.writeFileSync(project, JSON.stringify(config));
+        execFileSync(
+          process.execPath,
+          [
+            path.join(devtoolsDir, 'scripts/lint/run_lint_check.mjs'),
+            ...(values.fix ? [] : ['--no-fix']),
+            '.',
+          ],
+          {cwd: fixture, stdio: 'inherit'},
+        );
+      } finally {
+        fs.writeFileSync(project, original);
+      }
     },
   });
 } else if (!values.sync) {
