@@ -2672,7 +2672,10 @@ describe('server ownership lifecycle', () => {
         await call;
       }
       assert.strictEqual(context.browser, replacement);
-      sinon.assert.calledOnceWithExactly(browserManager.ensureBrowser);
+      sinon.assert.calledOnceWithExactly(
+        browserManager.ensureBrowser,
+        sinon.match.number,
+      );
     },
   );
 

@@ -1730,13 +1730,19 @@ describe('McpResponse network pagination', () => {
       });
     });
 
-    it('requires a group when custom track names are ambiguous', async () => {
+    it('lists all matching groups when trackGroup is omitted', async () => {
       const trace = await parseSyntheticTrace(true, ['Wiz', 'Other']);
       const response = new McpResponse(createMockServerConfig());
       response.attachTraceCustomTrack(trace, {trackName: 'Runtime'});
       const result = await response.handle(createMockMcpContext());
-      assert.ok('error' in result.structuredContent);
-      assert.ok(!('traceCustomTrack' in result.structuredContent));
+      const text = getTextContent(result.content[0]);
+      assert.ok(text.includes('# Track Group: Wiz'));
+      assert.ok(text.includes('Operation: "render-0"'));
+      assert.ok(text.includes('# Track Group: Other'));
+      assert.ok(text.includes('Operation: "render-1"'));
+      assert.deepStrictEqual(result.structuredContent, {
+        traceCustomTrack: text,
+      });
     });
 
     it('paginates entries without exposing event keys', async () => {
