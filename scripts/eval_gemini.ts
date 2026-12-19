@@ -15,7 +15,8 @@ import {GoogleGenAI, mcpToTool} from '@google/genai';
 import {Client} from '@modelcontextprotocol/client';
 import {StdioClientTransport} from '@modelcontextprotocol/client/stdio';
 
-import {TestServer} from '../../out/Default/gen/for_agents/tests/server.js';
+import * as serverModule from '../../out/Default/gen/for_agents/tests/server.js';
+import type {TestServer} from '../tests/server.js';
 
 import {
   Result,
@@ -43,7 +44,7 @@ async function loadScenario(scenarioPath: string): Promise<TestScenario> {
 async function runSingleScenario(
   scenarioPath: string,
   apiKey: string,
-  server: TestServer,
+  server: Pick<TestServer, 'addHtmlRoute' | 'getRoute'>,
   modelId: string,
   debug: boolean,
   includeSkill: boolean,
@@ -237,7 +238,9 @@ async function main() {
           .filter(file => file.endsWith('.ts') || file.endsWith('.js'))
           .map(file => path.join(SCENARIOS_DIR, file));
 
-  const server = new TestServer(TestServer.randomPort());
+  const server = new serverModule.TestServer(
+    serverModule.TestServer.randomPort(),
+  );
   await server.start();
 
   let successCount = 0;
