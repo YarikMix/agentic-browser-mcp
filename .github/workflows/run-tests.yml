@@ -83,7 +83,10 @@ jobs:
               src/telemetry/tool_call_metrics.json src/telemetry/flag_usage_metrics.json \
               > "$RUNNER_TEMP/generated.patch"
             source_status=$(git status --porcelain --untracked-files=all) || result=1
-            test -z "$source_status" || result=1
+            if [[ -n "$source_status" ]]; then
+              git diff --stat --no-ext-diff --no-textconv
+              result=1
+            fi
             exit "$result"
           }
           trap capture_generated EXIT

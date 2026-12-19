@@ -43,10 +43,7 @@ async function loadScenario(scenarioPath: string): Promise<TestScenario> {
 async function runSingleScenario(
   scenarioPath: string,
   apiKey: string,
-  server: {
-    addHtmlRoute(path: string, htmlContent: string): void;
-    getRoute(path: string): string;
-  },
+  server: TestServer,
   modelId: string,
   debug: boolean,
   includeSkill: boolean,
