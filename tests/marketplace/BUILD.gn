@@ -1,0 +1,23 @@
+# Copyright 2026 The Chromium Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("../../for_agents.gni")
+
+for_agents_test_module("marketplace") {
+  sources = [
+    "check-server.test.ts",
+    "installations.ts",
+    "probe.test.ts",
+    "release-store.test.ts",
+  ]
+
+  public_inputs = [
+    "../../marketplace/lib/probe.d.mts",
+    "../../marketplace/lib/release-store.d.mts",
+    "../../marketplace/lib/transaction.d.mts",
+  ]
+  public_deps = [ "../..:fork_test_modules" ]
+
+  ts_deps = [ "../../src:core" ]
+}

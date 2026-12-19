@@ -1,0 +1,30 @@
+# Copyright 2026 The Chromium Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("../../for_agents.gni")
+
+for_agents_module("rules") {
+  sources = [
+    "Cookies.ts",
+    "NetworkOverrideRule.ts",
+  ]
+
+  ts_deps = [
+    "../third_party",
+    "../utils",
+  ]
+}
+
+for_agents_module("network") {
+  sources = [
+    "NetworkOverrides.ts",
+    "PageNetworkOverrides.ts",
+  ]
+
+  ts_deps = [
+    ":rules",
+    "..:page",
+    "../third_party",
+  ]
+}

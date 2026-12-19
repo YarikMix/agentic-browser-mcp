@@ -1,0 +1,66 @@
+# Contributing to Agentic Browser MCP
+
+This is an **independent fork of Chrome DevTools MCP**, maintained at
+[YarikMix/agentic-browser-mcp](https://github.com/YarikMix/agentic-browser-mcp).
+Open issues and pull requests here, targeting `main`; this fork is not a
+read-only mirror and does not accept contributions through Chromium Gerrit.
+For vulnerabilities, follow [SECURITY.md](SECURITY.md), not a public bug report.
+Do not include browser profiles, credentials, private URLs or raw traces.
+
+## Source and scope
+
+The public source baseline is upstream tag `chrome-devtools-mcp-v1.17.0`,
+mirror commit `926947a31681253ff8630990582988e2a820ab73`, with DevTools
+`GitOrigin-RevId` `f14b7ed8316b705bad7ebb14df8ef3a85f00ac85`.
+Upstream development remains in
+[DevTools Frontend `for_agents`](https://chromium.googlesource.com/devtools/devtools-frontend/+/main/for_agents);
+its [GitHub mirror](https://github.com/ChromeDevTools/chrome-devtools-mcp)
+and [contribution guide](https://chromium.googlesource.com/devtools/devtools-frontend/+/main/docs/contributing/README.md)
+are public provenance, not this fork's issue or delivery routes.
+Existing copyright, licenses and upstream changelog entries must be preserved.
+
+Read the [fork contract map](docs/fork-differences.md) before changing tools,
+page ownership, cancellation, network interception, OMP integration or packaging.
+Update the affected contract and consumer-visible tests together. Use a failing
+focused test, the smallest complete implementation, then a passing test.
+Do not relax grants, approval, privacy defaults or test assertions to obtain green CI.
+
+## Development and validation
+
+Use an isolated branch/worktree; leave user profiles, installed releases and
+shared Chrome untouched. Runtime package, CLI/bin and OMP IDs stay compatible;
+the package version is `1.17.0`. No npm, registry or plugin-store publication.
+The root package is private; `npm pack` is used only to stage the CI artifact.
+
+Full sync/build/gen, GN and their component stages run in GitHub Actions on
+Ubuntu x64 with Node 24 and Bun, **not on Mac**. Build uses this fork's source
+inside the pinned DevTools fixture, not a clean upstream replacement or an old
+output directory. CI checks generated-file cleanliness, formatting, npm layout,
+GN manifest coverage, sequential fork tests, doctor and isolated OMP tests.
+See [upstream-upgrade](docs/upstream-upgrade.md) for commands and evidence.
+A missing runner or unexecuted check is not a pass.
+
+When schemas/flags change, generate references and metrics in CI; do not hand-edit
+generated outputs. Review only the permitted generated diff, commit the source
+changes and recheck a clean SHA. Lighthouse's bundle and notices come from the
+pinned DevTools `front_end/third_party/lighthouse` tree; keep them synchronized
+and review `src/third_party/lighthouse-devtools-mcp-bundle.d.ts` when types change.
+
+## Review and delivery
+
+A PR must describe the source baseline, affected fork contracts, commands and
+exit statuses, applicable RED/GREEN evidence, and any unverified live behavior.
+An independent review and successful CI are required before delivery.
+The upstream `scripts/release/` helpers and their tests remain as source heritage;
+their Gerrit/tag/publish commands are not this fork's release process and are not
+exposed as npm scripts. Removed upstream client/registry manifests must not be
+replaced with a fictitious fork npm package.
+
+A separate clean checkout of the same trusted `main` SHA runs
+`marketplace:release`, `marketplace:check -- --require-version` and
+`marketplace:tracked`. Generated `plugins/chrome-devtools/{server,omp,SOURCE.md}`
+are not committed. Actions delivers `agentic-browser-mcp-<full SHA>.tar.gz`
+containing `chrome-devtools/`, plus `SHA256SUMS` and `source.txt`.
+Install only after the [README verification steps](README.md#получить-и-проверить-пакет-actions).
+A checkout alone cannot be installed as a built plugin. Live OMP activation and
+browser acceptance are separate checks, not implied by browserless CI.

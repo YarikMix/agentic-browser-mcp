@@ -1,0 +1,55 @@
+{
+  "compilerOptions": {
+    "module": "esnext",
+    "target": "es2023",
+    "lib": [
+      "ES2023",
+      "DOM",
+      "ES2024.Promise",
+      "ESNext.Disposable",
+      "ESNext.Iterator",
+      "ESNext.Collection"
+    ],
+    "typeRoots": ["./node_modules/@types"],
+    "types": ["node"],
+    "moduleResolution": "bundler",
+    "outDir": "./build/devtools-frontend/out/Default/gen/for_agents",
+    "rootDir": ".",
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "noImplicitReturns": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "incremental": true,
+    "sourceMap": true,
+    "preserveConstEnums": true,
+    "useUnknownInCatchVariables": false,
+    "declaration": true,
+    "isolatedDeclarations": true,
+    "disableSourceOfProjectReferenceRedirect": true
+  },
+  "include": [
+    "src/**/*.ts",
+    "tests/**/*.ts",
+    "./build/devtools-frontend/front_end/legacy/legacy-defs.d.ts"
+  ],
+  "exclude": ["src/third_party/devtools/**"],
+  "references": [
+    {
+      "path": "./build/devtools-frontend/out/Default/gen/front_end/core/root/bundle-tsconfig.ref.json"
+    },
+    {
+      "path": "./build/devtools-frontend/out/Default/gen/for_agents/src/config/cli_options-tsconfig.ref.json"
+    },
+    {
+      "path": "./build/devtools-frontend/out/Default/gen/for_agents/src/third_party/devtools/devtools-tsconfig.ref.json"
+    },
+    {
+      "path": "./build/devtools-frontend/out/Default/gen/front_end/entrypoints/formatter_worker/worker_entrypoint-tsconfig.ref.json"
+    },
+    {
+      "path": "./build/devtools-frontend/out/Default/gen/front_end/entrypoints/heap_snapshot_worker/worker_entrypoint-tsconfig.ref.json"
+    }
+  ]
+}

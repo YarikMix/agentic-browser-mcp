@@ -1,0 +1,14 @@
+# Copyright 2026 The Chromium Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("../../for_agents.gni")
+
+for_agents_test_module("agent-browser") {
+  sources = [ "session-state.test.ts" ]
+
+  public_inputs = [ "../../src/ownership/session-state.d.mts" ]
+  public_deps = [ "../..:omp_session_state" ]
+
+  ts_deps = [ "..:helpers" ]
+}

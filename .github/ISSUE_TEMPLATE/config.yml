@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Search fork issues
+    url: https://github.com/YarikMix/agentic-browser-mcp/issues
+    about: Report fork bugs and feature requests in this independent project.
+  - name: Security policy
+    url: https://github.com/YarikMix/agentic-browser-mcp/security/policy
+    about: Do not disclose vulnerabilities or private browser data in public issues.

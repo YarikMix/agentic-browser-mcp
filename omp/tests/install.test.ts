@@ -1,0 +1,2432 @@
+/**
+ * @license
+ * Copyright 2026 Google LLC
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {fileURLToPath, pathToFileURL} from 'node:url';
+import {createHash} from 'node:crypto';
+import {test} from 'bun:test';
+import sinon from 'sinon';
+import {
+  getMCPConfigPath,
+  getPluginsDir,
+  getPluginsNodeModules,
+  getPluginsLockfile,
+} from '@oh-my-pi/pi-utils';
+import {PluginManager} from '@oh-my-pi/pi-coding-agent/extensibility/plugins';
+import {
+  installation,
+  retainLegacyOmp,
+} from '../../tests/marketplace/installations.ts';
+import {ReleaseStore} from '../../marketplace/lib/release-store.mjs';
+import {actorOptions, readManagedProfile} from '../session-pool.mjs';
+import {packageRelease} from '../package-release.mjs';
+import {runScenario as sourceScenario} from '../scenario.mjs';
+import {catalogKey, publicTools, readCatalog} from '../catalog.mjs';
+import {native} from './fixtures/host.ts';
+
+const workspace = fileURLToPath(new URL('../../', import.meta.url));
+const sourceVersion = JSON.parse(
+  await fs.readFile(path.join(workspace, 'package.json'), 'utf8'),
+).version;
+const sourceReleaseVersion = `${sourceVersion}-y.1234567`;
+const cli = path.join(workspace, 'marketplace/install-omp-browser.mjs');
+const state = path.join(process.env.HOME, '.local/share/chrome-devtools-mcp');
+const nativeConfig = getMCPConfigPath('user');
+const ompSkillPath = path.join(
+  path.dirname(nativeConfig),
+  'skills/agent-browser',
+);
+const pluginLink = path.join(
+  getPluginsNodeModules(),
+  '@yarikmix/omp-agent-browser',
+);
+
+async function snapshot(root: string): Promise<Record<string, string>> {
+  const entries: Record<string, string> = {};
+  async function visit(relative: string) {
+    const file = path.join(root, relative);
+    let stat;
+    try {
+      stat = await fs.lstat(file);
+    } catch (error) {
+      if (
+        error instanceof Error &&
+        'code' in error &&
+        error.code === 'ENOENT'
+      ) {
+        return;
+      }
+      throw error;
+    }
+    if (stat.isSymbolicLink()) {
+      entries[relative] = `link:${await fs.readlink(file)}`;
+    } else if (stat.isDirectory()) {
+      entries[relative] = `directory:${stat.mode & 0o777}`;
+      for (const name of (await fs.readdir(file)).sort()) {
+        await visit(path.join(relative, name));
+      }
+    } else {
+      entries[relative] =
+        `${stat.mode & 0o777}:${(await fs.readFile(file)).toString('base64')}`;
+    }
+  }
+  await visit('');
+  return entries;
+}
+
+async function installerFixture(
+  timeout?: number,
+  version = '1.16.0-y.1234567',
+  sourceCommit = '1234567890abcdef1234567890abcdef12345678',
+  legacy = false,
+) {
+  const f = await installation('release', version, 'build/src', sourceCommit);
+  const ownership = path.join(
+    f.plugin,
+    legacy
+      ? 'server/out/Default/gen/skills/agent-browser/scripts'
+      : 'server/out/Default/gen/src/ownership',
+  );
+  await fs.mkdir(ownership, {recursive: true});
+  await fs.cp(
+    path.join(workspace, 'src/ownership/session-state.mjs'),
+    path.join(ownership, 'session-state.mjs'),
+  );
+  if (legacy) {
+    const legacyManifest = path.join(f.plugin, '.claude-plugin');
+    await fs.mkdir(legacyManifest);
+    await fs.writeFile(
+      path.join(legacyManifest, 'plugin.json'),
+      JSON.stringify({
+        name: 'chrome-devtools',
+        version,
+        mcpServers: {
+          'chrome-devtools': {
+            command: 'foreign-launcher',
+            args: ['--untrusted'],
+          },
+        },
+      }),
+    );
+    const skill = path.join(f.plugin, 'server/skills/agent-browser');
+    await fs.mkdir(skill, {recursive: true});
+    await fs.writeFile(path.join(skill, 'SKILL.md'), 'legacy skill\n');
+  }
+  const store = new ReleaseStore(state);
+  await store.ensureState();
+  const prior = legacy
+    ? await retainLegacyOmp(f.plugin, state)
+    : await store.publish(await store.stage(f.plugin, 'release'));
+  await store.activate(prior, null);
+  await store.ensureLauncher();
+  const route = {
+    command: 'sh',
+    args: [
+      path.join(state, 'run.sh'),
+      '--browserUrl',
+      'http://127.0.0.1:9333',
+      '--pageIdRouting',
+      '--bringPagesToFront=false',
+      '--usageStatistics=false',
+      '--categoryExtensions=true',
+      '--categoryExperimentalThirdParty=true',
+      '--blockedUrlPattern=private.example/*',
+      '--fileNavigations=false',
+    ],
+    env: {
+      CDM_FILESYSTEM_ROOT: path.join(f.root, 'workspace'),
+      CDM_EXTRA_ARGS: '--javascriptEvaluation=false',
+    },
+    ...(timeout === undefined ? {} : {timeout}),
+  };
+  await fs.mkdir(path.dirname(nativeConfig), {recursive: true, mode: 0o700});
+  await fs.writeFile(
+    nativeConfig,
+    JSON.stringify({
+      mcpServers: {
+        'chrome-devtools': route,
+        unrelated: {command: 'unrelated-fixture', args: []},
+      },
+    }),
+    {mode: 0o600},
+  );
+  const options = {pluginDir: f.plugin};
+  const links: string[] = [];
+  const dependencies = {
+    async link(target: string) {
+      const config = JSON.parse(await fs.readFile(nativeConfig, 'utf8'));
+      assert.ok(
+        config.disabledServers?.includes('chrome-devtools') ||
+          config.mcpServers['chrome-devtools'].enabled === false,
+        'generic route must be disabled before native link',
+      );
+      links.push(target);
+      await new PluginManager(f.root).link(target);
+    },
+  };
+  return {
+    ...f,
+    store,
+    prior,
+    route,
+    options,
+    links,
+    dependencies,
+    async installer() {
+      // Проверяем настоящий модуль установщика через публичную точку входа.
+      return await import('../../marketplace/install-omp-browser.mjs');
+    },
+    async cleanup() {
+      await fs.rm(state, {recursive: true, force: true});
+      await fs.rm(getPluginsDir(), {recursive: true, force: true});
+      await fs.rm(nativeConfig, {force: true});
+      await fs.rm(
+        path.join(path.dirname(nativeConfig), 'skills/agent-browser'),
+        {recursive: true, force: true},
+      );
+      await f.cleanup();
+    },
+  };
+}
+
+async function retentionFixture() {
+  const f = await installerFixture();
+  const candidates = [];
+  try {
+    for (const version of ['1.17.0-y.1234567', '1.18.0-y.1234567']) {
+      const candidate = await installation('release', version);
+      candidates.push(candidate);
+      const ownership = path.join(
+        candidate.plugin,
+        'server/out/Default/gen/src/ownership',
+      );
+      await fs.mkdir(ownership, {recursive: true});
+      await fs.cp(
+        path.join(workspace, 'src/ownership/session-state.mjs'),
+        path.join(ownership, 'session-state.mjs'),
+      );
+    }
+    const {installOmpBrowser} = await f.installer();
+    assert.equal(
+      (await installOmpBrowser({...f.options, apply: true}, f.dependencies))
+        .status,
+      'installed',
+    );
+    const a = f.prior;
+    assert.equal(
+      (
+        await installOmpBrowser(
+          {pluginDir: candidates[0].plugin, apply: true},
+          f.dependencies,
+        )
+      ).status,
+      'installed',
+    );
+    const b = await f.store.readCurrent();
+    return {
+      ...f,
+      a,
+      b,
+      installOmpBrowser,
+      options: {pluginDir: candidates[1].plugin, apply: true},
+      async cleanup() {
+        for (const candidate of candidates) {
+          await candidate.cleanup();
+        }
+        await f.cleanup();
+      },
+    };
+  } catch (error) {
+    for (const candidate of candidates) {
+      await candidate.cleanup();
+    }
+    await f.cleanup();
+    throw error;
+  }
+}
+
+async function installedCatalog() {
+  const names = (await fs.readdir(state)).filter(name =>
+    /^omp-tools-[a-f0-9]{64}\.json$/.test(name),
+  );
+  const name = names.at(-1);
+  assert.ok(name, 'installation must publish a public tool catalog');
+  const file = path.join(state, name);
+  const bytes = await fs.readFile(file, 'utf8');
+  return {file, bytes, catalog: JSON.parse(bytes)};
+}
+
+test('release packager stamps one server identity and SDK names without shipping build dependencies', async () => {
+  const f = await installation(
+    'release',
+    sourceReleaseVersion,
+    'out/Default/gen/src',
+  );
+  try {
+    const staged = path.join(f.root, 'staged-omp');
+    const info = await packageRelease({
+      serverDir: path.join(f.plugin, 'server'),
+      ompDir: staged,
+      releaseVersion: sourceReleaseVersion,
+      sourceCommit: '1234567890abcdef1234567890abcdef12345678',
+    });
+    assert.deepEqual(info, {
+      upstreamVersion: sourceVersion,
+      pluginVersion: sourceReleaseVersion,
+      sourceCommit: '1234567890abcdef1234567890abcdef12345678',
+      buildKind: 'release',
+    });
+    const buildInfoUrl = pathToFileURL(
+      path.join(f.plugin, 'server/out/Default/gen/src/buildInfo.js'),
+    ).href;
+    const built = await import(buildInfoUrl);
+    assert.deepEqual(built.BUILD_INFO, info);
+    const manifest = JSON.parse(
+      await fs.readFile(path.join(staged, 'package.json'), 'utf8'),
+    );
+    assert.equal(manifest.browserApi, 1);
+    assert.equal(manifest.version, info.pluginVersion);
+    assert.equal(manifest.dependencies, undefined);
+    assert.equal(manifest.devDependencies, undefined);
+    assert.equal(manifest.engines?.omp, undefined);
+    assert.deepEqual((await fs.readdir(staged)).sort(), [
+      'catalog.mjs',
+      'extension.mjs',
+      'package.json',
+      'scenario.mjs',
+      'session-pool.mjs',
+    ]);
+    const scenarioUrl = pathToFileURL(path.join(staged, 'scenario.mjs')).href;
+    const {runScenario} = await import(scenarioUrl);
+    const calls: object[] = [];
+    const mismatch = async (args: object) => {
+      calls.push(args);
+      return {
+        details: {
+          structuredContent: {
+            ...info,
+            sourceCommit: 'f'.repeat(40),
+            agentBrowser: {
+              generation: 'packaged-generation',
+              structured: true,
+              tools: [],
+            },
+          },
+        },
+      };
+    };
+    assert.equal(
+      (
+        await runScenario(
+          {
+            [native.createMCPToolName('chrome-devtools', 'get_server_version')]:
+              mismatch,
+          },
+          {url: 'https://example.test/', steps: [{wait: 'done'}]},
+        )
+      ).reason,
+      'RELEASE_MISMATCH',
+    );
+    assert.deepEqual(calls, [{}]);
+    calls.length = 0;
+    assert.equal(
+      (
+        await runScenario(
+          {
+            get_server_version: async () => ({
+              structured: (await mismatch({})).details.structuredContent,
+            }),
+          },
+          {url: 'https://example.test/', steps: [{wait: 'done'}]},
+        )
+      ).reason,
+      'RELEASE_MISMATCH',
+    );
+    assert.deepEqual(calls, [{}]);
+    assert.equal(
+      (
+        await sourceScenario(
+          {},
+          {url: 'https://example.test/', steps: [{wait: 'done'}]},
+        )
+      ).reason,
+      'BUILD_IDENTITY_REQUIRED',
+    );
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('release packager rejects bad versions and missing or duplicate source stamps before writing', async () => {
+  const f = await installation(
+    'release',
+    sourceReleaseVersion,
+    'out/Default/gen/src',
+  );
+  try {
+    const sourceDir = path.join(f.root, 'source');
+    await fs.mkdir(sourceDir);
+    await fs.cp(
+      path.join(workspace, 'package.json'),
+      path.join(sourceDir, 'package.json'),
+    );
+    await fs.mkdir(path.join(sourceDir, 'omp'));
+    for (const name of [
+      'extension.mjs',
+      'session-pool.mjs',
+      'catalog.mjs',
+      'scenario.mjs',
+      'package.json',
+    ]) {
+      await fs.cp(
+        path.join(workspace, 'omp', name),
+        path.join(sourceDir, 'omp', name),
+      );
+    }
+    const serverDir = path.join(f.plugin, 'server');
+    const scenario = path.join(sourceDir, 'omp/scenario.mjs');
+    const original = await fs.readFile(scenario, 'utf8');
+    const manifestFile = path.join(sourceDir, 'omp/package.json');
+    const originalManifest = await fs.readFile(manifestFile, 'utf8');
+    for (const [damage, message] of [
+      ['missing', 'Expected one OMP scenario release marker'],
+      ['duplicate', 'Expected one OMP scenario release marker'],
+      ['sdk-pin', 'Release packaging requires exact SDK 19.5.0'],
+      ['version', 'Release version and commit must both match source HEAD'],
+      ['server-version', 'Packed version or browser API does not match source'],
+    ]) {
+      await fs.writeFile(
+        scenario,
+        damage === 'missing'
+          ? original.replace('/* OMP_SCENARIO_RELEASE */ null', 'null')
+          : damage === 'duplicate'
+            ? original + '\n/* OMP_SCENARIO_RELEASE */ null\n'
+            : original,
+      );
+      const manifest = JSON.parse(originalManifest);
+      if (damage === 'sdk-pin') {
+        manifest.devDependencies['@oh-my-pi/pi-ai'] = '^19.5.0';
+      }
+      await fs.writeFile(manifestFile, JSON.stringify(manifest));
+      const serverFile = path.join(serverDir, 'package.json');
+      const server = JSON.parse(await fs.readFile(serverFile, 'utf8'));
+      server.version = damage === 'server-version' ? '1.15.0' : sourceVersion;
+      await fs.writeFile(serverFile, JSON.stringify(server));
+      const unchanged = await snapshot(serverDir);
+      const ompDir = path.join(f.root, `invalid-${damage}`);
+      await assert.rejects(
+        packageRelease({
+          sourceDir,
+          serverDir,
+          ompDir,
+          releaseVersion:
+            damage === 'version'
+              ? `${sourceVersion}-y.7654321`
+              : sourceReleaseVersion,
+          sourceCommit: '1234567890abcdef1234567890abcdef12345678',
+        }),
+        {message},
+      );
+      await assert.rejects(fs.lstat(ompDir), {code: 'ENOENT'});
+      assert.deepEqual(await snapshot(serverDir), unchanged);
+    }
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('packaging without a local SDK fails before writing the staged package', async () => {
+  const f = await installation(
+    'release',
+    '1.16.0-y.1234567',
+    'out/Default/gen/src',
+  );
+  try {
+    const build = path.join(f.root, 'build-source');
+    await fs.mkdir(path.join(build, 'omp'), {recursive: true});
+    await fs.mkdir(path.join(build, 'scripts'));
+    await fs.mkdir(path.join(build, 'marketplace/lib'), {recursive: true});
+    await fs.cp(
+      path.join(workspace, 'omp/package-release.mjs'),
+      path.join(build, 'omp/package-release.mjs'),
+    );
+    await fs.cp(
+      path.join(workspace, 'scripts/build-info.mjs'),
+      path.join(build, 'scripts/build-info.mjs'),
+    );
+    await fs.cp(
+      path.join(workspace, 'marketplace/lib/omp-package.mjs'),
+      path.join(build, 'marketplace/lib/omp-package.mjs'),
+    );
+    await fs.symlink(
+      path.join(workspace, 'node_modules'),
+      path.join(build, 'node_modules'),
+    );
+    const serverDir = path.join(f.plugin, 'server');
+    const before = await snapshot(serverDir);
+    const ompDir = path.join(f.root, 'not-created');
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        '--no-install',
+        '--no-env-file',
+        path.join(build, 'omp/package-release.mjs'),
+        serverDir,
+        ompDir,
+        '1.16.0-y.1234567',
+        '1234567890abcdef1234567890abcdef12345678',
+      ],
+      {cwd: f.root, env: process.env, stdout: 'pipe', stderr: 'pipe'},
+    );
+    const [stdout, stderr, status] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    assert.notEqual(status, 0, stdout + stderr);
+    assert.match(stderr, /Cannot find (?:package|module) ['"]@oh-my-pi/);
+    await assert.rejects(fs.lstat(ompDir), {code: 'ENOENT'});
+    assert.deepEqual(await snapshot(serverDir), before);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('install indexes only public tools and never bootstraps during discovery', async () => {
+  const f = await installerFixture();
+  const trace = path.join(f.root, 'probe-trace');
+  const previousTrace = process.env.CDM_PROBE_TRACE;
+  process.env.CDM_PROBE_TRACE = trace;
+  try {
+    const {installOmpBrowser} = await f.installer();
+    const before = await snapshot(state);
+    assert.equal(
+      (await installOmpBrowser(f.options, f.dependencies)).status,
+      'planned',
+    );
+    assert.deepEqual(await snapshot(state), before);
+    await assert.rejects(fs.lstat(trace), {code: 'ENOENT'});
+    assert.equal(
+      (await installOmpBrowser({...f.options, apply: true}, f.dependencies))
+        .status,
+      'installed',
+    );
+    const {file, bytes, catalog} = await installedCatalog();
+    assert.equal(catalog.version, 1);
+    assert.equal(
+      path.basename(file),
+      `omp-tools-${createHash('sha256').update(catalog.key).digest('hex')}.json`,
+    );
+    assert.deepEqual(Object.keys(catalog).sort(), ['key', 'tools', 'version']);
+    const tab = catalog.tools.find(
+      (tool: {name: string}) => tool.name === 'tab_session',
+    );
+    assert.deepEqual(tab.inputSchema.properties.action.enum, ['info']);
+    assert.deepEqual(Object.keys(tab.inputSchema.properties), ['action']);
+    assert.equal(tab.inputSchema.additionalProperties, false);
+    assert.deepEqual(tab.inputSchema.required, ['action']);
+    assert.doesNotMatch(
+      bytes,
+      /resumeToken|conversationId|FIXTURE_RESUME_SECRET/,
+    );
+    assert.doesNotMatch(bytes, /private\.example|9333|CDM_FILESYSTEM_ROOT/);
+    assert.deepEqual(
+      catalog.tools.map((tool: {name: string}) => tool.name),
+      catalog.tools.map((tool: {name: string}) => tool.name).sort(),
+    );
+    assert.ok(
+      catalog.tools.some(
+        (tool: {name: string}) => tool.name === 'list_third_party',
+      ),
+    );
+    assert.equal((await fs.stat(file)).mode & 0o777, 0o600);
+    const events = (await fs.readFile(trace, 'utf8'))
+      .trim()
+      .split('\n')
+      .map(line => JSON.parse(line));
+    assert.ok(events.some(event => event.method === 'tools/list'));
+    assert.ok(
+      events
+        .filter(event => event.pid)
+        .every(event =>
+          event.argv.includes('--experimentalStructuredContent=true'),
+        ),
+    );
+    assert.ok(
+      events
+        .filter(event => event.method === 'tools/call')
+        .every(event => event.params.name === 'get_server_version'),
+    );
+    const stable = await snapshot(state);
+    assert.equal(
+      (await installOmpBrowser({...f.options, apply: true}, f.dependencies))
+        .status,
+      'unchanged',
+    );
+    assert.deepEqual(await snapshot(state), stable);
+    assert.equal(
+      await fs.readFile(trace, 'utf8'),
+      events.map(event => JSON.stringify(event)).join('\n') + '\n',
+    );
+  } finally {
+    if (previousTrace === undefined) {
+      delete process.env.CDM_PROBE_TRACE;
+    } else {
+      process.env.CDM_PROBE_TRACE = previousTrace;
+    }
+    await f.cleanup();
+  }
+});
+
+test('catalog keys bind complete release identity and canonical launch profile', async () => {
+  const f = await installerFixture();
+  try {
+    const {installOmpBrowser} = await f.installer();
+    await installOmpBrowser({...f.options, apply: true}, f.dependencies);
+    const files = {stateDir: state};
+    const profile = await readManagedProfile();
+    const keyA = catalogKey(f.prior.releaseId, profile);
+    const keyB = catalogKey(f.prior.releaseId, {
+      ...profile,
+      args: [...profile.args, '--categoryExtensions=false'],
+    });
+    assert.notEqual(keyA, keyB);
+    assert.notEqual(
+      keyA,
+      catalogKey(f.prior.releaseId, {
+        ...profile,
+        env: {...profile.env, CDM_EXTRA_ARGS: '--javascriptEvaluation=true'},
+      }),
+    );
+    assert.notEqual(
+      keyA,
+      catalogKey(`1.16.0-y.1234567-${'b'.repeat(64)}`, profile),
+    );
+    assert.equal(
+      keyA,
+      catalogKey(f.prior.releaseId, {
+        ...profile,
+        env: {
+          CDM_EXTRA_ARGS: profile.env.CDM_EXTRA_ARGS,
+          CDM_FILESYSTEM_ROOT: profile.env.CDM_FILESYSTEM_ROOT,
+        },
+      }),
+    );
+    const tools = await readCatalog(files, f.prior.releaseId, profile);
+    assert.ok(
+      tools.some((tool: {name: string}) => tool.name === 'list_extensions'),
+    );
+    f.route.args.push('--categoryExtensions=false');
+    await fs.writeFile(
+      nativeConfig,
+      JSON.stringify({mcpServers: {'chrome-devtools': f.route}}),
+    );
+    await installOmpBrowser({...f.options, apply: true}, f.dependencies);
+    const changed = await readCatalog(
+      files,
+      f.prior.releaseId,
+      await readManagedProfile(),
+    );
+    assert.equal(
+      changed.some((tool: {name: string}) => tool.name === 'list_extensions'),
+      false,
+    );
+    assert.ok(
+      (await readCatalog(files, f.prior.releaseId, profile)).some(
+        (tool: {name: string}) => tool.name === 'list_extensions',
+      ),
+    );
+  } finally {
+    await f.cleanup();
+  }
+});
+
+for (const damage of [
+  'missing',
+  'empty',
+  'json',
+  'schema',
+  'key',
+  'duplicate',
+  'private-tab',
+]) {
+  test(`explicit apply repairs ${damage} catalog but preview never writes or starts a process`, async () => {
+    const f = await installerFixture();
+    const previousTrace = process.env.CDM_PROBE_TRACE;
+    const trace = path.join(f.root, 'trace');
+    try {
+      const {installOmpBrowser} = await f.installer();
+      await installOmpBrowser({...f.options, apply: true}, f.dependencies);
+      const {file, catalog} = await installedCatalog();
+      if (damage === 'missing') {
+        await fs.rm(file);
+      } else {
+        await fs.writeFile(
+          file,
+          damage === 'empty'
+            ? ''
+            : damage === 'json'
+              ? '{'
+              : JSON.stringify({
+                  ...catalog,
+                  ...(damage === 'schema' ? {tools: []} : {}),
+                  ...(damage === 'key' ? {key: 'other'} : {}),
+                  ...(damage === 'duplicate'
+                    ? {tools: [...catalog.tools, catalog.tools[0]]}
+                    : {}),
+                  ...(damage === 'private-tab'
+                    ? {
+                        tools: catalog.tools.map((tool: {name: string}) =>
+                          tool.name === 'tab_session'
+                            ? {
+                                ...tool,
+                                description:
+                                  'resumeToken conversationId FIXTURE_RESUME_SECRET',
+                              }
+                            : tool,
+                        ),
+                      }
+                    : {}),
+                }),
+        );
+      }
+      process.env.CDM_PROBE_TRACE = trace;
+      const damaged = await snapshot(state);
+      assert.equal(
+        (await installOmpBrowser(f.options, f.dependencies)).status,
+        'planned',
+      );
+      assert.deepEqual(await snapshot(state), damaged);
+      await assert.rejects(fs.lstat(trace), {code: 'ENOENT'});
+      await assert.rejects(
+        readCatalog(
+          {stateDir: state},
+          f.prior.releaseId,
+          await readManagedProfile(),
+        ),
+      );
+      assert.equal(
+        (await installOmpBrowser({...f.options, apply: true}, f.dependencies))
+          .status,
+        'installed',
+      );
+      assert.ok(
+        (
+          await readCatalog(
+            {stateDir: state},
+            f.prior.releaseId,
+            await readManagedProfile(),
+          )
+        ).length,
+      );
+      assert.equal(
+        (await fs.readdir(state)).filter(name => name === path.basename(file))
+          .length,
+        1,
+      );
+      const after = await fs.readFile(trace, 'utf8');
+      assert.equal(
+        (await installOmpBrowser({...f.options, apply: true}, f.dependencies))
+          .status,
+        'unchanged',
+      );
+      assert.equal(await fs.readFile(trace, 'utf8'), after);
+    } finally {
+      if (previousTrace === undefined) {
+        delete process.env.CDM_PROBE_TRACE;
+      } else {
+        process.env.CDM_PROBE_TRACE = previousTrace;
+      }
+      await f.cleanup();
+    }
+  });
+}
+
+for (const damage of [
+  'public',
+  'symlink',
+  'hardlink',
+  'foreign-owner',
+  'directory',
+]) {
+  test(`unsafe ${damage} catalog is never read or replaced`, async () => {
+    const f = await installerFixture();
+    try {
+      const {installOmpBrowser} = await f.installer();
+      await installOmpBrowser({...f.options, apply: true}, f.dependencies);
+      const {file} = await installedCatalog();
+      const external = path.join(f.root, 'external');
+      if (damage === 'public') {
+        await fs.chmod(file, 0o644);
+      } else if (damage === 'symlink') {
+        await fs.rename(file, external);
+        await fs.symlink(external, file);
+      } else if (damage === 'hardlink') {
+        await fs.link(file, external);
+      } else if (damage === 'directory') {
+        await fs.rm(file);
+        await fs.mkdir(file, {mode: 0o700});
+      } else {
+        const getuid = process.getuid;
+        assert.ok(getuid);
+        const owner = getuid();
+        const lstat = fs.lstat.bind(fs);
+        sinon
+          .stub(fs, 'lstat')
+          .callsFake(async (...args: Parameters<typeof fs.lstat>) => {
+            const info = await lstat(...args);
+            if (String(args[0]) === file) {
+              Object.defineProperty(info, 'uid', {value: owner + 1});
+            }
+            return info;
+          });
+      }
+      const before = await snapshot(state);
+      await assert.rejects(
+        readCatalog(
+          {stateDir: state},
+          f.prior.releaseId,
+          await readManagedProfile(),
+        ),
+      );
+      for (const apply of [false, true]) {
+        await assert.rejects(
+          installOmpBrowser({...f.options, apply}, f.dependencies),
+        );
+        assert.deepEqual(await snapshot(state), before);
+      }
+    } finally {
+      sinon.restore();
+      await f.cleanup();
+    }
+  });
+}
+
+test('catalog reader refuses an inode substituted between lstat and open', async () => {
+  const f = await installerFixture();
+  try {
+    const {installOmpBrowser} = await f.installer();
+    await installOmpBrowser({...f.options, apply: true}, f.dependencies);
+    const {file} = await installedCatalog();
+    const profile = await readManagedProfile();
+    const open = fs.open.bind(fs);
+    sinon
+      .stub(fs, 'open')
+      .callsFake(async (...args: Parameters<typeof fs.open>) => {
+        const handle = await open(...args);
+        if (String(args[0]) === file) {
+          const stat = handle.stat.bind(handle);
+          sinon.stub(handle, 'stat').callsFake(async () => {
+            const info = await stat();
+            Object.defineProperty(info, 'ino', {value: Number(info.ino) + 1});
+            return info;
+          });
+        }
+        return handle;
+      });
+    await assert.rejects(
+      readCatalog({stateDir: state}, f.prior.releaseId, profile),
+      {code: 'BROWSER_CATALOG_UNSAFE'},
+    );
+  } finally {
+    sinon.restore();
+    await f.cleanup();
+  }
+});
+
+test('catalog publication does not overwrite a late symlink substitution', async () => {
+  const f = await installerFixture();
+  try {
+    const {installOmpBrowser} = await f.installer();
+    await installOmpBrowser({...f.options, apply: true}, f.dependencies);
+    const {file} = await installedCatalog();
+    await fs.writeFile(file, '');
+    const external = path.join(f.root, 'foreign-catalog');
+    await fs.writeFile(external, 'foreign sentinel', {mode: 0o600});
+    const open = fs.open.bind(fs);
+    sinon
+      .stub(fs, 'open')
+      .callsFake(async (...args: Parameters<typeof fs.open>) => {
+        if (path.basename(String(args[0])).startsWith('.omp-tools-')) {
+          await fs.rm(file);
+          await fs.symlink(external, file);
+        }
+        return await open(...args);
+      });
+    await assert.rejects(
+      installOmpBrowser({...f.options, apply: true}, f.dependencies),
+    );
+    assert.equal(await fs.readlink(file), external);
+    assert.equal(await fs.readFile(external, 'utf8'), 'foreign sentinel');
+    assert.equal(
+      await fs.readlink(path.join(state, 'current')),
+      `releases/${f.prior.releaseId}`,
+    );
+    assert.equal(f.links.length, 1);
+  } finally {
+    sinon.restore();
+    await f.cleanup();
+  }
+});
+
+test('catalog writer leaves an unowned temporary object untouched on exclusive-create failure', async () => {
+  const f = await installerFixture();
+  let collision: string | undefined;
+  try {
+    const {installOmpBrowser} = await f.installer();
+    await installOmpBrowser({...f.options, apply: true}, f.dependencies);
+    const {file} = await installedCatalog();
+    await fs.writeFile(file, '');
+    const external = path.join(f.root, 'unowned-temporary');
+    await fs.writeFile(external, 'keep this', {mode: 0o600});
+    const open = fs.open.bind(fs);
+    sinon
+      .stub(fs, 'open')
+      .callsFake(async (...args: Parameters<typeof fs.open>) => {
+        const target = String(args[0]);
+        if (path.basename(target).startsWith('.omp-tools-')) {
+          collision = target;
+          await fs.symlink(external, target);
+        }
+        return await open(...args);
+      });
+    await assert.rejects(
+      installOmpBrowser({...f.options, apply: true}, f.dependencies),
+    );
+    assert.ok(collision);
+    assert.equal(await fs.readlink(collision), external);
+    assert.equal(await fs.readFile(external, 'utf8'), 'keep this');
+  } finally {
+    sinon.restore();
+    await f.cleanup();
+  }
+});
+
+test('catalog public projection validates private capabilities and rejects unserializable schemas', () => {
+  const schema = {type: 'object', properties: {}};
+  const tools = [
+    {
+      name: 'get_server_version',
+      inputSchema: schema,
+      annotations: {readOnlyHint: true, category: 'private'},
+    },
+    {name: 'list_pages', inputSchema: schema},
+    {name: 'new_page', inputSchema: schema},
+    {
+      name: 'tab_session',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          action: {enum: ['info', 'bootstrap', 'resume']},
+          client: {type: 'string'},
+          conversationId: {type: 'string'},
+        },
+      },
+      _meta: {secret: 'FIXTURE_RESUME_SECRET'},
+    },
+  ];
+  const result = publicTools(tools);
+  assert.deepEqual(Object.keys(result[0]).sort(), [
+    'annotations',
+    'description',
+    'inputSchema',
+    'name',
+  ]);
+  assert.deepEqual(result[0].annotations, {readOnlyHint: true});
+  assert.doesNotMatch(
+    JSON.stringify(result),
+    /conversationId|FIXTURE_RESUME_SECRET|category/,
+  );
+  assert.throws(() => publicTools([...tools, tools[0]]));
+  assert.throws(() =>
+    publicTools(tools.filter(tool => tool.name !== 'list_pages')),
+  );
+  assert.throws(() =>
+    publicTools(
+      tools.map(tool =>
+        tool.name === 'tab_session'
+          ? {
+              ...tool,
+              inputSchema: {
+                type: 'object',
+                properties: {action: {enum: ['info']}},
+              },
+            }
+          : tool,
+      ),
+    ),
+  );
+  assert.throws(() =>
+    publicTools(
+      tools.map(tool =>
+        tool.name === 'new_page'
+          ? {...tool, inputSchema: {...schema, custom: () => 'not JSON'}}
+          : tool,
+      ),
+    ),
+  );
+});
+
+test('interrupted catalog publication preserves current and explicit apply recovers', async () => {
+  const f = await installerFixture();
+  const next = await installation('release', '1.17.0-y.1234567');
+  try {
+    const ownership = path.join(
+      next.plugin,
+      'server/out/Default/gen/src/ownership',
+    );
+    await fs.mkdir(ownership, {recursive: true});
+    await fs.cp(
+      path.join(workspace, 'src/ownership/session-state.mjs'),
+      path.join(ownership, 'session-state.mjs'),
+    );
+    const {installOmpBrowser} = await f.installer();
+    await installOmpBrowser({...f.options, apply: true}, f.dependencies);
+    const old = await installedCatalog();
+    const links = f.links.length;
+    const rename = fs.rename.bind(fs);
+    const broken = sinon
+      .stub(fs, 'rename')
+      .callsFake(async (source, destination) => {
+        if (/omp-tools-[a-f0-9]{64}\.json$/.test(String(destination))) {
+          throw new Error('Interrupted catalog write');
+        }
+        await rename(source, destination);
+      });
+    await assert.rejects(
+      installOmpBrowser({pluginDir: next.plugin, apply: true}, f.dependencies),
+    );
+    assert.equal((await f.store.readCurrent()).releaseId, f.prior.releaseId);
+    assert.equal(f.links.length, links);
+    assert.equal(await fs.readFile(old.file, 'utf8'), old.bytes);
+    broken.restore();
+    assert.equal(
+      (
+        await installOmpBrowser(
+          {pluginDir: next.plugin, apply: true},
+          f.dependencies,
+        )
+      ).status,
+      'installed',
+    );
+    assert.equal(
+      (await f.store.readCurrent()).pluginVersion,
+      '1.17.0-y.1234567',
+    );
+    await installedCatalog();
+  } finally {
+    sinon.restore();
+    await next.cleanup();
+    await f.cleanup();
+  }
+});
+
+for (const mode of [
+  'catalog-private-missing',
+  'catalog-bootstrap-missing',
+  'catalog-duplicate',
+  'catalog-runtime-mismatch',
+]) {
+  test(`profile-specific ${mode} fails before activation`, async () => {
+    const f = await installerFixture();
+    const next = await installation(mode, '1.17.0-y.1234567');
+    const previousTrace = process.env.CDM_PROBE_TRACE;
+    try {
+      const ownership = path.join(
+        next.plugin,
+        'server/out/Default/gen/src/ownership',
+      );
+      await fs.mkdir(ownership, {recursive: true});
+      await fs.cp(
+        path.join(workspace, 'src/ownership/session-state.mjs'),
+        path.join(ownership, 'session-state.mjs'),
+      );
+      process.env.CDM_PROBE_TRACE = path.join(f.root, 'trace');
+      const {installOmpBrowser} = await f.installer();
+      await assert.rejects(
+        installOmpBrowser(
+          {pluginDir: next.plugin, apply: true},
+          f.dependencies,
+        ),
+      );
+      assert.equal((await f.store.readCurrent()).releaseId, f.prior.releaseId);
+      assert.equal(f.links.length, 0);
+      const calls = (await fs.readFile(process.env.CDM_PROBE_TRACE, 'utf8'))
+        .trim()
+        .split('\n')
+        .map(line => JSON.parse(line));
+      assert.ok(
+        calls.some(
+          call => call.pid && call.extra === '--javascriptEvaluation=false',
+        ),
+      );
+      assert.ok(
+        calls
+          .filter(call => call.method === 'tools/call')
+          .every(call => call.params.name === 'get_server_version'),
+      );
+    } finally {
+      if (previousTrace === undefined) {
+        delete process.env.CDM_PROBE_TRACE;
+      } else {
+        process.env.CDM_PROBE_TRACE = previousTrace;
+      }
+      await next.cleanup();
+      await f.cleanup();
+    }
+  });
+}
+
+for (const [args, extra, structured, background, added] of [
+  [[], '', true, false, true],
+  [
+    [],
+    '--javascriptEvaluation=false --bringPagesToFront=false',
+    true,
+    true,
+    true,
+  ],
+  [['--experimentalStructuredContent=false'], '', false, false, false],
+  [['--experimentalStructuredContent', 'false'], '', false, false, false],
+  [[], '--experimentalToonFormat=true', false, false, false],
+  [
+    ['--experimentalStructuredContent=false'],
+    '--experimentalStructuredContent=true --bringPagesToFront=true',
+    true,
+    false,
+    false,
+  ],
+  [
+    ['--experimentalStructuredContent=true'],
+    '--experimentalStructuredContent=false --bringPagesToFront=false',
+    false,
+    true,
+    false,
+  ],
+  [
+    ['--experimentalStructuredContent=true'],
+    '--experimentalToonFormat=true',
+    true,
+    false,
+    false,
+  ],
+  [[], '--experimentalToonFormat=false', false, false, false],
+] as const) {
+  test(`actor options respect explicit output and last extra-args value (${JSON.stringify([args, extra])})`, async () => {
+    const profile = {
+      command: 'sh',
+      args: [
+        '/managed/run.sh',
+        '--browserUrl',
+        'http://127.0.0.1:1',
+        '--pageIdRouting',
+        ...args,
+      ],
+      env: {CDM_EXTRA_ARGS: extra},
+    };
+    const before = JSON.stringify(profile);
+    const options = actorOptions(profile);
+    const indexProfile = {args: profile.args.slice(1), env: profile.env};
+    assert.equal(
+      catalogKey(`release-${'a'.repeat(64)}`, profile),
+      catalogKey(`release-${'a'.repeat(64)}`, indexProfile),
+    );
+    assert.equal(options.structured, structured);
+    assert.equal(options.background, background);
+    assert.equal(JSON.stringify(profile), before);
+    assert.deepEqual(
+      options.config.args,
+      added
+        ? [...profile.args, '--experimentalStructuredContent=true']
+        : profile.args,
+    );
+  });
+}
+
+test('prunes only after verified native link and preserves the rollback pair and private data', async () => {
+  const f = await retentionFixture();
+  const processes = sinon
+    .stub(childProcess, 'execFile')
+    .yields(null, `${process.pid} node installer-fixture\n`, '');
+  try {
+    const profile = path.join(state, 'omp-browser.json');
+    const sessions = path.join(state, 'client-sessions', 'control.json');
+    await fs.mkdir(path.dirname(sessions), {recursive: true, mode: 0o700});
+    await fs.writeFile(sessions, 'private-session-control\n', {mode: 0o600});
+    const protectedFiles = [profile, sessions, path.join(state, 'run.sh')];
+    const before = await Promise.all(
+      protectedFiles.map(file => fs.readFile(file)),
+    );
+    const previous = await snapshot(f.b.directory);
+    const result = await f.installOmpBrowser(f.options, {
+      async link(target: string) {
+        await f.store.readRelease(f.a.releaseId);
+        await f.dependencies.link(target);
+      },
+    });
+    assert.equal(result.status, 'installed');
+    const c = await f.store.readCurrent();
+    assert.deepEqual(
+      (await fs.readdir(path.join(state, 'releases'))).sort(),
+      [f.b.releaseId, c.releaseId].sort(),
+    );
+    assert.deepEqual(
+      (await fs.readdir(path.join(state, '.records'))).sort(),
+      [f.b.releaseId + '.json', c.releaseId + '.json'].sort(),
+    );
+    assert.deepEqual(await snapshot(f.b.directory), previous);
+    assert.deepEqual(
+      await Promise.all(protectedFiles.map(file => fs.readFile(file))),
+      before,
+    );
+    assert.equal(
+      (
+        await f.installOmpBrowser(
+          {pluginDir: f.b.directory, apply: true},
+          f.dependencies,
+        )
+      ).status,
+      'installed',
+    );
+    await f.store.readRelease(c.releaseId);
+    assert.equal((await f.store.readCurrent()).releaseId, f.b.releaseId);
+    assert.deepEqual(await snapshot(f.b.directory), previous);
+    assert.deepEqual(
+      await Promise.all(protectedFiles.map(file => fs.readFile(file))),
+      before,
+    );
+  } finally {
+    processes.restore();
+    await f.cleanup();
+  }
+});
+
+test('preview and unchanged retain a third release without state changes', async () => {
+  const f = await retentionFixture();
+  try {
+    await f.store.publish(await f.store.stage(f.options.pluginDir, 'release'));
+    const before = await snapshot(state);
+    assert.equal(
+      (
+        await f.installOmpBrowser(
+          {pluginDir: f.options.pluginDir},
+          f.dependencies,
+        )
+      ).status,
+      'planned',
+    );
+    assert.deepEqual(await snapshot(state), before);
+    assert.equal(
+      (
+        await f.installOmpBrowser(
+          {pluginDir: f.b.directory, apply: true},
+          f.dependencies,
+        )
+      ).status,
+      'unchanged',
+    );
+    assert.deepEqual(await snapshot(state), before);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('first installation does not prune existing releases', async () => {
+  const f = await retentionFixture();
+  try {
+    await f.store.publish(await f.store.stage(f.options.pluginDir, 'release'));
+    await fs.unlink(path.join(state, 'current'));
+    const config = JSON.parse(await fs.readFile(nativeConfig, 'utf8'));
+    delete config.mcpServers['chrome-devtools'];
+    await fs.writeFile(nativeConfig, JSON.stringify(config));
+    const releases = await snapshot(path.join(state, 'releases'));
+    const records = await snapshot(path.join(state, '.records'));
+    assert.equal(
+      (
+        await f.installOmpBrowser(
+          {pluginDir: f.b.directory, apply: true},
+          f.dependencies,
+        )
+      ).status,
+      'installed',
+    );
+    assert.deepEqual(await snapshot(path.join(state, 'releases')), releases);
+    assert.deepEqual(await snapshot(path.join(state, '.records')), records);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+for (const confirmation of [
+  'missing link',
+  'missing registration',
+  'wrong registration',
+]) {
+  test(`does not prune without verified native ${confirmation}`, async () => {
+    const f = await retentionFixture();
+    try {
+      await assert.rejects(
+        f.installOmpBrowser(f.options, {
+          async link(target: string) {
+            await f.dependencies.link(target);
+            if (confirmation === 'missing link') {
+              await fs.unlink(pluginLink);
+            } else {
+              const file = getPluginsLockfile();
+              const config = JSON.parse(await fs.readFile(file, 'utf8'));
+              if (confirmation === 'missing registration') {
+                delete config.plugins['@yarikmix/omp-agent-browser'];
+              } else {
+                config.plugins['@yarikmix/omp-agent-browser'].version = 'wrong';
+              }
+              await fs.writeFile(file, JSON.stringify(config));
+            }
+          },
+        }),
+      );
+      await f.store.readRelease(f.a.releaseId);
+      await f.store.readRelease(f.b.releaseId);
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+
+for (const outcome of ['error', 'busy']) {
+  test(`cleanup ${outcome} preserves successful installation and releases the lock with safe diagnostics`, async () => {
+    const f = await retentionFixture();
+    const prune = ReleaseStore.prototype.prune;
+    const write = process.stderr.write;
+    let stderr = '';
+    try {
+      ReleaseStore.prototype.prune = async function (
+        current: string,
+        previous: string,
+      ) {
+        await this.readRelease(current);
+        await this.readRelease(previous);
+        assert.equal(previous, f.b.releaseId);
+        await fs.lstat(path.join(state, 'update.lock'));
+        if (outcome === 'error') {
+          throw new Error('ENV_BAIT_SECRET private-process argv');
+        }
+        return [f.a.releaseId];
+      };
+      process.stderr.write = ((chunk: string) => {
+        stderr += chunk;
+        return true;
+      }) as typeof process.stderr.write;
+      const result = await f.installOmpBrowser(f.options, f.dependencies);
+      assert.equal(result.status, 'installed');
+      await f.store.readRelease(f.a.releaseId);
+      await f.store.readRelease(f.b.releaseId);
+      await f.store.readCurrent();
+      assert.match(
+        stderr,
+        outcome === 'error'
+          ? /OMP_BROWSER_CLEANUP_DEFERRED/
+          : /OMP_BROWSER_CLEANUP_BUSY/,
+      );
+      assert.doesNotMatch(stderr, /ENV_BAIT_SECRET|private-process|argv|9333/);
+      assert.doesNotMatch(
+        stderr,
+        outcome === 'error'
+          ? /OMP_BROWSER_CLEANUP_BUSY/
+          : /OMP_BROWSER_CLEANUP_DEFERRED/,
+      );
+      await assert.rejects(fs.lstat(path.join(state, 'update.lock')), {
+        code: 'ENOENT',
+      });
+    } finally {
+      ReleaseStore.prototype.prune = prune;
+      process.stderr.write = write;
+      await f.cleanup();
+    }
+  });
+}
+
+test('CLI no-write preview works using native OMP only and does not print private launch settings', async () => {
+  const f = await installerFixture();
+  try {
+    const beforeState = await snapshot(state);
+    const beforeAgent = await snapshot(path.dirname(nativeConfig));
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        '--no-install',
+        '--no-env-file',
+        cli,
+        '--plugin-dir',
+        f.plugin,
+      ],
+      {cwd: workspace, env: process.env, stdout: 'pipe', stderr: 'pipe'},
+    );
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]);
+    assert.equal(
+      code,
+      0,
+      'new OMP-only preview must succeed through its real CLI',
+    );
+    assert.match(stdout, /planned/);
+    assert.doesNotMatch(
+      stdout + stderr,
+      /private\.example|9333|javascriptEvaluation|CDM_FILESYSTEM_ROOT|unrelated-fixture/,
+    );
+    assert.deepEqual(await snapshot(state), beforeState);
+    assert.deepEqual(await snapshot(path.dirname(nativeConfig)), beforeAgent);
+    assert.equal(f.links.length, 0);
+    await assert.rejects(fs.lstat(path.join(process.env.HOME, '.codex')), {
+      code: 'ENOENT',
+    });
+    await assert.rejects(fs.lstat(path.join(process.env.HOME, '.claude')), {
+      code: 'ENOENT',
+    });
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('preview accepts a legacy manifest with engines.omp without writes', async () => {
+  const f = await installerFixture();
+  try {
+    const file = path.join(f.plugin, 'omp/package.json');
+    const manifest = JSON.parse(await fs.readFile(file, 'utf8'));
+    manifest.engines = {omp: '19.0.0'};
+    await fs.writeFile(file, JSON.stringify(manifest));
+    const beforeState = await snapshot(state);
+    const beforeAgent = await snapshot(path.dirname(nativeConfig));
+    const {installOmpBrowser} = await f.installer();
+    const result = await installOmpBrowser(f.options, f.dependencies);
+    assert.equal(result.status, 'planned');
+    assert.deepEqual(await snapshot(state), beforeState);
+    assert.deepEqual(await snapshot(path.dirname(nativeConfig)), beforeAgent);
+    assert.equal(f.links.length, 0);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+async function upgradeAndRollback(
+  previousVersion: string,
+  previousCommit: string,
+) {
+  const f = await installerFixture(
+    12345,
+    previousVersion,
+    previousCommit,
+    true,
+  );
+  let next;
+  try {
+    const previous = f.prior;
+    await assert.rejects(
+      fs.lstat(path.join(previous.directory, 'omp/catalog.mjs')),
+      {code: 'ENOENT'},
+    );
+    assert.equal(
+      (await fs.readdir(state)).some(name => name.startsWith('omp-tools-')),
+      false,
+    );
+    await fs.mkdir(path.dirname(ompSkillPath), {recursive: true});
+    await fs.symlink(
+      path.join(previous.directory, 'server/skills/agent-browser'),
+      ompSkillPath,
+    );
+    await new PluginManager(f.root).link(path.join(state, 'current/omp'));
+    const config = JSON.parse(await fs.readFile(nativeConfig, 'utf8'));
+    config.disabledServers = ['chrome-devtools'];
+    delete config.mcpServers['chrome-devtools'];
+    await fs.writeFile(nativeConfig, JSON.stringify(config), {mode: 0o600});
+    const profileFile = path.join(state, 'omp-browser.json');
+    const profileBytes =
+      JSON.stringify(
+        {
+          format: 'omp-agent-browser-profile',
+          version: 1,
+          args: f.route.args.slice(1),
+          env: f.route.env,
+          timeout: 12345,
+        },
+        null,
+        2,
+      ) + '\n';
+    await fs.writeFile(profileFile, profileBytes, {mode: 0o600});
+    const oldBytes = await snapshot(previous.directory);
+    const oldSkill = await fs.readlink(ompSkillPath);
+    const launcher = await fs.readFile(path.join(state, 'run.sh'));
+    const sessions = path.join(state, 'client-sessions');
+    await fs.mkdir(sessions, {mode: 0o700});
+    await fs.writeFile(
+      path.join(sessions, 'identity.json'),
+      'PRIVATE_IDENTITY',
+      {mode: 0o600},
+    );
+    const identity = await snapshot(sessions);
+    next = await installation('release', '1.16.0-y.1234567');
+    const ownership = path.join(
+      next.plugin,
+      'server/out/Default/gen/src/ownership',
+    );
+    await fs.mkdir(ownership, {recursive: true});
+    await fs.cp(
+      path.join(workspace, 'src/ownership/session-state.mjs'),
+      path.join(ownership, 'session-state.mjs'),
+    );
+    const {installOmpBrowser} = await f.installer();
+    const options = {pluginDir: next.plugin, apply: true};
+    assert.equal(
+      (await installOmpBrowser(options, f.dependencies)).status,
+      'installed',
+    );
+    const upgraded = await f.store.readCurrent();
+    assert.equal(upgraded?.pluginVersion, '1.16.0-y.1234567');
+    assert.equal(
+      (await installOmpBrowser(options, f.dependencies)).status,
+      'unchanged',
+    );
+    assert.equal(await fs.readFile(profileFile, 'utf8'), profileBytes);
+    assert.deepEqual((await readManagedProfile()).args, f.route.args);
+    const beforeRollback = await snapshot(state);
+    const rollback = {pluginDir: previous.directory};
+    assert.equal(
+      (await installOmpBrowser(rollback, f.dependencies)).status,
+      'planned',
+    );
+    assert.deepEqual(await snapshot(state), beforeRollback);
+    assert.equal(
+      (
+        await installOmpBrowser(
+          {pluginDir: await fs.realpath(previous.directory)},
+          f.dependencies,
+        )
+      ).status,
+      'planned',
+    );
+    assert.deepEqual(await snapshot(state), beforeRollback);
+    for (const apply of [false, true]) {
+      await assert.rejects(
+        installOmpBrowser({...f.options, apply}, f.dependencies),
+      );
+      assert.deepEqual(await snapshot(state), beforeRollback);
+    }
+    assert.equal(
+      (await installOmpBrowser({...rollback, apply: true}, f.dependencies))
+        .status,
+      'installed',
+    );
+    assert.equal(
+      (await installOmpBrowser({...rollback, apply: true}, f.dependencies))
+        .status,
+      'unchanged',
+    );
+    assert.equal((await f.store.readCurrent())?.pluginVersion, previousVersion);
+    assert.equal(await fs.readFile(profileFile, 'utf8'), profileBytes);
+    assert.equal(await fs.readlink(ompSkillPath), oldSkill);
+    assert.deepEqual(await snapshot(previous.directory), oldBytes);
+    assert.deepEqual(
+      await fs.readFile(nativeConfig, 'utf8'),
+      JSON.stringify(config),
+    );
+    assert.deepEqual(await fs.readFile(path.join(state, 'run.sh')), launcher);
+    assert.deepEqual(await snapshot(sessions), identity);
+    assert.equal(
+      (await installOmpBrowser(options, f.dependencies)).status,
+      'installed',
+    );
+    assert.equal((await f.store.readCurrent())?.releaseId, upgraded?.releaseId);
+    assert.equal(
+      (await installOmpBrowser(options, f.dependencies)).status,
+      'unchanged',
+    );
+    assert.equal(await fs.readFile(profileFile, 'utf8'), profileBytes);
+    assert.deepEqual(await fs.readFile(path.join(state, 'run.sh')), launcher);
+    assert.deepEqual(await snapshot(sessions), identity);
+    assert.deepEqual(await snapshot(previous.directory), oldBytes);
+    const external = path.join(f.root, 'linked-release');
+    await fs.rename(previous.directory, external);
+    await fs.symlink(external, previous.directory);
+    const unsafeState = await snapshot(state);
+    for (const apply of [false, true]) {
+      await assert.rejects(
+        installOmpBrowser({...rollback, apply}, f.dependencies),
+      );
+      assert.deepEqual(await snapshot(state), unsafeState);
+    }
+  } finally {
+    await next?.cleanup();
+    await f.cleanup();
+  }
+}
+
+for (const [previousVersion, previousCommit] of [
+  ['1.14.0-y.3c5bc97', '3c5bc9707cb2909df467c20f3d140a67f8d4bbc8'],
+  ['1.16.0-y.ad00c68', 'ad00c68'.padEnd(40, '0')],
+]) {
+  test(`upgrades ${previousVersion} and rolls back without an old catalog or immutable changes`, async () => {
+    await upgradeAndRollback(previousVersion, previousCommit);
+  });
+}
+
+for (const damage of [
+  'missing-catalog',
+  'missing-scenario',
+  'symlink-catalog',
+  'symlink-scenario',
+  'browser-api',
+  'missing-browser-api',
+  'scenario-version',
+  'unstamped-scenario',
+  'scenario-tool',
+  'scenario-namespace',
+]) {
+  test(`new release requires both modules and rejects ${damage} without changing current`, async () => {
+    const f = await installerFixture();
+    const next = await installation('release', '1.17.0-y.1234567');
+    try {
+      const helper = path.join(
+        next.plugin,
+        'server/out/Default/gen/src/ownership/session-state.mjs',
+      );
+      await fs.mkdir(path.dirname(helper), {recursive: true});
+      await fs.cp(
+        path.join(workspace, 'src/ownership/session-state.mjs'),
+        helper,
+      );
+      const {installOmpBrowser} = await f.installer();
+      assert.equal(
+        (await installOmpBrowser({pluginDir: next.plugin}, f.dependencies))
+          .status,
+        'planned',
+      );
+      const manifestFile = path.join(next.plugin, 'omp/package.json');
+      if (damage.includes('browser-api')) {
+        const manifest = JSON.parse(await fs.readFile(manifestFile, 'utf8'));
+        if (damage === 'missing-browser-api') {
+          delete manifest.browserApi;
+        } else {
+          manifest.browserApi = 2;
+        }
+        await fs.writeFile(manifestFile, JSON.stringify(manifest));
+      } else if (damage === 'scenario-version') {
+        const file = path.join(next.plugin, 'omp/scenario.mjs');
+        await fs.writeFile(
+          file,
+          (await fs.readFile(file, 'utf8')).replaceAll(
+            '1.17.0-y.1234567',
+            '1.17.0-y.7654321',
+          ),
+        );
+      } else if (damage === 'unstamped-scenario') {
+        await fs.cp(
+          path.join(workspace, 'omp/scenario.mjs'),
+          path.join(next.plugin, 'omp/scenario.mjs'),
+        );
+      } else if (
+        damage === 'scenario-tool' ||
+        damage === 'scenario-namespace'
+      ) {
+        const file = path.join(next.plugin, 'omp/scenario.mjs');
+        const source = await fs.readFile(file, 'utf8');
+        await fs.writeFile(
+          file,
+          damage === 'scenario-tool'
+            ? source.replace('mcp__chrome_devtools_click', 'mcp__other_click')
+            : source.replace('"name":"chrome_devtools"', '"name":"other"'),
+        );
+      } else {
+        const file = path.join(
+          next.plugin,
+          'omp',
+          damage.endsWith('catalog') ? 'catalog.mjs' : 'scenario.mjs',
+        );
+        const bytes = await fs.readFile(file);
+        await fs.rm(file);
+        if (damage.startsWith('symlink')) {
+          const samePackage = path.join(next.plugin, 'omp/linked.mjs');
+          await fs.writeFile(samePackage, bytes);
+          await fs.symlink('linked.mjs', file);
+        }
+      }
+      const before = await snapshot(state);
+      const nativeBefore = await snapshot(path.dirname(nativeConfig));
+      const child = Bun.spawn(
+        [
+          process.execPath,
+          '--no-install',
+          '--no-env-file',
+          cli,
+          '--plugin-dir',
+          next.plugin,
+          '--apply',
+        ],
+        {cwd: f.root, env: process.env, stdout: 'pipe', stderr: 'pipe'},
+      );
+      const [stdout, stderr, status] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+      assert.equal(status !== 0, true, stdout + stderr);
+      assert.equal((await f.store.readCurrent())?.releaseId, f.prior.releaseId);
+      assert.deepEqual(await snapshot(state), before);
+      assert.deepEqual(
+        await snapshot(path.dirname(nativeConfig)),
+        nativeBefore,
+      );
+    } finally {
+      await next.cleanup();
+      await f.cleanup();
+    }
+  });
+}
+
+for (const invalid of ['version', 'external entrypoint', 'external journal']) {
+  test(`installer rejects ${invalid} before changing current or native config`, async () => {
+    const f = await installerFixture();
+    try {
+      if (invalid === 'version') {
+        const file = path.join(f.plugin, 'server/package.json');
+        const manifest = JSON.parse(await fs.readFile(file, 'utf8'));
+        manifest.version = '1.14.0';
+        await fs.writeFile(file, JSON.stringify(manifest));
+      } else if (invalid === 'external entrypoint') {
+        const entry = path.join(
+          f.plugin,
+          'server/build/src/bin/chrome-devtools-mcp.js',
+        );
+        const external = path.join(f.root, 'external-server.mjs');
+        await fs.rename(entry, external);
+        await fs.symlink(external, entry);
+      } else {
+        const external = path.join(f.root, 'external-transaction');
+        await fs.mkdir(external, {mode: 0o700});
+        await fs.symlink(
+          external,
+          path.join(state, 'transactions/12345678-1234-4234-8234-123456789abc'),
+        );
+      }
+      const before = await snapshot(state);
+      const nativeBefore = await snapshot(path.dirname(nativeConfig));
+      const {installOmpBrowser} = await f.installer();
+      for (const apply of [false, true]) {
+        await assert.rejects(
+          installOmpBrowser({...f.options, apply}, f.dependencies),
+        );
+        assert.deepEqual(await snapshot(state), before);
+        assert.deepEqual(
+          await snapshot(path.dirname(nativeConfig)),
+          nativeBefore,
+        );
+      }
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+
+test('new packages cannot register a legacy skill', async () => {
+  const f = await installerFixture();
+  try {
+    const file = path.join(f.plugin, 'omp/package.json');
+    const manifest = JSON.parse(await fs.readFile(file, 'utf8'));
+    manifest.omp.skills = ['../server/skills/agent-browser'];
+    await fs.writeFile(file, JSON.stringify(manifest));
+    const {installOmpBrowser} = await f.installer();
+    const before = await snapshot(state);
+    for (const apply of [false, true]) {
+      await assert.rejects(
+        installOmpBrowser({...f.options, apply}, f.dependencies),
+      );
+      assert.deepEqual(await snapshot(state), before);
+    }
+  } finally {
+    await f.cleanup();
+  }
+});
+
+for (const unsafe of ['public', 'symlink', 'hardlink']) {
+  test(`managed ${unsafe} profile blocks installation without writes`, async () => {
+    const f = await installerFixture();
+    try {
+      const {installOmpBrowser} = await f.installer();
+      await installOmpBrowser({...f.options, apply: true}, f.dependencies);
+      const file = path.join(state, 'omp-browser.json');
+      const external = path.join(f.root, 'external-profile');
+      if (unsafe === 'public') {
+        await fs.chmod(file, 0o644);
+      } else if (unsafe === 'symlink') {
+        await fs.rename(file, external);
+        await fs.symlink(external, file);
+      } else {
+        await fs.link(file, external);
+      }
+      const before = await snapshot(state);
+      const config = await fs.readFile(nativeConfig);
+      for (const apply of [false, true]) {
+        await assert.rejects(
+          installOmpBrowser({...f.options, apply}, f.dependencies),
+        );
+        assert.deepEqual(await snapshot(state), before);
+        assert.deepEqual(await fs.readFile(nativeConfig), config);
+      }
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+
+for (const mode of [0o640, 0o644]) {
+  test(`explicit profile with public mode ${mode.toString(8)} is rejected without writes`, async () => {
+    const f = await installerFixture();
+    try {
+      const file = path.join(f.root, 'profile.json');
+      await fs.writeFile(
+        file,
+        JSON.stringify({mcpServers: {'chrome-devtools': f.route}}),
+        {mode},
+      );
+      await fs.chmod(file, mode);
+      const before = await snapshot(state);
+      const {installOmpBrowser} = await f.installer();
+      for (const apply of [false, true]) {
+        await assert.rejects(
+          installOmpBrowser(
+            {...f.options, profile: file, apply},
+            f.dependencies,
+          ),
+        );
+        assert.deepEqual(await snapshot(state), before);
+      }
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+
+for (const stage of ['complete', 'rolled-back', 'activation-intent']) {
+  test(`legacy journal ${stage} is checked without opening backup`, async () => {
+    const f = await installerFixture();
+    try {
+      const id = '12345678-1234-4234-8234-123456789abc';
+      const directory = path.join(state, 'transactions', id);
+      await fs.mkdir(directory, {mode: 0o700});
+      const journal = {
+        schemaVersion: 1,
+        id,
+        stateDir: state,
+        configPath: path.join(f.root, 'absent-config'),
+        codexServer: 'chrome-devtools',
+        beforeHash: 'a'.repeat(64),
+        afterHash: 'b'.repeat(64),
+        backup: 'config.before',
+        configMode: 0o600,
+        oldEntrypoint: path.join(f.root, 'old/run.sh'),
+        previousReleaseId: f.prior.releaseId,
+        recoveryReleaseId: null,
+        finalReleaseId: f.prior.releaseId,
+        legacyIdentity: null,
+        intents: {
+          migration: false,
+          activation: true,
+          launcherCreated: false,
+          rollback: false,
+        },
+        claude: {marketplace: 'complete', plugin: 'complete'},
+        rollbackConfig: null,
+        rollbackTargetId: null,
+        stage,
+        history: ['prepared', stage],
+      };
+      const file = path.join(directory, 'journal.json');
+      await fs.writeFile(file, JSON.stringify(journal) + '\n', {mode: 0o600});
+      await fs.symlink(
+        path.join(f.root, 'unreadable-backup'),
+        path.join(directory, 'config.before'),
+      );
+      const before = await snapshot(state);
+      const {installOmpBrowser} = await f.installer();
+      if (stage === 'activation-intent') {
+        await assert.rejects(installOmpBrowser(f.options, f.dependencies), {
+          code: 'OMP_BROWSER_UPDATE_PENDING',
+        });
+      } else {
+        assert.equal(
+          (await installOmpBrowser(f.options, f.dependencies)).status,
+          'planned',
+        );
+      }
+      assert.deepEqual(await snapshot(state), before);
+      for (const invalid of [
+        null,
+        {schemaVersion: 1, id, stateDir: state, stage: 'complete'},
+        {...journal, history: ['prepared']},
+        {...journal, backup: '/foreign/backup'},
+        {...journal, intents: {...journal.intents, migration: true}},
+        {...journal, finalReleaseId: '../foreign'},
+      ]) {
+        await fs.writeFile(file, JSON.stringify(invalid) + '\n', {mode: 0o600});
+        const invalidState = await snapshot(state);
+        for (const apply of [false, true]) {
+          await assert.rejects(
+            installOmpBrowser({...f.options, apply}, f.dependencies),
+            {code: 'OMP_BROWSER_UPDATE_PENDING'},
+          );
+          assert.deepEqual(await snapshot(state), invalidState);
+        }
+      }
+      await fs.writeFile(file, JSON.stringify(journal) + '\n');
+      await fs.link(file, path.join(f.root, 'journal-hardlink'));
+      await assert.rejects(installOmpBrowser(f.options, f.dependencies), {
+        code: 'OMP_BROWSER_UPDATE_PENDING',
+      });
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+
+test('apply preserves native route policy, disables generic first, links current/omp and is idempotent', async () => {
+  const f = await installerFixture();
+  try {
+    const {installOmpBrowser} = await f.installer();
+    const result = await installOmpBrowser(
+      {...f.options, apply: true},
+      f.dependencies,
+    );
+    assert.equal(result.status, 'installed');
+    assert.deepEqual(f.links, [path.join(state, 'current/omp')]);
+    const profile = JSON.parse(
+      await fs.readFile(path.join(state, 'omp-browser.json'), 'utf8'),
+    );
+    assert.deepEqual(profile.args, f.route.args.slice(1));
+    assert.ok(profile.args.includes('--categoryExperimentalThirdParty=true'));
+    assert.deepEqual(profile.env, f.route.env);
+    assert.equal(
+      (await fs.stat(path.join(state, 'omp-browser.json'))).mode & 0o777,
+      0o600,
+    );
+    const config = JSON.parse(await fs.readFile(nativeConfig, 'utf8'));
+    assert.deepEqual(config.mcpServers.unrelated, {
+      command: 'unrelated-fixture',
+      args: [],
+    });
+    assert.deepEqual(config.mcpServers['chrome-devtools'].args, f.route.args);
+    assert.equal(
+      await fs.readlink(pluginLink),
+      path.join(state, 'current/omp'),
+    );
+    await assert.rejects(fs.lstat(ompSkillPath), {code: 'ENOENT'});
+    const again = await installOmpBrowser(
+      {...f.options, apply: true},
+      f.dependencies,
+    );
+    assert.equal(again.status, 'unchanged');
+    assert.equal(f.links.length, 1);
+    await f.store.readCurrent();
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('apply does not add experimental third-party category without an explicit flag', async () => {
+  const f = await installerFixture();
+  try {
+    f.route.args = f.route.args.filter(
+      arg => arg !== '--categoryExperimentalThirdParty=true',
+    );
+    const config = JSON.parse(await fs.readFile(nativeConfig, 'utf8'));
+    config.mcpServers['chrome-devtools'] = f.route;
+    await fs.writeFile(nativeConfig, JSON.stringify(config), {mode: 0o600});
+    const {installOmpBrowser} = await f.installer();
+    assert.equal(
+      (await installOmpBrowser({...f.options, apply: true}, f.dependencies))
+        .status,
+      'installed',
+    );
+    const profile = JSON.parse(
+      await fs.readFile(path.join(state, 'omp-browser.json'), 'utf8'),
+    );
+    assert.deepEqual(profile.args, f.route.args.slice(1));
+    assert.equal(
+      profile.args.some((arg: string) =>
+        arg.startsWith('--categoryExperimentalThirdParty'),
+      ),
+      false,
+    );
+  } finally {
+    await f.cleanup();
+  }
+});
+
+for (const entry of ['managed symlink', 'foreign file']) {
+  test(`OMP install leaves ${entry} skill entry untouched in preview and apply`, async () => {
+    const f = await installerFixture();
+    try {
+      const target = path.join(state, 'current/server/skills/agent-browser');
+      const bytes = Buffer.from('foreign skill entry\n');
+      await fs.mkdir(path.dirname(ompSkillPath), {recursive: true});
+      if (entry === 'managed symlink') {
+        await fs.symlink(target, ompSkillPath);
+      } else {
+        await fs.writeFile(ompSkillPath, bytes);
+      }
+      const {installOmpBrowser} = await f.installer();
+      const beforeState = await snapshot(state);
+      const beforeAgent = await snapshot(path.dirname(nativeConfig));
+      assert.equal(
+        (await installOmpBrowser(f.options, f.dependencies)).status,
+        'planned',
+      );
+      assert.deepEqual(await snapshot(state), beforeState);
+      assert.deepEqual(await snapshot(path.dirname(nativeConfig)), beforeAgent);
+      const apply = () =>
+        installOmpBrowser({...f.options, apply: true}, f.dependencies);
+      assert.equal((await apply()).status, 'installed');
+      if (entry === 'managed symlink') {
+        assert.equal(await fs.readlink(ompSkillPath), target);
+      } else {
+        assert.deepEqual(await fs.readFile(ompSkillPath), bytes);
+      }
+      assert.equal((await apply()).status, 'unchanged');
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+
+test('OMP runtime preview does not require legacy skills', async () => {
+  const f = await installerFixture();
+  try {
+    await fs.rm(path.join(f.plugin, 'server/skills'), {
+      recursive: true,
+      force: true,
+    });
+    const {installOmpBrowser} = await f.installer();
+    assert.equal(
+      (await installOmpBrowser(f.options, f.dependencies)).status,
+      'planned',
+    );
+    await assert.rejects(fs.lstat(ompSkillPath), {code: 'ENOENT'});
+  } finally {
+    await f.cleanup();
+  }
+});
+
+for (const viaEnv of [false, true]) {
+  test(`installer and managed profile preserve explicit comments and idle controls (${viaEnv ? 'env' : 'argv'})`, async () => {
+    const f = await installerFixture();
+    try {
+      const controls = ['--devtoolsComments=false', '--idleTimeout=30m'];
+      if (viaEnv) {
+        f.route.env.CDM_EXTRA_ARGS += ` ${controls.join(' ')}`;
+      } else {
+        f.route.args.push(...controls);
+      }
+      await fs.writeFile(
+        nativeConfig,
+        JSON.stringify({mcpServers: {'chrome-devtools': f.route}}),
+      );
+      const {installOmpBrowser} = await f.installer();
+      assert.equal(
+        (await installOmpBrowser({...f.options, apply: true}, f.dependencies))
+          .status,
+        'installed',
+      );
+      const managed = await readManagedProfile();
+      assert.deepEqual(managed.args, f.route.args);
+      assert.deepEqual(managed.env, f.route.env);
+      const profileFile = path.join(state, 'omp-browser.json');
+      const profile = JSON.parse(await fs.readFile(profileFile, 'utf8'));
+      for (const controls of [
+        ['--devtoolsComments=true', '--idleTimeout=1s'],
+        ['--devtoolsComments', 'false', '--idleTimeout', '596h'],
+        ['--idleTimeout=2147483s'],
+        ['--idleTimeout=00030m'],
+      ]) {
+        const changed = {
+          ...profile,
+          args: [...profile.args, ...(viaEnv ? [] : controls)],
+          env: {
+            ...profile.env,
+            ...(viaEnv
+              ? {
+                  CDM_EXTRA_ARGS: `${profile.env.CDM_EXTRA_ARGS} ${controls.join(' ')}`,
+                }
+              : {}),
+          },
+        };
+        await fs.writeFile(profileFile, JSON.stringify(changed));
+        const managed = await readManagedProfile();
+        assert.deepEqual(managed.args.slice(1), changed.args);
+        assert.deepEqual(managed.env, changed.env);
+      }
+      for (const invalid of [
+        '--devtoolsComments=maybe',
+        '--idleTimeout=0s',
+        '--idleTimeout=1ms',
+        '--idleTimeout=-1m',
+        '--idleTimeout=597h',
+        '--idleTimeout=2147484s',
+        '--idleTimeout=1H',
+        '--idleTimeout=',
+        '--devtoolsComments=',
+        '--idleTimeout=1.5h',
+        '--idleTimeout',
+        '--unknownProfileFlag=true',
+      ]) {
+        const changed = {
+          ...profile,
+          args: [...profile.args, ...(viaEnv ? [] : [invalid])],
+          env: {
+            ...profile.env,
+            ...(viaEnv
+              ? {CDM_EXTRA_ARGS: `${profile.env.CDM_EXTRA_ARGS} ${invalid}`}
+              : {}),
+          },
+        };
+        await fs.writeFile(profileFile, JSON.stringify(changed));
+        await assert.rejects(readManagedProfile(), {
+          code: 'BROWSER_PROFILE_UNSUPPORTED',
+        });
+        await fs.writeFile(
+          nativeConfig,
+          JSON.stringify({
+            mcpServers: {
+              'chrome-devtools': {
+                ...f.route,
+                args: [f.route.args[0], ...changed.args],
+                env: changed.env,
+              },
+            },
+          }),
+        );
+        await fs.rm(profileFile);
+        await assert.rejects(
+          installOmpBrowser({...f.options, apply: true}, f.dependencies),
+        );
+      }
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+
+for (const timeout of [12345, 0, Number.MAX_SAFE_INTEGER]) {
+  test(`apply preserves native timeout ${timeout} through consumer config and disabled recovery`, async () => {
+    const f = await installerFixture(timeout);
+    try {
+      const {installOmpBrowser} = await f.installer();
+      const explicit = path.join(f.root, 'profile.json');
+      await fs.writeFile(
+        explicit,
+        JSON.stringify({
+          mcpServers: {'chrome-devtools': {...f.route, timeout: timeout + 1}},
+        }),
+        {mode: 0o600},
+      );
+      await assert.rejects(
+        installOmpBrowser({...f.options, profile: explicit}, f.dependencies),
+      );
+      await fs.writeFile(
+        explicit,
+        JSON.stringify({mcpServers: {'chrome-devtools': f.route}}),
+      );
+      assert.equal(
+        (
+          await installOmpBrowser(
+            {...f.options, profile: explicit, apply: true},
+            f.dependencies,
+          )
+        ).status,
+        'installed',
+      );
+      const profileFile = path.join(state, 'omp-browser.json');
+      const profile = JSON.parse(await fs.readFile(profileFile, 'utf8'));
+      assert.equal(profile.timeout, timeout);
+      assert.equal((await readManagedProfile()).timeout, timeout);
+      assert.equal(
+        (await installOmpBrowser({...f.options, apply: true}, f.dependencies))
+          .status,
+        'unchanged',
+      );
+      const config = JSON.parse(await fs.readFile(nativeConfig, 'utf8'));
+      assert.equal(config.mcpServers['chrome-devtools'].timeout, timeout);
+      delete config.mcpServers['chrome-devtools'];
+      await fs.writeFile(nativeConfig, JSON.stringify(config));
+      assert.equal(
+        (await installOmpBrowser({...f.options, apply: true}, f.dependencies))
+          .status,
+        'unchanged',
+      );
+      assert.equal((await readManagedProfile()).timeout, timeout);
+      for (const invalid of [
+        '-1',
+        '"12345"',
+        'null',
+        '1.5',
+        '1e400',
+        '9007199254740992',
+      ]) {
+        await fs.writeFile(
+          profileFile,
+          JSON.stringify({...profile, timeout: 'INVALID_TIMEOUT'}).replace(
+            '"INVALID_TIMEOUT"',
+            invalid,
+          ),
+        );
+        await assert.rejects(readManagedProfile(), {
+          code: 'BROWSER_PROFILE_UNSUPPORTED',
+        });
+      }
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+
+for (const timeout of [
+  '-1',
+  '"12345"',
+  'null',
+  '1.5',
+  '1e400',
+  '9007199254740992',
+]) {
+  test(`invalid native timeout ${timeout} refuses preview and apply without writes`, async () => {
+    const f = await installerFixture();
+    try {
+      await fs.writeFile(
+        nativeConfig,
+        JSON.stringify({
+          mcpServers: {
+            'chrome-devtools': {...f.route, timeout: 'INVALID_TIMEOUT'},
+          },
+        }).replace('"INVALID_TIMEOUT"', timeout),
+      );
+      const beforeState = await snapshot(state);
+      const beforeAgent = await snapshot(path.dirname(nativeConfig));
+      const {installOmpBrowser} = await f.installer();
+      for (const apply of [false, true]) {
+        await assert.rejects(
+          installOmpBrowser({...f.options, apply}, f.dependencies),
+        );
+        assert.deepEqual(await snapshot(state), beforeState);
+        assert.deepEqual(
+          await snapshot(path.dirname(nativeConfig)),
+          beforeAgent,
+        );
+      }
+      assert.equal(f.links.length, 0);
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+
+for (const change of [
+  {command: 'node'},
+  {cwd: '/foreign'},
+  {env: {API_TOKEN: 'ENV_BAIT_SECRET'}},
+  {args: ['/foreign/run.sh', '--browserUrl', 'http://127.0.0.1:9333']},
+  {args: ['--browserUrl', 'https://user:ENV_BAIT_SECRET@example.test']},
+  {args: ['--config', '/private/secret.json']},
+  {args: ['--slim']},
+  {args: ['--unknownProfileFlag=true']},
+]) {
+  test(`foreign or lossy native route rejects before writes (${Object.keys(change).join(',')}:${JSON.stringify(change).length})`, async () => {
+    const f = await installerFixture();
+    try {
+      const route = {...f.route, ...change};
+      if ('args' in change && change.args[0].startsWith('--')) {
+        route.args = [f.route.args[0], ...change.args];
+      }
+      await fs.writeFile(
+        nativeConfig,
+        JSON.stringify({mcpServers: {'chrome-devtools': route}}),
+        {mode: 0o600},
+      );
+      const before = await snapshot(state);
+      const config = await fs.readFile(nativeConfig);
+      const {installOmpBrowser} = await f.installer();
+      for (const apply of [false, true]) {
+        await assert.rejects(
+          installOmpBrowser({...f.options, apply}, f.dependencies),
+          error => {
+            assert.ok(error instanceof Error);
+            assert.doesNotMatch(
+              error.message,
+              /ENV_BAIT_SECRET|private\/secret|foreign\/run/,
+            );
+            return true;
+          },
+        );
+        assert.deepEqual(await snapshot(state), before);
+        assert.deepEqual(await fs.readFile(nativeConfig), config);
+        assert.equal(f.links.length, 0);
+      }
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+
+test('clean setup requires explicit native profile and cannot override a conflicting existing route', async () => {
+  const f = await installerFixture();
+  try {
+    const {installOmpBrowser} = await f.installer();
+    const explicit = path.join(f.root, 'profile.json');
+    await fs.writeFile(
+      explicit,
+      JSON.stringify({
+        mcpServers: {
+          'chrome-devtools': {
+            ...f.route,
+            args: [...f.route.args, '--bringPagesToFront=true'],
+          },
+        },
+      }),
+      {mode: 0o600},
+    );
+    await assert.rejects(
+      installOmpBrowser({...f.options, profile: explicit}, f.dependencies),
+    );
+    await fs.writeFile(
+      nativeConfig,
+      JSON.stringify({mcpServers: {unrelated: {command: 'fixture'}}}),
+      {mode: 0o600},
+    );
+    await assert.rejects(installOmpBrowser(f.options, f.dependencies));
+    await fs.writeFile(
+      explicit,
+      JSON.stringify({mcpServers: {'chrome-devtools': f.route}}),
+      {mode: 0o600},
+    );
+    assert.equal(
+      (
+        await installOmpBrowser(
+          {...f.options, profile: explicit},
+          f.dependencies,
+        )
+      ).status,
+      'planned',
+    );
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('foreign native plugin entry and pending legacy transaction are never replaced', async () => {
+  const f = await installerFixture();
+  try {
+    const {installOmpBrowser} = await f.installer();
+    await fs.mkdir(pluginLink, {recursive: true});
+    await fs.writeFile(path.join(pluginLink, 'foreign'), 'preserve');
+    const config = await fs.readFile(nativeConfig);
+    await assert.rejects(
+      installOmpBrowser({...f.options, apply: true}, f.dependencies),
+    );
+    assert.equal(
+      await fs.readFile(path.join(pluginLink, 'foreign'), 'utf8'),
+      'preserve',
+    );
+    assert.deepEqual(await fs.readFile(nativeConfig), config);
+    await fs.rm(pluginLink, {recursive: true});
+    await fs.mkdir(path.join(state, 'transactions/pending'));
+    await fs.writeFile(
+      path.join(state, 'transactions/pending/journal.json'),
+      '{"status":"pending"}',
+    );
+    const before = await fs.readlink(path.join(state, 'current'));
+    await assert.rejects(
+      installOmpBrowser({...f.options, apply: true}, f.dependencies),
+    );
+    assert.equal(await fs.readlink(path.join(state, 'current')), before);
+    assert.deepEqual(await fs.readFile(nativeConfig), config);
+    assert.equal(f.links.length, 0);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('link failure remains generic-disabled and an explicit repeated apply repairs the interrupted cutover', async () => {
+  const f = await retentionFixture();
+  try {
+    const {installOmpBrowser} = await f.installer();
+    await assert.rejects(
+      installOmpBrowser(
+        {...f.options, apply: true},
+        {
+          link: async () => {
+            throw new Error('ENV_BAIT_SECRET');
+          },
+        },
+      ),
+      error => {
+        assert.ok(error instanceof Error);
+        assert.doesNotMatch(error.message, /ENV_BAIT_SECRET/);
+        return true;
+      },
+    );
+    await f.store.readRelease(f.a.releaseId);
+    const interrupted = await f.store.readCurrent();
+    const config = JSON.parse(await fs.readFile(nativeConfig, 'utf8'));
+    assert.ok(
+      config.disabledServers?.includes('chrome-devtools') ||
+        config.mcpServers['chrome-devtools'].enabled === false,
+    );
+    assert.equal(
+      (await installOmpBrowser({...f.options, apply: true}, f.dependencies))
+        .status,
+      'installed',
+    );
+    assert.equal(
+      (await f.store.readCurrent()).releaseId,
+      interrupted.releaseId,
+    );
+    await f.store.readRelease(f.a.releaseId);
+    assert.equal(f.links.length, 3);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('unknown, missing and relative CLI inputs fail safely without changing managed state', async () => {
+  const f = await installerFixture();
+  try {
+    const before = await snapshot(state);
+    for (const args of [
+      [],
+      ['--plugin-dir'],
+      ['--plugin-dir', 'relative'],
+      ['--plugin-dir', f.plugin, '--unknown'],
+    ]) {
+      const child = Bun.spawn(
+        [process.execPath, '--no-install', '--no-env-file', cli, ...args],
+        {cwd: workspace, env: process.env, stdout: 'pipe', stderr: 'pipe'},
+      );
+      const [stdout, stderr, code] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+      assert.notEqual(code, 0);
+      assert.doesNotMatch(
+        stdout + stderr,
+        /ENV_BAIT_SECRET|private\.example|CDM_FILESYSTEM_ROOT/,
+      );
+      assert.deepEqual(await snapshot(state), before);
+    }
+  } finally {
+    await f.cleanup();
+  }
+});

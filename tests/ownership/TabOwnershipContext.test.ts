@@ -1,0 +1,326 @@
+/**
+ * @license
+ * Copyright 2026 Google LLC
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import assert from 'node:assert/strict';
+import {describe, it} from 'node:test';
+import sinon from 'sinon';
+
+import {TabOwnershipContext} from '../../src/TabOwnershipContext.js';
+import {TabSession} from '../../src/ownership/TabSession.js';
+import {TabRegistry} from '../../src/ownership/TabRegistry.js';
+import {OwnershipError} from '../../src/ownership/types.js';
+import {createTestTabOwnership} from '../utils.js';
+
+describe('TabOwnershipContext', () => {
+  async function fixture() {
+    const ownership = createTestTabOwnership('browser');
+    return {
+      ...ownership,
+      adapter: ownership.tabOwnership,
+    };
+  }
+
+  it('rejects effects without a browser identity', async () => {
+    await using f = await fixture();
+    const adapter = new TabOwnershipContext(f.session, f.registry, undefined);
+    const effect = sinon.stub().resolves();
+    await assert.rejects(adapter.withOwnedTab('tab', effect), {
+      code: 'BROWSER_ID_UNAVAILABLE',
+    });
+    await assert.rejects(adapter.withUnownedTab('tab', effect), {
+      code: 'BROWSER_ID_UNAVAILABLE',
+    });
+    await assert.rejects(adapter.registerCreated('tab', effect), {
+      code: 'BROWSER_ID_UNAVAILABLE',
+    });
+    sinon.assert.notCalled(effect);
+  });
+
+  it('guards the exact unowned browser target without registering ownership', async () => {
+    await using f = await fixture();
+    const lock = sinon.spy(f.registry, 'withUnownedTab');
+    const effect = sinon.stub().resolves(7);
+    assert.equal(await f.adapter.withUnownedTab('popup', effect), 7);
+    sinon.assert.calledOnceWithExactly(
+      lock,
+      {browserId: 'browser', targetId: 'popup'},
+      effect,
+    );
+    assert.deepEqual(await f.adapter.getOwnership('popup'), {state: 'unowned'});
+    await f.adapter.manage('popup', {action: 'adopt', confirm: true});
+    effect.resetHistory();
+    await assert.rejects(f.adapter.withUnownedTab('popup', effect), {
+      code: 'TAB_OWNED_BY_OTHER',
+    });
+    sinon.assert.notCalled(effect);
+    const otherBrowser = new TabOwnershipContext(
+      f.session,
+      f.registry,
+      'other-browser',
+    );
+    assert.equal(await otherBrowser.withUnownedTab('popup', effect), 7);
+    assert.deepEqual(await otherBrowser.getOwnership('popup'), {
+      state: 'unowned',
+    });
+  });
+
+  it('opts network effects into the persistent transfer barrier without changing the general guard', async () => {
+    await using f = await fixture();
+    await f.adapter.registerCreated('tab', async () => {});
+    const offer = await f.adapter.manage('tab', {action: 'offer'});
+    assert.ok(offer.expiresAt);
+    const effect = sinon.stub().resolves('effect');
+    const replacement = new TabOwnershipContext(
+      f.session,
+      f.registry,
+      'browser',
+    );
+    assert.equal(await replacement.withOwnedTab('tab', effect), 'effect');
+    effect.resetHistory();
+    const clock = sinon.stub(Date, 'now').returns(offer.expiresAt - 1);
+    await assert.rejects(replacement.withOwnedNetworkTab('tab', effect), {
+      code: 'OWNERSHIP_BUSY',
+      message: /pending transfer.*cancel/i,
+    });
+    sinon.assert.notCalled(effect);
+    clock.returns(offer.expiresAt);
+    assert.equal(
+      await replacement.withOwnedNetworkTab('tab', effect),
+      'effect',
+    );
+    clock.restore();
+    await f.adapter.manage('tab', {action: 'cancel'});
+    assert.equal(
+      await replacement.withOwnedNetworkTab('tab', effect),
+      'effect',
+    );
+    sinon.assert.calledTwice(effect);
+  });
+
+  it('admits internal requests during lock acquisition only after proving the owner', async () => {
+    await using f = await fixture();
+    await f.adapter.registerCreated('tab', async () => {});
+    const acquiring = Promise.withResolvers<void>();
+    const allowLock = Promise.withResolvers<void>();
+    const acquire = f.store.locks.acquire.bind(f.store.locks);
+    const lock = sinon.stub(f.store.locks, 'acquire').callsFake(async key => {
+      acquiring.resolve();
+      await allowLock.promise;
+      return await acquire(key);
+    });
+    const effect = sinon.stub().resolves('request');
+    let request: Promise<string> | undefined;
+    const outer = f.adapter.withOwnedTab('tab', async () => {
+      assert.ok(request);
+      return await request;
+    });
+    try {
+      await acquiring.promise;
+      request = f.adapter.withOwnedNetworkRequest('tab', effect);
+      sinon.assert.notCalled(effect);
+      allowLock.resolve();
+      assert.equal(await outer, 'request');
+      sinon.assert.calledOnceWithExactly(effect);
+      sinon.assert.calledOnce(lock);
+    } finally {
+      allowLock.resolve();
+      await Promise.allSettled([outer, request]);
+      lock.restore();
+    }
+  });
+
+  it('drains admitted internal requests before releasing the target guard', async () => {
+    await using f = await fixture();
+    await f.adapter.registerCreated('tab', async () => {});
+    await f.adapter.registerCreated('independent', async () => {});
+    const entered = Promise.withResolvers<void>();
+    const callbackFinished = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let request: Promise<string> | undefined;
+    let finished = false;
+    const outer = f.adapter
+      .withOwnedTab('tab', async () => {
+        request = f.adapter.withOwnedNetworkRequest('tab', async () => {
+          entered.resolve();
+          await release.promise;
+          return 'request';
+        });
+        await entered.promise;
+        callbackFinished.resolve();
+        return 'outer';
+      })
+      .then(result => {
+        finished = true;
+        return result;
+      });
+    try {
+      await callbackFinished.promise;
+      // An independent admitted guard supplies a deterministic scheduler barrier
+      // after the outer callback has returned, without waiting on this target.
+      assert.equal(
+        await f.adapter.withOwnedTab('independent', async () => 7),
+        7,
+      );
+      assert.equal(finished, false);
+      release.resolve();
+      assert.equal(await request, 'request');
+      assert.equal(await outer, 'outer');
+    } finally {
+      release.resolve();
+      await Promise.allSettled([outer, request]);
+    }
+  });
+
+  it('keeps transfer exclusion for internal requests inside an ordinary owned guard', async () => {
+    await using f = await fixture();
+    await f.adapter.registerCreated('tab', async () => {});
+    await f.adapter.manage('tab', {action: 'offer'});
+    const effect = sinon.stub().resolves();
+    await f.adapter.withOwnedTab('tab', async () => {
+      await assert.rejects(f.adapter.withOwnedNetworkRequest('tab', effect), {
+        code: 'OWNERSHIP_BUSY',
+        message: /pending transfer.*cancel/i,
+      });
+    });
+    sinon.assert.notCalled(effect);
+    await f.adapter.manage('tab', {action: 'cancel'});
+    await f.adapter.withOwnedTab('tab', async () => {
+      await f.adapter.withOwnedNetworkRequest('tab', effect);
+    });
+    sinon.assert.calledOnceWithExactly(effect);
+  });
+
+  it('never borrows a matching target from another browser namespace', async () => {
+    await using f = await fixture();
+    await f.adapter.registerCreated('tab', async () => {});
+    const other = new TabOwnershipContext(
+      f.session,
+      f.registry,
+      'other-browser',
+    );
+    const effect = sinon.stub().resolves();
+    await f.adapter.withOwnedTab('tab', async () => {
+      await assert.rejects(other.withOwnedNetworkRequest('tab', effect), {
+        code: 'TAB_UNOWNED',
+      });
+    });
+    sinon.assert.notCalled(effect);
+  });
+
+  it('registers exact targets and preserves the session across adapters', async () => {
+    await using f = await fixture();
+    const rollback = sinon.stub().resolves();
+    await f.adapter.registerCreated('tab', rollback);
+    const second = new TabOwnershipContext(f.session, f.registry, 'browser');
+    assert.deepEqual(await second.getOwnership('tab'), {
+      state: 'owned',
+      sessionId: f.session.sessionId,
+    });
+    assert.deepEqual(
+      await second.sessionInfo(false),
+      await f.adapter.sessionInfo(false),
+    );
+    sinon.assert.notCalled(rollback);
+  });
+
+  it('rolls back a failed registration only while the target is proven unowned', async () => {
+    await using f = await fixture();
+    sinon.stub(f.store, 'writeTab').rejects(new Error('disk failure'));
+    const rollback = sinon.stub().resolves();
+    await assert.rejects(
+      f.adapter.registerCreated('created-tab', rollback),
+      /created-tab/,
+    );
+    sinon.assert.calledOnceWithExactly(rollback);
+  });
+
+  it('never rolls back a target already adopted by another session', async () => {
+    await using f = await fixture();
+    const otherSession = new TabSession(f.store);
+    const otherRegistry = new TabRegistry(f.store, otherSession);
+    try {
+      await otherRegistry.manage(
+        {browserId: 'browser', targetId: 'tab'},
+        {action: 'adopt', confirm: true},
+      );
+      const rollback = sinon.stub().resolves();
+      await assert.rejects(f.adapter.registerCreated('tab', rollback), /tab/);
+      sinon.assert.notCalled(rollback);
+    } finally {
+      await otherRegistry.close();
+      await otherSession.close();
+    }
+  });
+
+  it('does not roll back when the store cannot prove absence', async () => {
+    await using f = await fixture();
+    sinon.stub(f.store, 'readTab').rejects(new Error('unavailable'));
+    const rollback = sinon.stub().resolves();
+    await assert.rejects(f.adapter.registerCreated('tab', rollback), /tab/);
+    sinon.assert.notCalled(rollback);
+  });
+
+  it('does not roll back when the target lock is unavailable', async () => {
+    await using f = await fixture();
+    await f.adapter.sessionInfo(false);
+    sinon
+      .stub(f.store.locks, 'acquire')
+      .rejects(new OwnershipError('OWNERSHIP_BUSY'));
+    const rollback = sinon.stub().resolves();
+    await assert.rejects(f.adapter.registerCreated('tab', rollback), /tab/);
+    sinon.assert.notCalled(rollback);
+  });
+
+  it('permits other target effects while the close gate is occupied', async () => {
+    await using f = await fixture();
+    await f.adapter.registerCreated('tab', async () => {});
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const gate = f.adapter.withCloseGate(async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    await entered.promise;
+    try {
+      assert.equal(await f.adapter.withOwnedTab('tab', async () => 7), 7);
+    } finally {
+      release.resolve();
+      await gate;
+    }
+  });
+
+  it('serializes closes across independent sessions sharing a browser namespace', async () => {
+    await using f = await fixture();
+    const secondSession = new TabSession(f.store);
+    const secondRegistry = new TabRegistry(f.store, secondSession);
+    const second = new TabOwnershipContext(
+      secondSession,
+      secondRegistry,
+      'browser',
+    );
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const first = f.adapter.withCloseGate(async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    await entered.promise;
+    const action = sinon.stub().resolves();
+    const waiting = second.withCloseGate(action);
+    try {
+      await second.sessionInfo(false);
+      sinon.assert.notCalled(action);
+      release.resolve();
+      await Promise.all([first, waiting]);
+      sinon.assert.calledOnceWithExactly(action);
+    } finally {
+      release.resolve();
+      await Promise.allSettled([first, waiting]);
+      await secondRegistry.close();
+      await secondSession.close();
+    }
+  });
+});

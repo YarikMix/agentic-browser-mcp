@@ -1,0 +1,444 @@
+# Отличия нашего форка от upstream
+
+Это действующая карта доработок независимого
+[Agentic Browser MCP](https://github.com/YarikMix/agentic-browser-mcp).
+Порядок обновления — в [инструкции](./upstream-upgrade.md);
+при сопровождении сверяй эту карту с фактическим кодом.
+
+## База и границы
+
+- Upstream: [ChromeDevTools/chrome-devtools-mcp](https://github.com/ChromeDevTools/chrome-devtools-mcp),
+  тег `chrome-devtools-mcp-v1.17.0`, commit `926947a31681253ff8630990582988e2a820ab73`.
+  GitOrigin-RevId: `f14b7ed8316b705bad7ebb14df8ef3a85f00ac85`.
+  Это база исходников, не утверждение о собранном выпуске.
+- Приняты upstream GN/Ninja, lazy McpContext, AbortSignal и TaskRunner.
+  Версию и исходный commit готового плагина читай из `SOURCE.md` внутри
+  [проверенного артефакта Actions](../README.md#получить-и-проверить-пакет-actions);
+  в checkout этого файла и готового сервера нет. Они не являются upstream-базой.
+- `src/` содержит и upstream, и наши изменения. `marketplace/`, `omp/` и
+  `plugins/chrome-devtools/` обслуживают native runtime OMP.
+  `plugins/chrome-devtools/server/` — результат сборки, не место ручного исправления.
+- Наиболее чувствительны изменения upstream в `McpContext`, bootstrap/dispose
+  сервера, маршрутизации страниц, схемах tools и работе с CDP-сессиями.
+  Отсутствие текстовых merge-конфликтов не доказывает совместимость.
+
+## 1. Работа без перехвата фокуса
+
+Решение для 1.17: сохранить background/preview и не поставлять `switch_tab`.
+
+**Зачем:** общий Chrome не должен мешать работе пользователя и других агентов.
+
+- Интеграция: [options](../src/config/mcp-options.ts),
+  [инструменты страниц](../src/tools/pages.ts), [McpContext](../src/McpContext.ts),
+  [BrowserManager](../src/BrowserManager.ts), [McpPage](../src/McpPage.ts).
+- Сохранить: при `--bringPagesToFront=false` новые страницы открываются в фоне,
+  выбор страницы не поднимает окно; `background`/`bringToFront` скрыты из
+  соответствующих MCP-схем. Явное пользовательское включение флага поддерживается.
+  `--backgroundNewPages=true` также скрывает `background` и принудительно открывает
+  новые страницы в фоне, но не заменяет политику `select_page`. Любой из двух
+  запретов foreground имеет приоритет над аргументом вызова `background=false`.
+- Проверки: [pages tools](../tests/tools/pages.test.ts),
+  [browser](../tests/browser.test.ts), [McpContext](../tests/McpContext.test.ts),
+  [проверка пакета](../marketplace/check-server.mjs),
+  [живая проверка фокуса](../marketplace/focus-check.mjs).
+- Явный `click.backgroundPopupUrl` обслуживает только известную GET-preview-кнопку:
+  одиночная синхронная DOM-активация в main world перехватывает один
+  `window.open(url, '_blank')` и возвращает `null`, восстанавливая исходный
+  descriptor в том же renderer task. Обычные pointer-click и `click_at` не меняются.
+  Нативная отправка формы не выполняется: обработчик preview должен отменить
+  синтетический submit; POST, внешние формы и target/formtarget-popup отклоняются.
+- Ограничение caller — абсолютные HTTP(S) origin и pathname без credentials,
+  query и fragment. Сгенерированный query передаётся браузеру без логирования;
+  проверяется начальный GET, не конечная страница после SSO/redirect.
+  Действующие browser allow/block policies остаются в силе на всей навигации.
+- Guard владения исходной вкладкой берётся один раз существующим ToolHandler;
+  identity документа удерживается до завершения. Вкладка создаётся через фактический
+  BrowserContext источника с `background:true`, без `McpContext.newPage`, выбора или adopt.
+  Результат — pageId, всё ещё unowned; дальнейшее взаимодействие требует обычного
+  явного владения. При неопределённом исходе — inspect, без повторного клика.
+- Начальный GET удерживает отдельный target-lock назначения: отсутствие владельца
+  проверяется под тем же lock, который использует adopt. Если другой MCP уже
+  усыновил blank-вкладку, навигации нет; результат неопределённый, вкладка
+  сохраняется. Lock источника не берётся повторно; ownership назначения не создаётся.
+  Проверки: [TabRegistry](../tests/ownership/TabRegistry.test.ts),
+  [ownership adapter](../tests/ownership/TabOwnershipContext.test.ts) и
+  сценарий реального adopt до GET в [McpContext](../tests/McpContext.test.ts).
+- Режим запрещён при выключенной JavaScript evaluation. Sandboxed, opaque и
+  opener-backed источники отклоняются: перенос вкладки не должен терять sandbox,
+  в том числе унаследованный. Это не изоляция от произвольного кода сайта:
+  asynchronous open, trusted events и window handles не поддерживаются.
+- Проверки режима: [input](../tests/tools/input.test.ts),
+  [main-world capture](../tests/McpPage.test.ts),
+  [контекст, ownership и URL policy](../tests/McpContext.test.ts);
+  отдельное подтверждение macOS/tab focus выполняется изолированным probe,
+  не проверкой до/после и не запуском production pipeline.
+
+### Исследование возврата на вкладку (не production-возможность)
+
+`npm run marketplace:focus-tabs` — отдельный opt-in режим существующего popup
+harness: Chrome Beta, временные профиль/HOME, loopback-порт не 9333, собственное
+временное расширение. Перед запуском Chrome и повторно перед компиляцией Swift
+проверяется `/usr/sbin/sysctl -n kern.memorystatus_vm_pressure_level`: допустим
+только normal (`1`), ошибка/другое значение останавливает probe. Это не порог
+свободной памяти; старая ресурсная политика popup mode не меняется.
+Выводятся предупреждения, cleanup ограничен своими ресурсами.
+Режим не меняет разрешения macOS, рабочий профиль или Space пользователя.
+
+Наблюдения разделены: `chrome.tabs.onActivated` и tabId, выбранный MCP pageId,
+доверенные `visibilitychange` одного документа, GET обработчика возврата,
+NSWorkspace activation/Space, key-события контрольного окна и Chrome window focus.
+Контроли: исходная синтетическая чужая активная вкладка и фоновое создание A/B,
+`select_page` без активации, отдельная подготовка своей активной A тестовым
+расширением, A→B→A с focus emulation и без неё, сосед с тем же URL и свёрнутое окно.
+До экспериментов положительный контроль активирует только собственное окно
+Chrome и возвращает контрольное приложение: обязательны события обоих приложений,
+Chrome focus/blur и key departure/return. Чужое приложение/окно или смена Space
+останавливают probe. Space observer не калибруется сменой рабочего стола.
+События от переключения emulation выводятся отдельно и не доказывают возврат;
+во всех этих интервалах, включая исходную A после init, проверяется отсутствие
+OS-переключений до сброса наблюдателей.
+Никаких ручных GET, `dispatchEvent`, `Page.bringToFront` или `Target.activateTarget`
+в этом режиме нет.
+
+MCP-owned и чистый эталон — разные эксперименты. Выключение focus emulation
+на CDP-сессии harness не выключает её на сессии MCP. Фазы `mcp-*-harness-emulated-*`
+сохраняют tabs/OS/visibility/GET независимо; отсутствие hidden→visible явно
+выводится как `no-real-return-under-mcp-emulation`, не считается успехом возврата.
+После этих измерений MCP закрывается, расширение создаёт свежие A/B в том же
+приватном окне без MCP init. Только этот чистый эталон обязан пройти строгие
+trusted hidden→visible одного документа и один GET; same-URL и minimized также
+проверяются на чистом источнике. Успех чистого эталона не разрешает production.
+
+Изолированный probe на 1.16.0: три MCP-возврата
+не дали visibility. Чистый reference приватного расширения и same-URL дали
+trusted hidden→visible и один GET без app/window/Space событий. Это результат
+эталона, не нового 1.17-пакета; другой Space не проверен.
+
+**Поддержка не доказана.** Тестовое `chrome.tabs.update({active:true})` доступно
+только собственному расширению, не служит production-мостом. `McpPage.init`
+включает focus emulation, поэтому selected/focus/visible без событий не являются
+доказательством реального переключения. Запуск из чужой активной вкладки не
+разрешает production-мутацию. Другой Space намеренно не проверяется переключением
+рабочего стола; наблюдение key/focus не является полным аудитом всех окон ОС.
+Без независимого живого прогона и доказанного пути без нового расширения/прав
+`switch_tab` не поставляется, 5b не разрешена; необходимый мост согласуется отдельно.
+
+## 2. Правый клик
+
+Решение для 1.17: сохранить left/right и настоящий `contextmenu`.
+
+**Зачем:** проверять контекстные меню сайтов настоящим событием мыши.
+
+- Интеграция: [input tools](../src/tools/input.ts); CLI-схемы и метрики
+  обновляются генератором, а не вручную.
+- Сохранить: `click` и `click_at` принимают `button: left|right`, по умолчанию
+  остаётся левый клик; DOM `contextmenu` получает настоящий правый клик.
+  `click_at` остаётся инструментом режима experimental vision.
+- Проверки: [input tests](../tests/tools/input.test.ts) и
+  [схемы готового пакета](../marketplace/check-server.mjs).
+  Если upstream добавит свой `button`, сравнить handler и схемы обоих tools,
+  прежде чем удалить наше расширение.
+
+## 3. Видео и launcher
+
+Решение для 1.17: сохранить page MP4 по умолчанию и явный legacy WebM
+(`--experimentalScreencast`/`--experimentalFfmpegPath`). `browserWindow:true`
+разрешён только прямому приватному MCP stdio: один доверенный клиент, собственный
+временный Chrome 159+ по pipe через `--isolated`, без attach, заданного профиля
+или launch overrides. Одного флага/владения вкладкой недостаточно.
+CLI/daemon и общий OMP отклоняют true до файла/записи, без fallback.
+В запись окна попадают UI и активная вкладка; автоматического переключения нет.
+
+**Зачем:** использовать встроенную запись upstream без зависимости от ffmpeg.
+
+- Интеграция: [launcher](../plugins/chrome-devtools/bin/run.sh),
+  [OMP package](../omp/package.json),
+  [package checks](../marketplace/check-server.mjs).
+- Сохранить: наличие ffmpeg само по себе не включает legacy recorder;
+  по умолчанию используется встроенная MP4-запись upstream. Legacy включается
+  только явными аргументами пользователя. Сохранить ограничения filesystemRoot
+  и передачу аргументов launcher.
+- Проверки: [screencast tests](../tests/tools/screencast.test.ts), package checks
+  с ffmpeg/без него и с явным legacy; короткая запись новым пакетом отдельно
+  подтверждает реальное видео. Наличие tool в схеме не доказывает запись.
+
+## 4. Владение вкладками и восстановление сессии
+
+Решение для 1.17: сохранить guard, generation, selector и комментарии.
+Новый `performance_analyze_custom_track` имеет read effect как insights и не
+расширяет slim/grants: последняя трасса, custom track (не Main), группа,
+абсолютные trace-clock bounds и пагинация 1–500/50, pageIdx с 0.
+[Response tests](../tests/McpResponse.test.ts),
+[handler tests](../tests/tools/performance.test.ts) и
+[CLI trace](../tests/e2e/chrome-devtools-performance.test.ts) покрывают границы.
+CrUX «не запрошен» отличается от «нет данных».
+
+**Контракт:** [session-tabs](./session-tabs.md).
+
+- Свои модули: [ownership](../src/ownership/),
+  [TabOwnershipContext](../src/TabOwnershipContext.ts),
+  [BrowserTargetSnapshot](../src/BrowserTargetSnapshot.ts).
+  Точки интеграции: [McpContext](../src/McpContext.ts),
+  [BrowserManager](../src/BrowserManager.ts), [pages tools](../src/tools/pages.ts),
+  [bootstrap](../src/index.ts).
+- Сохранить: реестр использует настоящий browser UUID и targetId;
+  числовой pageId не является долговременной identity. `ownership: mine`,
+  guarded close, явные adopt/offer/accept/release и last-tab guard должны работать
+  между независимыми MCP. Ошибки store/locks не разрешают захват или закрытие.
+- Resume не перехватывает занятую identity; OMP bootstrap атомарно связывает
+  client + host ID через существующий guarded helper. Ошибки/гонка publication
+  не допускают alias второй пары и не раскрывают credentials. Рестарт Chrome
+  с новым UUID не восстанавливает прежний namespace.
+- Обязательный pageEffect в [ToolHandler](../src/ToolHandler.ts) охраняет
+  init/focus, handler и settlement mutation; plain page evaluate использует
+  тот же guard. Read не включает focus; worker evaluate не трогает selected dialog.
+  OMP page references получают admission generation до очереди и после reconnect
+  требуют успешного списка. Slim добавляет только явный new_page, не list/manage/bootstrap.
+  Уже недействительный admission отклоняется до очереди; повторная проверка после
+  подключения не позволяет queued reconnect оживить старую ссылку. Неизвестный
+  pageId не создаёт постоянную отдельную очередь.
+- TaskRunner и его очереди отдельных страниц не заменяют реестр: один `TabSession`
+  живёт в MCP поверх reconnect. Lazy context и AbortSignal не освобождают guard
+  незавершённой операции при отмене ответа; при неподтверждённой очистке и живом
+  браузере lease не снимается. `idleTimeout` выключен по умолчанию; явный timeout
+  отключает только своё подключение после cleanup, не закрывая подключённый Chrome.
+- `take_snapshot.selector` ограничивает снимок выбранной веткой; без selector
+  сохраняется полный снимок. UID вне ветки остаются разрешимыми; SPA и новый
+  документ различаются. Четыре comment tools включены через `devtoolsComments`
+  по умолчанию, но не открывают окно сами. Open/reveal/reply и отметка доставки
+  требуют владельца; явное отключение и includeTransmitted сохраняются.
+  Проверки: snapshot tests, comment handler tests и изолированный живой мост.
+- Проверки: [ownership tests](../tests/ownership/),
+  [межпроцессные сценарии](../tests/session-tabs.test.ts),
+  [McpContext tests](../tests/McpContext.test.ts).
+- Host: [pool](../omp/session-pool.mjs), [native adapter](../omp/extension.mjs).
+  Требуются нативные loader, SessionManager и grants API OMP, без exact host pin.
+  Factory регистрирует defaultInactive определения из private release/profile-bound
+  [catalog](../omp/catalog.mjs) без запуска MCP. Apply заранее probe-ит candidate
+  с эффективными флагами и публикует только публичные данные до activate.
+  Missing/invalid индекс требует повторного явного apply; symlink не читается.
+  Первый вызов создаёт одно рабочее `live:true` соединение на диалог и сверяет
+  версию и свежий tools/list с индексом до пользовательских аргументов.
+  Проверка версии сама по себе не подтверждает свежесть tools/list.
+  Регрессия: [discovery со старой схемой](../omp/tests/session-pool.test.ts).
+  ID снимается из invoking SessionManager до await, без registry/env fallback.
+  Singleflight actor/lease, fail-closed release identity, lazy bootstrap,
+  no uncertain replay; close/switch не затрагивают чужие factories. Strict/explicit
+  grants и нормальный MCPTool approval не расширяются.
+  Проверки: [реальные SDK/grants/transport тесты](../omp/tests/).
+  Перед выпуском один production-пакет проверяется на standalone **19.5.0**
+  с выделенным Chrome; неизвестные хосты не объявляются проверенными.
+  `take_snapshot.checkSensitiveFields` — opt-in DOM/CDP count без field values;
+  unknown/дочерний frame или detach не превращается в hasSensitiveFields:false.
+  Прямой snapshot без opt-in сохраняет прежнюю стоимость и поведение.
+
+## 5. Подмены сетевых ответов
+
+Решение для 1.17: сохранить единственный fork interceptor и cleanup gate.
+
+**Контракт и последовательность вызовов:** [network-overrides](./network-overrides.md).
+
+- Свои модули: [network](../src/network/),
+  [network tools](../src/tools/networkOverrides.ts).
+  Интеграция: [McpContext](../src/McpContext.ts), [McpPage](../src/McpPage.ts),
+  [McpResponse](../src/McpResponse.ts), [tool definitions](../src/tools/ToolDefinition.ts),
+  [bootstrap/dispose](../src/index.ts).
+- Сохранить: явный pageId, правила в scope своей страницы, точный матчинг,
+  bounded delay и отмена pending requests. Навигация, передача владения,
+  закрытие страницы и dispose согласованы с очисткой CDP interception.
+  Неуспешный cleanup нельзя выдавать за успешную очистку/передачу.
+- Операции с правилами и отложенные ответы проходят через единственный guard
+  реестра владения, в том числе при pending offer. Cleanup не берёт guard
+  повторно и доступен после потери владения.
+- `mock_network` и `remove_network_mock` upstream не регистрируются в форке:
+  они не заменяют наш контракт подмен и не должны ставить второй interceptor.
+  Перед включением URL-ограничений при reload сервер ждёт очистки; если она
+  не подтверждена, прежняя конфигурация и владелец сохраняются.
+- Сетевые правила не переживают restart MCP. SW/cache/OOPIF ограничивают охват;
+  не расширять обещания только из-за успешного простого fetch.
+  Upstream 1.14 добавляет наблюдение сетевых запросов extension service worker
+  при включённой categoryExtensions; worker ID передаётся отдельно от страницы,
+  обычный страничный запрос не заменяется выбранным worker.
+- Проверки: [network unit tests](../tests/network/),
+  [межпроцессные browser tests](../tests/fork-network-overrides.test.ts),
+  [tool handlers](../tests/tools/networkOverrides.test.ts).
+
+## 6. Версия процесса, выпуск и обновление OMP
+
+Решение для 1.17: адаптировать GN-граф upstream, сохранить release identity.
+Сборка/sync/gen и их отдельные стадии — только CI; старый ignored output
+не является проверкой 1.17. Проверенный generated diff возвращается из CI,
+затем повторно проверяется чистый source SHA; до этого выпуск не подтверждён.
+
+**Контракт:** [unified-update](./unified-update.md).
+
+- Core: [buildInfo](../src/buildInfo.ts), [serverInfo](../src/serverInfo.ts),
+  [bootstrap](../src/index.ts), [daemon](../src/daemon/).
+  Обвязка: [release modules](../marketplace/lib/),
+  [stable launcher](../marketplace/stable-run.sh), [builder](../marketplace/update.sh).
+- `get_server_version` возвращает identity вызванного процесса без Chrome,
+  в полном и slim режимах. Development не маскируется под release.
+  `server/package.json` сохраняет `version:1.17.0`, `omp/package.json` имеет
+  `version:1.17.0-y.<первые 7 символов SHA>` и `browserApi:1`; в этих manifests
+  нет `sourceCommit`. Полный source SHA согласуется между `SOURCE.md`,
+  серверным buildInfo и scenario stamp; `get_server_version` подтверждает
+  identity живого процесса, включая `buildKind:release`.
+- Fixture закреплена на DevTools `f14b7ed8316b705bad7ebb14df8ef3a85f00ac85`
+  в `build/devtools-frontend`, инструменты — в `build/depot_tools`.
+  `npm run sync`/`build` подставляют именно форк в `for_agents` до GN/Ninja.
+  Staging сохраняет `server/out/Default/gen/src`, включая third_party bundles
+  и внутренний модуль состояния. Старый gitlink/standalone GN не используются.
+- Release собирается только из чистого committed HEAD. Probe до activate,
+  private journals, expected prior target и recovery guards сохраняются.
+  Managed launcher, профиль, state и client-sessions не переносятся.
+  После смены releaseId и подтверждения native link под update lock сохраняются
+  текущий выпуск и тот, с которого переключились; лишние пары release/record удаляются.
+  Первая установка, preview, unchanged и ремонт link без смены ID не чистят store.
+  Ошибка link не разрешает уборку. Занятые выпуски сохраняются сверх пары
+  (`OMP_BROWSER_CLEANUP_BUSY`), сбой уборки не отменяет `installed`
+  (`OMP_BROWSER_CLEANUP_DEFERRED`), argv процессов в диагностику не попадает.
+  Определение занятости ограничено снимком доступных команд macOS/Linux:
+  путь выпуска защищает его, стабильный launcher — всех кандидатов.
+  `process.title = 'chrome-devtools-mcp'` может скрыть argv. Если у строки с этим
+  именем нет видимого пути известного выпуска, все кандидаты сохраняются:
+  работающему серверу ещё могут понадобиться файлы выпуска. Даже процесс другого
+  store может отложить уборку; при видимых путях защита остаётся выборочной.
+  Это не полное обнаружение подключений. Неопределённость откладывает уборку.
+  При публикации [ReleaseStore](../marketplace/lib/release-store.mjs) проверяет
+  целостность и тех архивных выпусков, которые вышли до OMP. Активировать их
+  нельзя. [Тесты хранилища](../tests/marketplace/release-store.test.ts) проверяют
+  обновление со смешанным набором выпусков и отказ при повреждении.
+  [Installer tests](../omp/tests/install.test.ts) проверяют момент уборки,
+  отказ регистрации, rollback и сохранность профиля, launcher и client-sessions.
+  Возврат на предыдущий retained release — обычный preview/apply с полным
+  retained releaseId этого store, не mtime. Старый формат без новых модулей
+  разрешён только после проверки retained record/hash/directory, не как внешний
+  candidate; после новых переходов он может выйти из сохраняемой пары.
+  Явные `--devtoolsComments=false` и `--idleTimeout=30m` сохраняются в argv/env
+  managed профиля; отсутствие флагов не добавляет defaults.
+  Старые ссылки на launcher запускают новый сервер без поддержки старых клиентов.
+  Открытый MCP продолжает прежний код до штатного перезапуска OMP:
+  уборка не переключает и не завершает старые подключения автоматически.
+- Новый manifest задаёт `browserApi:1` вне `omp.extensions`; обязательны обычные
+  `catalog.mjs` и `scenario.mjs`, без symlink. Статический
+  [validator](../marketplace/lib/omp-package.mjs) не исполняет candidate.
+  [Build-only packager](../omp/package-release.mjs) из одного resolveBuildInfo
+  штампует server и scenario identity и получает tool/namespace names через
+  публичный SDK 19.5.0. Он не зависит от cwd; missing SDK/неверный stamp останавливает
+  сборку до замены staging package. Оба helper не входят в runtime.
+- Пакет содержит runtime assets без legacy SKILL/ручного state CLI, клиентских
+  манифестов, SDK/devDependencies/lock/tests/node_modules или локальных spec/plan.
+  Внутреннее состояние сохраняет прежние ключи, права и атомарную публикацию.
+- Проверки: [buildInfo](../tests/buildInfo.test.ts),
+  [serverInfo](../tests/serverInfo.test.ts), [marketplace tests](../tests/marketplace/),
+  `verify-npm-package`, `marketplace:check -- --require-version`, `marketplace:tracked`,
+  изолированные повторная установка, отказ повреждённому пакету и rollback.
+
+## 7. Browser doctor
+
+Решение для 1.17: сохранить раздельные CDP/MCP/list_pages проверки.
+
+**Контракт:** [browser-doctor](./browser-doctor.md).
+
+- Код: [CLI](../marketplace/doctor.mjs), [модули и тесты](../marketplace/doctor/).
+- Identity берётся из OMP/server package и SOURCE, не клиентского manifest.
+  Диагностика использует фиксированный безопасный argv на default loopback
+  `http://127.0.0.1:9333`, а не пользовательский manifest или managed профиль.
+- Сохранить: CDP, запуск нового MCP и успешный `list_pages` — разные факты;
+  doctor не подтверждает текущее клиентское соединение. Read-only режим не
+  запускает Chrome; repair ограничен проверенным LaunchAgent kickstart без `-k`.
+  Общий браузер и чужие процессы не завершаются, диагностика не раскрывает secrets.
+- Проверки: `npm run test:doctor`; живой запуск с явным candidate plugin root.
+
+## 8. Native OMP и отдельный внешний skill
+
+Решение для 1.17: сохранить browserApi:1, пять assets, SDK 19.5.0 при упаковке
+и приёмке, отдельный внешний skill и version → fresh mine.
+
+**Контракт:** [OMP install](./unified-update.md#omp), [sessions](./session-tabs.md).
+
+- Код: [native extension](../omp/extension.mjs), [pool](../omp/session-pool.mjs),
+  [installer](../marketplace/install-omp-browser.mjs), [install helper](../omp/install.mjs),
+  [ReleaseStore](../marketplace/lib/release-store.mjs).
+- Version → fresh mine list → задача/new_page. Host сохраняет SessionManager
+  identity без token/helper/resume модели; fork/task/tan независимы, resume
+  сохраняет свой ключ. SESSION_IN_USE не разрешает takeover или polling.
+- Инструкции принадлежат внешнему skills-only `agent-browser@omp-utils`;
+  runtime не копирует этот skill, не меняет aliases и не предоставляет legacy
+  fallback. Старые aliases на удалённый skill могут перестать разрешаться.
+- Установка повторно использует валидированный managed профиль; initial native
+  route/явный profile не расширяет endpoint/FS/URL/focus/env/timeout policy.
+  Старый `--categoryExperimentalThirdParty=true` принимается без включения
+  категории по умолчанию. Unknown/foreign/lossy config отклоняется до записи.
+- Preview без записи/процессов; apply под lock выполняет stage/probe и отключает
+  только generic route перед native link. Foreign plugin entries сохраняются.
+  Interrupted cutover fail-closed и завершается повторным явным apply.
+- Grants/approval и explicit restrictions не расширяются. В обычном CLI TUI
+  сначала доступен только version; успешный awaited tool_result активирует набор
+  перед следующим model request, не agent_end. На switch снимается только
+  собственная автоматическая активация; host-added tools остаются.
+  Явно выданный одиночный tool не требует version grant. Матрица SDK/standalone —
+  **19.5.0**, не version gate. Private client-sessions и ключи сохраняются.
+  Закрытые targets и прежние подмены не восстанавливаются; cookies остаются общими.
+- [Scenario](../omp/scenario.mjs) — SDK/FS/CDP-free, статический trusted import
+  в одной JS Eval-ячейке, version → fresh mine → 1–20 wait/click/fill с final wait.
+  Один origin/target/generation; только свежие AX UID, без replay/adopt/cleanup,
+  secrets/login/file upload или авто-подтверждений. Schema/unknown keys проверяются
+  целиком до вызовов. Формат actor добавляет structured только без explicit выбора.
+- Только typed WAIT_TIMEOUT ожидания или INTERACTION_TIMEOUT locator click/fill
+  обычного tool bridge дают failure diagnostics после свежей проверки target:
+  network/console delta с отдельным loading, UI roles и один temporary screenshot.
+  До пяти безопасных записей каждого типа, без raw text/fields/headers/query.
+  exceptionClass берётся из настоящего exception class и повторно allowlist-ится,
+  не из console.error text. Generation-bound ошибки очищаются до Eval statusEvents.
+  Namespace SDK 19.5 теряет error details: untyped throw прекращает вызовы без
+  fallback/диагностики. Opt-in sensitivity/unknown frames/origin loss запрещают снимок.
+  Недостающий выданный observation tool помечается missing; deny прекращает всё.
+- Compact terminal TUI labels содержат только operation/page/status/image marker.
+  Expanded/native evidence сохраняется и может содержать личные данные.
+  Transcript presenters default-disabled; plugin не меняет setting.
+  Tern/nonterminal, stock subagent/overlay cards не входят в заявленную safety
+  surface. Проверки: [extension](../omp/tests/extension.test.ts),
+  [scenario](../omp/tests/scenario.test.ts), snapshot/console formatter tests.
+- Проверки: `npm ci --prefix omp`, `npm run test:omp`, installer/store tests,
+  строгий package checker, standalone grants/discovery и live acceptance.
+  Установка файлов не доказывает activation: нужен штатный restart OMP,
+  живой version и свежий mine list, без перезапуска общего Chrome.
+
+## 9. Точное удаление cookie
+
+Решение для 1.17: сохранить точный domain/path/partition и интерактивный all.
+
+**Контракт:** [cookie и общая область вкладок](./session-tabs.md#cookie).
+
+- Код: [cookie store](../src/network/Cookies.ts),
+  [Network tools](../src/tools/cookies.ts), [McpContext](../src/McpContext.ts).
+  Только полный MCP Network, без CLI/slim/scenario. Явная живая своя вкладка
+  выбирает BrowserContext, а не ограничивает влияние одной вкладкой.
+- Сохранить: точный хранимый ASCII domain (начальная точка значима), строгий
+  `one`/`all`, различение пропущенного partitionKey и null, путей и CHIPS.
+  Только метаданные без значений; активная сырая CDP-трассировка блокирует чтение.
+  Удаление адресует фактические записи Chrome и перечитывает исходную область;
+  `uncertain` не разрешает повтор или обещание rollback.
+- Граница MCP/OMP: `confirmDomain` выражает точную область, но не согласие
+  человека. [OMP pool](../omp/session-pool.mjs) требует отдельный интерактивный
+  выбор основного TUI перед `all`, включая Eval/namespace. Отказ, отмена,
+  смена допуска или соединения запрещают отправку. Другой доверенный MCP-клиент
+  сам отвечает за согласие; локальный CDP не является границей безопасности.
+- Проверки: [store](../tests/network/Cookies.test.ts),
+  [tools](../tests/tools/cookies.test.ts), [реальный Chrome](../tests/fork-cookies.test.ts),
+  [каталог пакета](../tests/marketplace/check-server.test.ts),
+  [OMP consent](../omp/tests/session-pool.test.ts).
+  Chrome-проверка подтверждает исходные записи, HttpOnly/Secure API challenge,
+  сохранение session и другого контекста, host-only/dotted, пути и CHIPS.
+- Внешний agent-browser описывает явное поручение, fresh mine и безопасную
+  проверку эффекта; runtime не копирует навык. Откат пакета не возвращает cookie.
+
+## Поддержание карты
+
+В PR к `main`, меняющем перечисленные контракты или точки интеграции, обновляй
+соответствующую карточку, ссылки на проверки и upstream-базу при её смене.
+Если upstream заменил нашу реализацию, запиши, чем подтверждена эквивалентность,
+и убери устаревшие точки интеграции. Не оставляй вторую реализацию «на всякий случай».
+Исторические отчёты, `.superpowers` и файлы в `/tmp` не являются действующей
+инструкцией или воспроизводимым тестовым набором.

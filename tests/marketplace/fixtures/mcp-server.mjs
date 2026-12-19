@@ -1,0 +1,374 @@
+/**
+ * @license
+ * Copyright 2026 Google LLC
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import readline from 'node:readline';
+import fs from 'node:fs';
+import {setTimeout} from 'node:timers/promises';
+
+const mode = process.argv[2];
+if (process.env.CDM_PROBE_TRACE) {
+  fs.appendFileSync(
+    process.env.CDM_PROBE_TRACE,
+    JSON.stringify({
+      pid: process.pid,
+      argv: process.argv.slice(3),
+      extra: process.env.CDM_EXTRA_ARGS,
+      filesystemRoot: process.env.CDM_FILESYSTEM_ROOT,
+      discovery: process.env.CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY,
+      statistics: process.env.CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS,
+      updates: process.env.CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS,
+    }) + '\n',
+  );
+}
+if (mode === 'exit') {
+  process.exit(1);
+}
+if (mode === 'noisy') {
+  process.stdout.write('private sentinel noise\n');
+}
+if (mode === 'hang') {
+  process.on('SIGTERM', () => {});
+}
+if (
+  mode === 'checker-noisy' &&
+  process.env.CDM_EXTRA_ARGS === '--bringPagesToFront=true'
+) {
+  process.stdout.write('private sentinel stdout\n');
+  process.stderr.write('private sentinel stderr\n');
+}
+const runtime = {
+  upstreamVersion: '1.11.0',
+  pluginVersion: mode === 'mismatch' ? 'bad' : '1.11.0-y.1234567',
+  sourceCommit:
+    mode === 'wrong-sha'
+      ? 'f'.repeat(40)
+      : '1234567890abcdef1234567890abcdef12345678',
+  buildKind: mode === 'development' ? 'development' : 'release',
+  pid: process.pid,
+  startedAt: new Date().toISOString(),
+  nodeVersion: process.version,
+};
+const tool = (name, properties = {}) => ({
+  name,
+  inputSchema: {type: 'object', properties},
+});
+const tools = [
+  {
+    ...tool('list_pages', {ownership: {enum: ['all', 'mine']}}),
+    annotations: {readOnlyHint: true},
+  },
+  tool('new_page'),
+  tool('select_page'),
+  tool('click', {
+    uid: {type: 'string'},
+    button: {
+      type: 'string',
+      enum: mode === 'schema' ? ['left'] : ['left', 'right'],
+    },
+    dblClick: {type: 'boolean'},
+    includeSnapshot: {type: 'boolean'},
+    backgroundPopupUrl: {type: 'string'},
+  }),
+  tool('screencast_start', {
+    filePath: {description: 'Save .mp4'},
+    browserWindow: {type: 'boolean'},
+  }),
+  tool('screencast_stop'),
+  tool('list_extensions'),
+  tool('take_snapshot', {
+    selector: {type: 'string'},
+    verbose: {type: 'boolean'},
+    filePath: {type: 'string'},
+  }),
+  tool('manage_page_ownership', {
+    pageId: {type: 'number'},
+    action: {
+      type: 'string',
+      enum: ['adopt', 'release', 'offer', 'accept', 'cancel'],
+    },
+    confirm: {type: 'boolean'},
+    transferToken: {type: 'string'},
+  }),
+  tool('open_devtools'),
+  tool('get_devtools_comments', {
+    timeout: {type: 'integer', minimum: 0, maximum: 30000},
+    includeTransmitted: {type: 'boolean'},
+  }),
+  tool('resolve_devtools_comment', {
+    threadId: {type: 'string'},
+    replyText: {type: 'string'},
+  }),
+  tool('reveal_in_devtools', {
+    panelName: {type: 'string'},
+    uid: {type: 'string'},
+    reqid: {type: 'number'},
+  }),
+  tool('add_network_override', {
+    pageId: {type: 'integer', minimum: 1},
+    match: {type: 'object'},
+    action: {type: 'object'},
+    priority: {type: 'integer', minimum: -1000, maximum: 1000},
+    delayMs: {type: 'integer', minimum: 0, maximum: 60000},
+  }),
+  tool('list_network_overrides', {pageId: {type: 'integer', minimum: 1}}),
+  tool('remove_network_override', {
+    pageId: {type: 'integer', minimum: 1},
+    ruleId: {type: 'string', format: 'uuid'},
+  }),
+  tool('clear_network_overrides', {pageId: {type: 'integer', minimum: 1}}),
+];
+for (const [name, readOnlyHint] of [
+  ['list_cookies', true],
+  ['delete_cookies', false],
+]) {
+  tools.push({
+    name,
+    annotations: {readOnlyHint},
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['pageId', 'domain', ...(readOnlyHint ? [] : ['selection'])],
+      properties: {
+        pageId: {type: 'integer', exclusiveMinimum: 0},
+        domain: {type: 'string'},
+        ...(readOnlyHint
+          ? {name: {type: 'string'}}
+          : {
+              selection: {
+                oneOf: [
+                  {
+                    type: 'object',
+                    additionalProperties: false,
+                    required: ['kind', 'name'],
+                    properties: {
+                      kind: {const: 'one'},
+                      name: {type: 'string'},
+                      path: {type: 'string'},
+                      partitionKey: {
+                        anyOf: [
+                          {
+                            type: 'object',
+                            additionalProperties: false,
+                            required: ['sourceOrigin', 'hasCrossSiteAncestor'],
+                            properties: {
+                              sourceOrigin: {type: 'string'},
+                              hasCrossSiteAncestor: {type: 'boolean'},
+                            },
+                          },
+                          {type: 'null'},
+                        ],
+                      },
+                    },
+                  },
+                  {
+                    type: 'object',
+                    additionalProperties: false,
+                    required: ['kind', 'confirmDomain'],
+                    properties: {
+                      kind: {const: 'all'},
+                      confirmDomain: {type: 'string'},
+                    },
+                  },
+                ],
+              },
+            }),
+      },
+    },
+  });
+}
+if (process.env.CDM_EXTRA_ARGS === '--bringPagesToFront=true') {
+  tools.find(
+    item => item.name === 'new_page',
+  ).inputSchema.properties.background = {type: 'boolean'};
+  tools.find(
+    item => item.name === 'select_page',
+  ).inputSchema.properties.bringToFront = {type: 'boolean'};
+}
+if (process.env.CDM_EXTRA_ARGS?.includes('--experimentalScreencast=true')) {
+  tools.find(
+    item => item.name === 'screencast_start',
+  ).inputSchema.properties.filePath.description = 'Save .webm';
+}
+if (mode === 'focus') {
+  tools.find(
+    item => item.name === 'new_page',
+  ).inputSchema.properties.background = {type: 'boolean'};
+}
+if (mode === 'mp4') {
+  tools.find(
+    item => item.name === 'screencast_start',
+  ).inputSchema.properties.filePath.description = 'Save .webm';
+}
+if (mode === 'extensions') {
+  tools.splice(
+    tools.findIndex(item => item.name === 'list_extensions'),
+    1,
+  );
+}
+if (
+  process.argv.includes('--experimentalVision=true') ||
+  process.env.CDM_EXTRA_ARGS === '--experimentalVision=true'
+) {
+  tools.push(tool('click_at', {button: {enum: ['left', 'right']}}));
+}
+if (mode === 'vision' && process.argv.includes('--experimentalVision=true')) {
+  tools.splice(
+    tools.findIndex(item => item.name === 'click_at'),
+    1,
+  );
+}
+if (mode !== 'legacy') {
+  tools.push({
+    ...tool('get_server_version'),
+    annotations: {readOnlyHint: true},
+    inputSchema: {type: 'object', properties: {}, additionalProperties: false},
+  });
+}
+const effective = new Map();
+const extraArgs =
+  process.env.CDM_EXTRA_ARGS?.trim().split(/\s+/).filter(Boolean) ?? [];
+const effectiveArgs = [...process.argv.slice(3), ...extraArgs];
+for (let index = 0; index < effectiveArgs.length; index++) {
+  const match = /^--(\w+)(?:=(.*))?$/.exec(effectiveArgs[index]);
+  if (match) {
+    const value =
+      match[2] ??
+      (['true', 'false'].includes(effectiveArgs[index + 1])
+        ? effectiveArgs[++index]
+        : 'true');
+    effective.set(match[1], value);
+  }
+}
+if (effective.get('categoryExtensions') === 'false') {
+  tools.splice(
+    tools.findIndex(item => item.name === 'list_extensions'),
+    1,
+  );
+}
+if (effective.get('categoryExperimentalThirdParty') === 'true') {
+  tools.push(tool('list_third_party'));
+}
+if (
+  mode === 'catalog-private-missing' &&
+  effective.get('javascriptEvaluation') === 'false'
+) {
+  tools.splice(
+    tools.findIndex(item => item.name === 'list_pages'),
+    1,
+  );
+}
+if (mode !== 'bootstrap-missing' && mode !== 'legacy') {
+  tools.push({
+    ...tool('tab_session', {
+      action: {enum: ['info', 'resume', 'bootstrap']},
+      client: {type: 'string'},
+      conversationId: {type: 'string'},
+    }),
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {enum: ['info', 'resume', 'bootstrap']},
+        client: {type: 'string'},
+        conversationId: {type: 'string'},
+        resumeToken: {type: 'string', description: 'FIXTURE_RESUME_SECRET'},
+      },
+      additionalProperties: false,
+    },
+    description:
+      'Private bootstrap conversationId resumeToken FIXTURE_RESUME_SECRET',
+  });
+}
+if (
+  mode === 'catalog-bootstrap-missing' &&
+  effective.get('javascriptEvaluation') === 'false'
+) {
+  delete tools.find(item => item.name === 'tab_session').inputSchema.properties
+    .client;
+}
+if (
+  mode === 'catalog-duplicate' &&
+  effective.get('javascriptEvaluation') === 'false'
+) {
+  tools.push(tool('list_pages'));
+}
+for await (const line of readline.createInterface({input: process.stdin})) {
+  const request = JSON.parse(line);
+  if (process.env.CDM_PROBE_TRACE) {
+    fs.appendFileSync(
+      process.env.CDM_PROBE_TRACE,
+      JSON.stringify({method: request.method, params: request.params}) + '\n',
+    );
+  }
+  if (mode === 'hang' || request.id === undefined) {
+    continue;
+  }
+  if (mode === 'bad-json') {
+    process.stdout.write('not JSON\n');
+    continue;
+  }
+  if (mode === 'bad-rpc') {
+    process.stdout.write('{"private":"sentinel"}\n');
+    continue;
+  }
+  let result;
+  if (request.method === 'initialize') {
+    if (mode === 'split-warning' && process.env.CDM_FFMPEG_DIRS === '') {
+      process.stderr.write('private sentinel stderr\n');
+      process.stderr.write(Buffer.from('ffmpeg не найден').subarray(0, 8));
+      // Проверяющий процесс должен получить неполный символ до ответа сервера.
+      await setTimeout(100);
+    }
+    result = {
+      protocolVersion: '2025-06-18',
+      capabilities: {tools: {}},
+      serverInfo: {
+        name: 'chrome-devtools',
+        version: mode === 'initialize-version' ? 'bad' : '1.11.0-y.1234567',
+      },
+    };
+  } else if (request.method === 'tools/list') {
+    if (mode === 'split-warning' && process.env.CDM_FFMPEG_DIRS === '') {
+      process.stderr.write(Buffer.from('ffmpeg не найден').subarray(8));
+      await setTimeout(100);
+    }
+    result = {tools};
+  } else if (
+    request.method === 'tools/call' &&
+    request.params.name === 'get_server_version'
+  ) {
+    const info =
+      mode === 'catalog-runtime-mismatch' &&
+      effective.get('javascriptEvaluation') === 'false'
+        ? {...runtime, sourceCommit: 'f'.repeat(40)}
+        : runtime;
+    result = {
+      content: [{type: 'text', text: JSON.stringify(info)}],
+      structuredContent: info,
+    };
+  } else if (
+    request.method === 'tools/call' &&
+    request.params.name === 'tab_session' &&
+    request.params.arguments.action === 'bootstrap'
+  ) {
+    result = {
+      content: [
+        {
+          type: 'text',
+          text: JSON.stringify({
+            status: 'created',
+            sessionId: '1234567890abcdef1234567890abcdef12',
+          }),
+        },
+      ],
+    };
+  } else {
+    process.exitCode = 2;
+    break;
+  }
+  process.stdout.write(
+    JSON.stringify({jsonrpc: '2.0', id: request.id, result}) + '\n',
+  );
+}

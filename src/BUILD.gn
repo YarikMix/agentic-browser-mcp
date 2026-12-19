@@ -1,0 +1,121 @@
+# Copyright 2026 The Chromium Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("../for_agents.gni")
+
+for_agents_module("core") {
+  sources = [
+    "BrowserManager.ts",
+    "BrowserTargetSnapshot.ts",
+    "LogpointManager.ts",
+    "McpWorker.ts",
+    "NetworkOverrideManager.ts",
+    "TabOwnershipContext.ts",
+    "buildInfo.ts",
+    "serverInfo.ts",
+  ]
+
+  ts_deps = [
+    ":types",
+    "config",
+    "devtools",
+    "ownership",
+    "third_party",
+    "utils",
+  ]
+}
+
+for_agents_module("mcp_lib") {
+  sources = [
+    "McpContext.ts",
+    "McpResponse.ts",
+    "SlimMcpResponse.ts",
+    "ToolHandler.ts",
+    "index.ts",
+  ]
+
+  ts_deps = [
+    ":core",
+    ":page",
+    ":types",
+    "collectors",
+    "config",
+    "devtools",
+    "formatters",
+    "formatters:base",
+    "network",
+    "network:rules",
+    "ownership",
+    "processors",
+    "telemetry",
+    "third_party",
+    "tools",
+    "tools:categories",
+    "tools:definition",
+    "utils",
+    "utils:disclaimers",
+  ]
+}
+
+for_agents_module("page") {
+  sources = [
+    "McpPage.ts",
+    "TextSnapshot.ts",
+  ]
+
+  ts_deps = [
+    ":core",
+    ":types",
+    "collectors",
+    "config",
+    "devtools",
+    "formatters:base",
+    "third_party",
+    "tools:definition",
+    "utils",
+  ]
+}
+
+for_agents_module("types") {
+  sources = [
+    "types.ts",
+    "version.ts",
+  ]
+
+  ts_deps = [ "third_party" ]
+}
+
+group("all") {
+  public_deps = [
+    ":core",
+    ":mcp_lib",
+    ":page",
+    ":types",
+    "bin",
+    "collectors",
+    "collectors:constants",
+    "config",
+    "config:cli_commands",
+    "config:cli_options",
+    "daemon",
+    "daemon:utils",
+    "devtools",
+    "formatters",
+    "formatters:base",
+    "network",
+    "network:rules",
+    "ownership",
+    "processors",
+    "telemetry",
+    "telemetry:types",
+    "telemetry/watchdog",
+    "third_party:all",
+    "tools",
+    "tools:categories",
+    "tools:definition",
+    "tools/slim",
+    "utils",
+    "utils:disclaimers",
+  ]
+}

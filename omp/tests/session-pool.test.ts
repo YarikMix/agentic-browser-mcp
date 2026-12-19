@@ -1,0 +1,1962 @@
+/**
+ * @license
+ * Copyright 2026 Google LLC
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import assert from 'node:assert/strict';
+import {test, spyOn} from 'bun:test';
+import {setImmediate} from 'node:timers/promises';
+import {callContext, fixture, native, version} from './fixtures/host.ts';
+
+const text = (value: unknown) => JSON.stringify(value);
+
+// Намеренно слабая схема fixture: локальный барьер не доверяет форме all.
+const cookieTools = ['list_cookies', 'delete_cookies'].map(name => ({
+  name,
+  description: name,
+  annotations: {readOnlyHint: name === 'list_cookies'},
+  inputSchema: {
+    type: 'object',
+    properties: {
+      pageId: {type: 'integer'},
+      domain: {type: 'string'},
+      selection: {type: 'object'},
+    },
+    additionalProperties: false,
+  },
+}));
+const cookieAll = () => ({
+  pageId: 7,
+  domain: '.example.test',
+  selection: {kind: 'all', confirmDomain: '.example.test'},
+});
+
+async function cookieFixture() {
+  const f = await fixture();
+  f.tools.push(...cookieTools);
+  f.tools.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const list = f.bridge.listTools;
+  f.bridge.listTools = async (...args) => [
+    ...(await list(...args)),
+    ...cookieTools,
+  ];
+  const pool = await f.pool();
+  await pool.execute('host-root', 'list_pages', {}, callContext());
+  const calls = async () =>
+    (await f.trace()).filter(entry => entry.params?.name === 'delete_cookies');
+  return {
+    ...f,
+    pool,
+    calls,
+    async close() {
+      await pool.close();
+      await f.close();
+    },
+  };
+}
+
+function cookieContext(
+  select: (
+    title: string,
+    options: string[],
+    optionsContext?: {signal?: AbortSignal; timeout?: number},
+  ) => Promise<string | undefined>,
+) {
+  return {
+    ...callContext(),
+    canConfirmCookieDeletion: () => true,
+    ctx: {...callContext().ctx, mode: 'tui', hasUI: true, ui: {select}},
+  };
+}
+
+test('cookie all requires one fresh explicit answer and sends its immutable scope only', async () => {
+  const f = await cookieFixture();
+  try {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const answer = Promise.withResolvers<string | undefined>();
+      const shown = Promise.withResolvers<void>();
+      const params = cookieAll();
+      const pending = f.pool.execute(
+        'host-root',
+        'delete_cookies',
+        params,
+        cookieContext(async (title, options, dialog) => {
+          assert.match(title, /\.example\.test/);
+          assert.match(title, /7/);
+          for (const warning of [
+            /пути/,
+            /разделы/,
+            /другие вкладки/,
+            /выходу/,
+          ]) {
+            assert.match(title, warning);
+          }
+          assert.equal(options[1], 'Удалить все cookie домена');
+          assert.notEqual(options[0], options[1]);
+          assert.equal(dialog?.timeout, 60000);
+          assert.ok(dialog?.signal);
+          shown.resolve();
+          return await answer.promise;
+        }),
+      );
+      await Promise.race([
+        shown.promise,
+        pending.then(() => assert.fail('sent without consent')),
+      ]);
+      assert.equal((await f.calls()).length, attempt);
+      params.domain = 'other.test';
+      params.selection.confirmDomain = 'other.test';
+      params.pageId = 8;
+      // Диалог не удерживает отправку других запросов.
+      assert.equal(
+        (await f.pool.execute('host-root', 'list_pages', {}, callContext()))
+          .isError,
+        undefined,
+      );
+      answer.resolve('Удалить все cookie домена');
+      assert.equal((await pending).isError, undefined);
+      assert.deepEqual(
+        (await f.calls()).at(-1)?.params?.arguments,
+        cookieAll(),
+      );
+    }
+    assert.equal((await f.calls()).length, 2);
+  } finally {
+    await f.close();
+  }
+});
+
+test('cookie consent puts the complete long domain and pageId in wrapped details', async () => {
+  const f = await cookieFixture();
+  const domain =
+    'api.long-running-acceptance-environment.customer.example.test';
+  let title = '';
+  let choices: string[] = [];
+  try {
+    const result = await f.pool.execute(
+      'host-root',
+      'delete_cookies',
+      {
+        pageId: 7,
+        domain,
+        selection: {kind: 'all', confirmDomain: domain},
+      },
+      cookieContext(async (prompt, options) => {
+        title = prompt;
+        choices = options;
+        return 'Отмена';
+      }),
+    );
+    assert.equal(result.isError, true);
+    assert.equal((await f.calls()).length, 0);
+    const [heading, domainLine, pageLine, ...warnings] = title.split('\n');
+    // SDK 19.5 обрезает заголовок до ширины минус 4, переносит только текст.
+    assert.ok(heading.length <= 80);
+    assert.ok(!heading.includes(domain));
+    assert.equal(domainLine, `Домен: ${domain}`);
+    assert.equal(pageLine, 'pageId: 7');
+    for (const warning of [/пути/, /разделы/, /другие вкладки/, /выходу/]) {
+      assert.match(warnings.join('\n'), warning);
+    }
+    assert.deepEqual(choices, ['Отмена', 'Удалить все cookie домена']);
+  } finally {
+    await f.close();
+  }
+});
+
+test('cookie one and list never ask and one cannot become all during bootstrap await', async () => {
+  const f = await cookieFixture();
+  let asked = 0;
+  const context = cookieContext(async () => {
+    asked++;
+    return 'Удалить все cookie домена';
+  });
+  try {
+    const params = {
+      pageId: 7,
+      domain: 'example.test',
+      selection: {kind: 'one', name: ''},
+    };
+    const pending = f.pool.execute(
+      'host-root',
+      'delete_cookies',
+      params,
+      context,
+    );
+    Object.assign(params.selection, {
+      kind: 'all',
+      confirmDomain: 'example.test',
+    });
+    await pending;
+    await f.pool.execute(
+      'host-root',
+      'list_cookies',
+      {pageId: 7, domain: 'example.test'},
+      context,
+    );
+    assert.equal(asked, 0);
+    assert.deepEqual((await f.calls())[0]?.params?.arguments, {
+      pageId: 7,
+      domain: 'example.test',
+      selection: {kind: 'one', name: ''},
+    });
+    assert.equal(
+      (await f.trace()).filter(entry => entry.params?.name === 'list_cookies')
+        .length,
+      1,
+    );
+  } finally {
+    await f.close();
+  }
+});
+
+test('cookie malformed scope never displays or sends even under a permissive catalog', async () => {
+  const f = await cookieFixture();
+  let asked = 0;
+  try {
+    for (const params of [
+      {
+        ...cookieAll(),
+        toJSON() {
+          return cookieAll();
+        },
+      },
+      {
+        ...cookieAll(),
+        get domain() {
+          throw new Error('getter must not run');
+        },
+      },
+      {...cookieAll(), selection: {kind: 'one'}},
+      {...cookieAll(), selection: {kind: 'all', confirmDomain: 'other.test'}},
+      {
+        ...cookieAll(),
+        selection: {kind: 'all', confirmDomain: '.example.test', name: 'x'},
+      },
+      {...cookieAll(), domain: 'example.test\x1b[31m'},
+      {...cookieAll(), domain: 'EXAMPLE.test'},
+      {...cookieAll(), domain: 'https://example.test'},
+      {...cookieAll(), pageId: 0},
+      {...cookieAll(), extra: true},
+      {
+        ...cookieAll(),
+        selection: {
+          kind: 'one',
+          name: 'x',
+          partitionKey: {sourceOrigin: 'https://example.test'},
+        },
+      },
+    ]) {
+      const result = await f.pool.execute(
+        'host-root',
+        'delete_cookies',
+        params,
+        cookieContext(async () => {
+          asked++;
+          return 'Удалить все cookie домена';
+        }),
+      );
+      assert.equal(result.isError, true);
+    }
+    assert.equal(asked, 0);
+    assert.equal((await f.calls()).length, 0);
+  } finally {
+    await f.close();
+  }
+});
+
+test('cookie rejection, Escape, UI throw and missing interactive eligibility never send', async () => {
+  const f = await cookieFixture();
+  try {
+    for (const context of [
+      cookieContext(async () => 'Отмена'),
+      cookieContext(async () => undefined),
+      cookieContext(async () => {
+        throw new Error('PRIVATE_UI_ERROR');
+      }),
+      callContext(),
+      {
+        ...cookieContext(async () => 'Удалить все cookie домена'),
+        canConfirmCookieDeletion: () => false,
+      },
+    ]) {
+      const result = await f.pool.execute(
+        'host-root',
+        'delete_cookies',
+        cookieAll(),
+        context,
+      );
+      assert.equal(result.isError, true);
+      assert.match(
+        text(result),
+        /COOKIE_(CONFIRMATION_REQUIRED|DELETION_CANCELLED)/,
+      );
+      assert.doesNotMatch(text(result), /PRIVATE_UI_ERROR/);
+    }
+    assert.equal((await f.calls()).length, 0);
+  } finally {
+    await f.close();
+  }
+});
+
+test('cookie pending consent rechecks caller, grant, invalidation, transport and live abort', async () => {
+  for (const change of [
+    'caller',
+    'grant',
+    'invalidation',
+    'listed',
+    'transport',
+    'abort',
+  ]) {
+    const f = await cookieFixture();
+    const answer = Promise.withResolvers<string | undefined>();
+    const shown = Promise.withResolvers<void>();
+    const controller = new AbortController();
+    let id = 'host-root';
+    let granted = true;
+    const context = {
+      ...cookieContext(async () => {
+        shown.resolve();
+        return await answer.promise;
+      }),
+      signal: controller.signal,
+      canConfirmCookieDeletion: () => granted,
+    };
+    context.ctx.sessionManager.getSessionId = () => id;
+    try {
+      const pending = f.pool.execute(
+        'host-root',
+        'delete_cookies',
+        cookieAll(),
+        context,
+      );
+      // Сразу устанавливаем обработчик возможной отмены.
+      const settled = pending.then(
+        value => value,
+        error => ({isError: true, error}),
+      );
+      await Promise.race([
+        shown.promise,
+        pending.then(() => assert.fail('sent without consent')),
+      ]);
+      if (change === 'caller') {
+        id = 'other';
+      }
+      if (change === 'grant') {
+        granted = false;
+      }
+      if (change === 'listed') {
+        await f.control({
+          callFailure: 'click',
+          response: {
+            isError: true,
+            content: [{type: 'text', text: 'TAB_LIST_REQUIRED'}],
+          },
+        });
+        await f.pool.execute('host-root', 'click', {pageId: 7}, callContext());
+      }
+      if (change === 'transport') {
+        await f.control({dieAfterEffect: 'click'});
+        await f.pool.execute('host-root', 'click', {pageId: 7}, callContext());
+      }
+      if (change === 'invalidation') {
+        f.connections[0].transport.onClose?.();
+      }
+      if (change === 'abort') {
+        controller.abort(new Error('cancelled'));
+      }
+      if (!['abort', 'invalidation', 'transport'].includes(change)) {
+        answer.resolve('Удалить все cookie домена');
+      }
+      assert.equal((await settled).isError, true, change);
+      assert.equal((await f.calls()).length, 0, change);
+    } finally {
+      answer.resolve(undefined);
+      await f.close();
+    }
+  }
+});
+
+test('cookie timeout cancels the real dialog signal even when UI ignores its timeout option', async () => {
+  const f = await cookieFixture();
+  const original = globalThis.setTimeout;
+  const timers = spyOn(globalThis, 'setTimeout').mockImplementation(
+    (callback, ms, ...args) =>
+      original(callback, ms === 60_000 ? 0 : ms, ...args),
+  );
+  let dialogSignal: AbortSignal | undefined;
+  try {
+    const result = await f.pool.execute(
+      'host-root',
+      'delete_cookies',
+      cookieAll(),
+      cookieContext(async (_title, _options, dialog) => {
+        dialogSignal = dialog?.signal;
+        return await new Promise(() => {});
+      }),
+    );
+    assert.match(text(result), /COOKIE_DELETION_CANCELLED/);
+    assert.equal(dialogSignal?.aborted, true);
+    assert.equal((await f.calls()).length, 0);
+  } finally {
+    timers.mockRestore();
+    await f.close();
+  }
+});
+
+test('generation-bound errors keep typed status without leaking native content; direct calls remain native', async () => {
+  const f = await fixture();
+  const pool = await f.pool();
+  try {
+    const listed = await pool.execute(
+      'host-root',
+      'list_pages',
+      {},
+      callContext(),
+    );
+    const generation = listed.details.structuredContent.agentBrowser.generation;
+    await f.control({
+      responseTool: 'wait_for',
+      response: {
+        isError: true,
+        content: [{type: 'text', text: 'SECRET_NATIVE_ERROR'}],
+        structuredContent: {
+          errorCode: 'WAIT_TIMEOUT',
+          snapshot: {value: 'SECRET_FIELD'},
+          errorMessage: 'SECRET_MESSAGE',
+        },
+      },
+    });
+    const bound = await pool.execute(
+      'host-root',
+      'wait_for',
+      {
+        pageId: 1,
+        text: ['Ready'],
+        browserGeneration: generation,
+      },
+      callContext(),
+    );
+    assert.equal(bound.isError, true);
+    assert.equal(bound.details.structuredContent.errorCode, 'WAIT_TIMEOUT');
+    assert.equal(
+      bound.details.structuredContent.agentBrowser.generation,
+      generation,
+    );
+    assert.doesNotMatch(text(bound), /SECRET_/);
+    const direct = await pool.execute(
+      'host-root',
+      'wait_for',
+      {pageId: 1},
+      callContext(),
+    );
+    assert.equal(direct.isError, true);
+    assert.match(text(direct), /SECRET_NATIVE_ERROR/);
+    assert.match(text(direct), /SECRET_FIELD/);
+  } finally {
+    await pool.close();
+    await f.close();
+  }
+});
+
+test('isolated fixture uses the actual v19 stdio client and conservative MCP metadata bridge', async () => {
+  const f = await fixture();
+  try {
+    const connection = await f.bridge.connectToServer(
+      'chrome-devtools',
+      f.config,
+    );
+    const tools = await native.listTools(connection);
+    const raw = tools.find(tool => tool.name === 'click2');
+    assert.ok(raw);
+    const bridge = new native.MCPTool(connection, raw);
+    const definition = native.customToolToDefinition(bridge);
+    assert.equal(definition.approval, 'write');
+    assert.equal(definition.strict, false);
+    assert.equal(definition.legacyName, bridge.legacyName);
+    assert.equal(definition.mcpToolName, 'click2');
+    const result = await native.callTool(connection, 'get_server_version');
+    assert.equal(result.structuredContent?.sourceCommit, version.sourceCommit);
+    assert.equal(
+      (await f.trace()).some(entry => entry.params?.name === 'tab_session'),
+      false,
+    );
+  } finally {
+    await f.close();
+  }
+});
+
+test('cold pool starts no discovery and version/list share one verified live actor', async () => {
+  const f = await fixture();
+  try {
+    const pool = await f.pool();
+    try {
+      assert.deepEqual(await f.trace(), []);
+      const result = await pool.execute(
+        'host-root',
+        'get_server_version',
+        {},
+        callContext(),
+      );
+      assert.equal(result.isError, undefined);
+      assert.equal(
+        typeof result.details.structuredContent.agentBrowser.generation,
+        'string',
+      );
+      assert.equal(f.connections.length, 1);
+      assert.equal(
+        (await f.trace()).filter(entry => entry.params?.name === 'tab_session')
+          .length,
+        0,
+      );
+      const listed = await Promise.all([
+        pool.execute(
+          'host-root',
+          'list_pages',
+          {ownership: 'mine'},
+          callContext(),
+        ),
+        pool.execute(
+          'host-root',
+          'list_pages',
+          {ownership: 'mine'},
+          callContext(),
+        ),
+      ]);
+      assert.ok(listed.every(value => !value.isError));
+      assert.ok(
+        listed.every(
+          value =>
+            value.details.structuredContent.agentBrowser.generation ===
+            result.details.structuredContent.agentBrowser.generation,
+        ),
+      );
+      assert.equal(f.connections.length, 1);
+      const calls = await f.trace();
+      assert.equal(
+        calls.filter(entry => entry.params?.name === 'tab_session').length,
+        1,
+      );
+      assert.equal(
+        new Set(
+          calls
+            .filter(entry => entry.method === 'tools/call')
+            .map(entry => entry.pid),
+        ).size,
+        1,
+      );
+    } finally {
+      await pool.close();
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('actor ignores host cached schema and checks live tools before mutation', async () => {
+  const f = await fixture();
+  const connect = f.bridge.connectToServer;
+  f.bridge.connectToServer = async (...args) => {
+    const connection = await connect(...args);
+    const options = args[2];
+    if (!options || !('live' in options) || options.live !== true) {
+      connection.tools = (await native.listTools(connection)).map(tool =>
+        tool.name === 'click2'
+          ? {...tool, inputSchema: {...tool.inputSchema, properties: {}}}
+          : tool,
+      );
+    }
+    return connection;
+  };
+  try {
+    const pool = await f.pool();
+    try {
+      await f.control({schemaChange: 'click2'});
+      const result = await pool.execute(
+        'host-root',
+        'click2',
+        {pageId: 1},
+        callContext(),
+      );
+      assert.equal(result.isError, true);
+      assert.match(text(result), /BROWSER_CATALOG_MISMATCH/);
+      assert.equal(
+        (await f.trace()).some(entry => entry.event === 'effect'),
+        false,
+      );
+    } finally {
+      await pool.close();
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('bootstrap accepts the real McpResponse message envelope without exposing setup credentials', async () => {
+  const f = await fixture();
+  try {
+    await f.control({bootstrapEnvelope: 'message'});
+    const pool = await f.pool();
+    try {
+      const result = await pool.execute(
+        'host-root',
+        'list_pages',
+        {},
+        callContext(),
+      );
+      assert.equal(result.isError, undefined);
+      assert.match(JSON.stringify(result), /host-root/);
+      assert.doesNotMatch(JSON.stringify(result), /FIXTURE_RESUME_SECRET/);
+    } finally {
+      await pool.close();
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('version-only diagnostics use their actual actor without bootstrap, lease acquisition or browser effects', async () => {
+  const f = await fixture();
+  try {
+    await f.control({bootstrapFailure: 'SESSION_IN_USE'});
+    const pool = await f.pool();
+    try {
+      const result = await pool.execute(
+        'host-root',
+        'get_server_version',
+        {},
+        callContext(),
+      );
+      assert.equal(result.isError, undefined);
+      const calls = await f.trace();
+      assert.equal(f.connections.length, 1);
+      assert.equal(
+        calls.some(
+          entry =>
+            entry.params?.name === 'tab_session' || entry.event === 'effect',
+        ),
+        false,
+      );
+      const diagnostic = calls
+        .filter(entry => entry.params?.name === 'get_server_version')
+        .at(-1);
+      assert.ok(diagnostic);
+      assert.equal(result.details.structuredContent.pid, diagnostic.pid);
+    } finally {
+      await pool.close();
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+for (const malformed of [
+  {...version, sourceCommit: 'f'.repeat(40)},
+  {...version, pluginVersion: '1.0.0-y.fffffff'},
+  {...version, buildKind: 'development'},
+]) {
+  test(`actor refuses ${malformed.buildKind}:${malformed.pluginVersion}:${malformed.sourceCommit.slice(0, 7)}`, async () => {
+    const f = await fixture();
+    try {
+      await f.control({version: malformed});
+      const pool = await f.pool();
+      try {
+        const result = await pool.execute(
+          'host-root',
+          'list_pages',
+          {},
+          callContext(),
+        );
+        assert.equal(result.isError, true);
+        assert.match(text(result), /VERSION|RELEASE|IDENTITY/);
+        await pool.close();
+        assert.ok(
+          f.connections.every(connection => !connection.transport.connected),
+        );
+        assert.equal(
+          (await f.trace()).some(entry => entry.params?.name === 'tab_session'),
+          false,
+        );
+      } finally {
+        await pool.close();
+      }
+    } finally {
+      await f.close();
+    }
+  });
+}
+
+test('same caller first calls share one native actor/bootstrap; version is checked before setup', async () => {
+  const f = await fixture();
+  try {
+    const pool = await f.pool();
+    try {
+      const results = await Promise.all([
+        pool.execute('host-root', 'get_server_version', {}, callContext()),
+        pool.execute(
+          'host-root',
+          'list_pages',
+          {ownership: 'mine'},
+          callContext(),
+        ),
+      ]);
+      assert.ok(results.every(result => !result.isError));
+      assert.equal(f.connections.length, 1);
+      const calls = (await f.trace()).filter(
+        entry => entry.method === 'tools/call',
+      );
+      const setup = calls.filter(entry => entry.params?.name === 'tab_session');
+      assert.equal(setup.length, 1);
+      assert.deepEqual(setup[0].params?.arguments, {
+        action: 'bootstrap',
+        client: 'omp',
+        conversationId: 'host-root',
+      });
+      const actorCalls = calls.filter(
+        entry => entry.pid === setup[0].pid && entry.method === 'tools/call',
+      );
+      assert.equal(actorCalls[0].params?.name, 'get_server_version');
+      assert.notEqual(actorCalls[1].params?.name, 'list_pages');
+    } finally {
+      await pool.close();
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('different caller IDs connect and bootstrap concurrently without a shared identity switch', async () => {
+  const f = await fixture();
+  try {
+    const pool = await f.pool();
+    try {
+      await f.control({hold: 'tab_session'});
+      const first = pool.execute(
+        'host-root',
+        'list_pages',
+        {ownership: 'mine'},
+        callContext('host-root'),
+      );
+      const second = pool.execute(
+        'host-task',
+        'list_pages',
+        {ownership: 'mine'},
+        callContext('host-task'),
+      );
+      await f.until(
+        entries =>
+          entries.filter(
+            entry => entry.event === 'held' && entry.name === 'tab_session',
+          ).length === 2,
+      );
+      const held = (await f.trace()).filter(entry => entry.event === 'held');
+      assert.equal(new Set(held.map(entry => entry.pid)).size, 2);
+      for (const entry of held) {
+        await f.release(entry.pid, 'tab_session');
+      }
+      const [a, b] = await Promise.all([first, second]);
+      assert.match(text(a), /host-root/);
+      assert.match(text(b), /host-task/);
+      assert.notEqual(
+        a.details.structuredContent.pid,
+        b.details.structuredContent.pid,
+      );
+    } finally {
+      await f.releaseAll();
+      await pool.close();
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('SESSION_IN_USE denies once without polling; next explicit call retries the same host identity', async () => {
+  const f = await fixture();
+  try {
+    const pool = await f.pool();
+    try {
+      await f.control({bootstrapFailure: 'SESSION_IN_USE'});
+      const denied = await pool.execute(
+        'host-root',
+        'list_pages',
+        {},
+        callContext(),
+      );
+      assert.match(text(denied), /SESSION_IN_USE/);
+      await setImmediate();
+      let calls = await f.trace();
+      assert.equal(
+        calls.filter(entry => entry.params?.name === 'tab_session').length,
+        1,
+      );
+      assert.equal(
+        calls.some(entry => entry.event === 'effect'),
+        false,
+      );
+      await f.control({bootstrapFailure: undefined});
+      assert.equal(
+        (await pool.execute('host-root', 'list_pages', {}, callContext()))
+          .isError,
+        undefined,
+      );
+      calls = await f.trace();
+      assert.deepEqual(
+        calls
+          .filter(entry => entry.params?.name === 'tab_session')
+          .map(entry => entry.params?.arguments?.conversationId),
+        ['host-root', 'host-root'],
+      );
+    } finally {
+      await pool.close();
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('a release changed after installation never receives actor bootstrap or browser calls', async () => {
+  const f = await fixture();
+  try {
+    const pool = await f.pool();
+    try {
+      await f.control({version: {...version, sourceCommit: 'f'.repeat(40)}});
+      const result = await pool.execute(
+        'host-root',
+        'list_pages',
+        {},
+        callContext(),
+      );
+      assert.match(text(result), /VERSION|RELEASE|IDENTITY/);
+      const calls = await f.trace();
+      assert.equal(
+        calls.some(
+          entry =>
+            entry.params?.name === 'tab_session' || entry.event === 'effect',
+        ),
+        false,
+      );
+    } finally {
+      await pool.close();
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('uncertain native transport death never replays mutation and only the next explicit call restores', async () => {
+  const f = await fixture();
+  try {
+    const pool = await f.pool();
+    try {
+      await pool.execute('host-root', 'list_pages', {}, callContext());
+      const oldClosed = f.connections[0].transport.onClose;
+      await f.control({dieAfterEffect: 'evaluate_script'});
+      const result = await pool.execute(
+        'host-root',
+        'evaluate_script',
+        {pageId: 1, function: '() => 1'},
+        callContext(),
+      );
+      assert.equal(result.isError, true);
+      await setImmediate();
+      assert.equal(
+        (await f.trace()).filter(
+          entry => entry.event === 'effect' && entry.name === 'evaluate_script',
+        ).length,
+        1,
+      );
+      assert.equal(f.connections.length, 1);
+      await f.control({dieAfterEffect: undefined});
+      const restored = await pool.execute(
+        'host-root',
+        'get_server_version',
+        {},
+        callContext(),
+      );
+      assert.equal(restored.isError, undefined);
+      assert.equal(f.connections.length, 2);
+      assert.match(
+        text(
+          await pool.execute(
+            'host-root',
+            'take_snapshot',
+            {pageId: 1},
+            callContext(),
+          ),
+        ),
+        /TAB_LIST_REQUIRED/,
+      );
+      await pool.execute('host-root', 'list_pages', {}, callContext());
+      oldClosed?.();
+      assert.equal(
+        (
+          await pool.execute(
+            'host-root',
+            'take_snapshot',
+            {pageId: 1},
+            callContext(),
+          )
+        ).isError,
+        undefined,
+      );
+      assert.equal(f.connections.length, 2);
+    } finally {
+      await pool.close();
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('a generation-bound dispatched click lost with its actor is uncertain, not a setup refusal', async () => {
+  const f = await fixture();
+  const pool = await f.pool();
+  try {
+    const listed = await pool.execute(
+      'host-root',
+      'list_pages',
+      {},
+      callContext(),
+    );
+    const generation = listed.details.structuredContent.agentBrowser.generation;
+    const stale = await pool.execute(
+      'host-root',
+      'click',
+      {pageId: 1, uid: 'fixture', browserGeneration: 'stale-generation'},
+      callContext(),
+    );
+    assert.equal(
+      stale.details.structuredContent.errorCode,
+      'BROWSER_GENERATION_MISMATCH',
+    );
+    assert.equal(
+      (await f.trace()).some(entry => entry.params?.name === 'click'),
+      false,
+    );
+
+    await f.control({dieAfterEffect: 'click'});
+    const lost = await pool.execute(
+      'host-root',
+      'click',
+      {pageId: 1, uid: 'fixture', browserGeneration: generation},
+      callContext(),
+    );
+    assert.equal(lost.isError, true);
+    assert.equal(
+      lost.details.structuredContent.errorCode,
+      'BROWSER_CALL_UNCERTAIN',
+    );
+    assert.notEqual(
+      lost.details.structuredContent.agentBrowser.generation,
+      generation,
+    );
+    assert.doesNotMatch(text(lost), /FIXTURE_RESUME_SECRET|host-root/);
+    assert.equal(text(lost).includes(f.root), false);
+    const trace = await f.trace();
+    assert.equal(
+      trace.filter(entry => entry.params?.name === 'click').length,
+      1,
+    );
+    assert.equal(
+      trace.filter(entry => entry.event === 'effect' && entry.name === 'click')
+        .length,
+      1,
+    );
+    assert.equal(f.connections.length, 1);
+  } finally {
+    await pool.close();
+    await f.close();
+  }
+});
+
+test('pre-dispatch lease refusal and a bound caller abort retain their distinct outcomes', async () => {
+  const f = await fixture();
+  const pool = await f.pool();
+  try {
+    await f.control({bootstrapFailure: 'SESSION_IN_USE'});
+    const refused = await pool.execute(
+      'host-root',
+      'click',
+      {pageId: 1, uid: 'fixture'},
+      callContext(),
+    );
+    assert.equal(refused.details.structuredContent.errorCode, 'SESSION_IN_USE');
+    assert.equal(
+      (await f.trace()).some(entry => entry.params?.name === 'click'),
+      false,
+    );
+
+    await f.control({bootstrapFailure: undefined, hold: 'click'});
+    const listed = await pool.execute(
+      'host-root',
+      'list_pages',
+      {},
+      callContext(),
+    );
+    const controller = new AbortController();
+    const reason = new Error('FIXTURE_CALLER_ABORT');
+    const pending = pool.execute(
+      'host-root',
+      'click',
+      {
+        pageId: 1,
+        uid: 'fixture',
+        browserGeneration:
+          listed.details.structuredContent.agentBrowser.generation,
+      },
+      callContext('host-root', controller.signal),
+    );
+    await f.until(entries =>
+      entries.some(entry => entry.event === 'held' && entry.name === 'click'),
+    );
+    controller.abort(reason);
+    await assert.rejects(pending, error => error === reason);
+    assert.equal(
+      (await f.trace()).filter(entry => entry.params?.name === 'click').length,
+      1,
+    );
+  } finally {
+    await f.releaseAll();
+    await pool.close();
+    await f.close();
+  }
+});
+
+for (const interrupted of [
+  'get_server_version',
+  'tab_session',
+  'evaluate_script',
+]) {
+  test(`attachment loss before ${interrupted} send cannot forward onto its replacement`, async () => {
+    const f = await fixture();
+    const connect = f.bridge.connectToServer;
+    let armed = interrupted !== 'evaluate_script';
+    let replaced = false;
+    f.bridge.connectToServer = async (...args) => {
+      const connection = await connect(...args);
+      if (f.connections.length !== 1) {
+        return connection;
+      }
+      const link = connection.transport;
+      const request = link.request.bind(link);
+      link.request = async (method, params, options) => {
+        if (
+          armed &&
+          !replaced &&
+          method === 'tools/call' &&
+          params?.name === interrupted
+        ) {
+          replaced = true;
+          // Реальный HostLink ждёт новое вложение до отправки уже принятого запроса.
+          const attaching = link.retarget(
+            native.buildServerSpec({
+              ...f.config,
+              args: [...f.config.args, '--replacement'],
+            }),
+          );
+          const pending = request(method, params, options);
+          void pending.catch(() => {});
+          await attaching;
+          return await pending;
+        }
+        return await request(method, params, options);
+      };
+      return connection;
+    };
+    try {
+      const pool = await f.pool();
+      try {
+        if (interrupted === 'evaluate_script') {
+          assert.equal(
+            (await pool.execute('host-root', 'list_pages', {}, callContext()))
+              .isError,
+            undefined,
+          );
+          armed = true;
+        }
+        const result = await pool.execute(
+          'host-root',
+          interrupted === 'evaluate_script' ? interrupted : 'list_pages',
+          interrupted === 'evaluate_script'
+            ? {pageId: 1, function: '() => 1'}
+            : {},
+          callContext(),
+        );
+        assert.equal(replaced, true);
+        assert.equal(result.isError, true);
+        const trace = await f.trace();
+        const replacement = trace
+          .filter(entry => entry.event === 'started')
+          .at(-1);
+        assert.ok(replacement);
+        assert.equal(
+          trace.some(
+            entry =>
+              entry.pid === replacement.pid &&
+              entry.params?.name === interrupted,
+          ),
+          false,
+        );
+        assert.equal(
+          (await pool.execute('host-root', 'list_pages', {}, callContext()))
+            .isError,
+          undefined,
+        );
+      } finally {
+        await pool.close();
+      }
+    } finally {
+      await f.close();
+    }
+  });
+}
+
+test('a page request admitted before a concurrent first list cannot borrow that list', async () => {
+  const f = await fixture();
+  try {
+    const pool = await f.pool();
+    try {
+      await f.control({hold: 'list_pages'});
+      const listing = pool.execute(
+        'host-root',
+        'list_pages',
+        {},
+        callContext(),
+      );
+      await f.until(entries =>
+        entries.some(
+          entry => entry.event === 'held' && entry.name === 'list_pages',
+        ),
+      );
+      const stale = pool.execute(
+        'host-root',
+        'take_snapshot',
+        {pageId: 1},
+        callContext(),
+      );
+      const held = (await f.trace()).find(entry => entry.event === 'held');
+      assert.ok(held);
+      await f.release(held.pid, 'list_pages');
+      await listing;
+      assert.match(text(await stale), /TAB_LIST_REQUIRED/);
+      assert.equal(
+        (await f.trace()).some(entry => entry.params?.name === 'take_snapshot'),
+        false,
+      );
+      assert.equal(
+        (
+          await pool.execute(
+            'host-root',
+            'take_snapshot',
+            {pageId: 1},
+            callContext(),
+          )
+        ).isError,
+        undefined,
+      );
+    } finally {
+      await f.releaseAll();
+      await pool.close();
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('close drains admitted bootstrap and does not leak its actor into another factory', async () => {
+  const f = await fixture();
+  try {
+    const pool = await f.pool();
+    await f.control({hold: 'tab_session'});
+    const pending = pool.execute('host-root', 'list_pages', {}, callContext());
+    await f.until(entries => entries.some(entry => entry.event === 'held'));
+    let closed = false;
+    const closing = pool.close().then(() => {
+      closed = true;
+    });
+    await setImmediate();
+    assert.equal(closed, false);
+    const held = (await f.trace()).find(entry => entry.event === 'held');
+    assert.ok(held);
+    await f.release(held.pid, 'tab_session');
+    await pending;
+    await closing;
+    assert.ok(
+      f.connections.every(connection => !connection.transport.connected),
+    );
+    assert.match(
+      text(
+        await pool.execute(
+          'host-next',
+          'get_server_version',
+          {},
+          callContext('host-next'),
+        ),
+      ),
+      /CLOSED/,
+    );
+    await f.control({hold: undefined});
+    const next = await f.pool();
+    try {
+      assert.equal(
+        (await next.execute('host-root', 'list_pages', {}, callContext()))
+          .isError,
+        undefined,
+      );
+    } finally {
+      await next.close();
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('ordinary SDK MCPTool errors, progress and abort survive the per-call actor path', async () => {
+  const f = await fixture();
+  try {
+    const pool = await f.pool();
+    try {
+      await pool.execute('host-root', 'list_pages', {}, callContext());
+      await f.control({callFailure: 'click2', progress: true});
+      const updates: unknown[] = [];
+      const failed = await pool.execute(
+        'host-root',
+        'click2',
+        {pageId: 1},
+        callContext('host-root', undefined, update => updates.push(update)),
+      );
+      assert.equal(failed.isError, true);
+      assert.match(text(failed), /FIXTURE_TOOL_ERROR/);
+      assert.ok(updates.length > 0);
+      await f.control({hold: 'wait_for'});
+      const controller = new AbortController();
+      const pending = pool.execute(
+        'host-root',
+        'wait_for',
+        {pageId: 1},
+        callContext('host-root', controller.signal),
+      );
+      await f.until(entries =>
+        entries.some(
+          entry => entry.event === 'held' && entry.name === 'wait_for',
+        ),
+      );
+      controller.abort();
+      await assert.rejects(pending, {name: 'AbortError'});
+      const held = (await f.trace()).find(
+        entry => entry.event === 'held' && entry.name === 'wait_for',
+      );
+      assert.ok(held);
+      await f.release(held.pid, 'wait_for');
+      assert.equal(
+        (await f.trace()).filter(entry => entry.params?.name === 'wait_for')
+          .length,
+        1,
+      );
+    } finally {
+      await f.releaseAll();
+      await pool.close();
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('public tab_session rejects setup/secret actions and returns info without a resume token', async () => {
+  const f = await fixture();
+  try {
+    const pool = await f.pool();
+    try {
+      for (const params of [
+        {action: 'resume', resumeToken: 'FIXTURE_RESUME_SECRET'},
+        {action: 'bootstrap', client: 'omp', conversationId: 'attacker'},
+        {action: 'info', includeResumeToken: true},
+        {action: 'info', stateDir: '/foreign'},
+      ]) {
+        const result = await pool.execute(
+          'host-root',
+          'tab_session',
+          params,
+          callContext(),
+        );
+        assert.equal(result.isError, true);
+        assert.doesNotMatch(
+          text(result),
+          /FIXTURE_RESUME_SECRET|attacker|foreign/,
+        );
+      }
+      const info = await pool.execute(
+        'host-root',
+        'tab_session',
+        {action: 'info'},
+        callContext(),
+      );
+      assert.equal(info.isError, undefined);
+      assert.doesNotMatch(text(info), /FIXTURE_RESUME_SECRET/);
+      assert.equal(
+        (await f.trace()).filter(
+          entry =>
+            entry.params?.name === 'tab_session' &&
+            entry.params.arguments?.action === 'resume',
+        ).length,
+        0,
+      );
+    } finally {
+      await pool.close();
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('a real native actor lease denies a competing factory until the holder closes, then explicit retry restores', async () => {
+  const f = await fixture();
+  try {
+    const holder = await f.pool();
+    const contender = await f.pool();
+    try {
+      await holder.execute('host-root', 'list_pages', {}, callContext());
+      const original = await holder.execute(
+        'host-root',
+        'tab_session',
+        {action: 'info'},
+        callContext(),
+      );
+      const denied = await contender.execute(
+        'host-root',
+        'list_pages',
+        {},
+        callContext(),
+      );
+      assert.match(JSON.stringify(denied), /SESSION_IN_USE/);
+      const count = (await f.trace()).filter(
+        entry => entry.params?.name === 'tab_session',
+      ).length;
+      await setImmediate();
+      assert.equal(
+        (await f.trace()).filter(entry => entry.params?.name === 'tab_session')
+          .length,
+        count,
+      );
+      await holder.close();
+      assert.equal(
+        (await contender.execute('host-root', 'list_pages', {}, callContext()))
+          .isError,
+        undefined,
+      );
+      const restored = await contender.execute(
+        'host-root',
+        'tab_session',
+        {action: 'info'},
+        callContext(),
+      );
+      assert.equal(
+        restored.details.structuredContent.sessionId,
+        original.details.structuredContent.sessionId,
+      );
+    } finally {
+      await holder.close();
+      await contender.close();
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('aborting one waiter does not cancel shared bootstrap and close drains the remaining admitted caller', async () => {
+  const f = await fixture();
+  try {
+    const pool = await f.pool();
+    try {
+      await f.control({hold: 'tab_session'});
+      const controller = new AbortController();
+      const cancelled = pool.execute(
+        'host-root',
+        'list_pages',
+        {},
+        callContext('host-root', controller.signal),
+      );
+      const admitted = pool.execute(
+        'host-root',
+        'list_pages',
+        {},
+        callContext(),
+      );
+      await f.until(entries =>
+        entries.some(
+          entry => entry.event === 'held' && entry.name === 'tab_session',
+        ),
+      );
+      controller.abort();
+      await assert.rejects(cancelled, {name: 'AbortError'});
+      let closed = false;
+      const closing = pool.close().then(() => {
+        closed = true;
+      });
+      await setImmediate();
+      assert.equal(closed, false);
+      await f.releaseAll();
+      assert.equal((await admitted).isError, undefined);
+      await closing;
+      const calls = await f.trace();
+      assert.equal(
+        calls.filter(entry => entry.params?.name === 'tab_session').length,
+        1,
+      );
+      assert.equal(
+        calls.filter(
+          entry => entry.event === 'effect' && entry.name === 'list_pages',
+        ).length,
+        1,
+      );
+      assert.ok(
+        f.connections.every(connection => !connection.transport.connected),
+      );
+    } finally {
+      await f.releaseAll();
+      await pool.close();
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('same-ID recovery waits for native retirement while another ID remains independent', async () => {
+  const f = await fixture();
+  const teardownStarted = Promise.withResolvers<void>();
+  const teardownAllowed = Promise.withResolvers<void>();
+  try {
+    const pool = await f.pool();
+    try {
+      await pool.execute('host-root', 'list_pages', {}, callContext());
+      const actor = f.connections[0];
+      const disconnect = f.bridge.disconnectServer;
+      f.bridge.disconnectServer = async connection => {
+        if (connection === actor) {
+          teardownStarted.resolve();
+          await teardownAllowed.promise;
+        }
+        await disconnect(connection);
+      };
+      const connect = f.bridge.connectToServer;
+      let attempts = 0;
+      f.bridge.connectToServer = async (...args) => {
+        attempts++;
+        return await connect(...args);
+      };
+      await f.control({dieAfterEffect: 'evaluate_script'});
+      assert.equal(
+        (
+          await pool.execute(
+            'host-root',
+            'evaluate_script',
+            {
+              pageId: 1,
+              function: '() => 1',
+            },
+            callContext(),
+          )
+        ).isError,
+        true,
+      );
+      await teardownStarted.promise;
+      await f.control({dieAfterEffect: undefined});
+      let recovered = false;
+      const recovery = pool
+        .execute('host-root', 'list_pages', {}, callContext())
+        .then(result => {
+          recovered = true;
+          return result;
+        });
+      const independent = await pool.execute(
+        'host-other',
+        'list_pages',
+        {},
+        callContext('host-other'),
+      );
+      assert.equal(independent.isError, undefined);
+      assert.equal(
+        attempts,
+        1,
+        'only the unrelated ID may connect before retirement',
+      );
+      assert.equal(recovered, false);
+      teardownAllowed.resolve();
+      assert.equal((await recovery).isError, undefined);
+      assert.equal(attempts, 2);
+    } finally {
+      teardownAllowed.resolve();
+      await pool.close();
+    }
+  } finally {
+    teardownAllowed.resolve();
+    await f.close();
+  }
+});
+
+test('stale generation cannot reuse page IDs after reconnect even after another fresh list', async () => {
+  const f = await fixture();
+  try {
+    const pool = await f.pool();
+    try {
+      const listed = await pool.execute(
+        'host-root',
+        'list_pages',
+        {},
+        callContext(),
+      );
+      const generation =
+        listed.details.structuredContent.agentBrowser?.generation;
+      assert.equal(typeof generation, 'string');
+      await f.control({dieAfterEffect: 'click2'});
+      const lost = await pool.execute(
+        'host-root',
+        'click2',
+        {pageId: 1, browserGeneration: generation},
+        callContext(),
+      );
+      assert.equal(lost.isError, true);
+      await f.control({dieAfterEffect: undefined});
+      const fresh = await pool.execute(
+        'host-root',
+        'list_pages',
+        {},
+        callContext(),
+      );
+      assert.notEqual(
+        fresh.details.structuredContent.agentBrowser.generation,
+        generation,
+      );
+      for (const {name, params} of [
+        {name: 'list_pages', params: {}},
+        {name: 'new_page', params: {url: 'https://example.test'}},
+        {name: 'click2', params: {pageId: 1}},
+      ]) {
+        const result = await pool.execute(
+          'host-root',
+          name,
+          {...params, browserGeneration: generation},
+          callContext(),
+        );
+        assert.equal(result.isError, true);
+        assert.equal(
+          result.details.structuredContent.errorCode,
+          'BROWSER_GENERATION_MISMATCH',
+        );
+      }
+      assert.equal(
+        (await f.trace()).filter(
+          entry => entry.event === 'effect' && entry.name === 'click2',
+        ).length,
+        1,
+      );
+      assert.equal(
+        (await f.trace()).some(
+          entry => 'browserGeneration' in (entry.params?.arguments ?? {}),
+        ),
+        false,
+      );
+    } finally {
+      await pool.close();
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('CDP admission loss rotates generation and cannot be repaired by an unrelated list for an old scenario', async () => {
+  const f = await fixture();
+  try {
+    const pool = await f.pool();
+    try {
+      const listed = await pool.execute(
+        'host-root',
+        'list_pages',
+        {},
+        callContext(),
+      );
+      const generation =
+        listed.details.structuredContent.agentBrowser?.generation;
+      assert.equal(typeof generation, 'string');
+      await f.control({
+        responseTool: 'click2',
+        response: {
+          isError: true,
+          content: [{type: 'text', text: 'TAB_LIST_REQUIRED'}],
+          structuredContent: {errorCode: 'TAB_LIST_REQUIRED'},
+        },
+      });
+      const denied = await pool.execute(
+        'host-root',
+        'click2',
+        {pageId: 1, browserGeneration: generation},
+        callContext(),
+      );
+      assert.notEqual(
+        denied.details.structuredContent.agentBrowser.generation,
+        generation,
+      );
+      assert.match(
+        text(
+          await pool.execute(
+            'host-root',
+            'take_snapshot',
+            {pageId: 1},
+            callContext(),
+          ),
+        ),
+        /TAB_LIST_REQUIRED/,
+      );
+      await f.control({responseTool: undefined});
+      const fresh = await pool.execute(
+        'host-root',
+        'list_pages',
+        {},
+        callContext(),
+      );
+      const stale = await pool.execute(
+        'host-root',
+        'click2',
+        {pageId: 1, browserGeneration: generation},
+        callContext(),
+      );
+      assert.equal(
+        stale.details.structuredContent.errorCode,
+        'BROWSER_GENERATION_MISMATCH',
+      );
+      const current = await pool.execute(
+        'host-root',
+        'click2',
+        {
+          pageId: 1,
+          browserGeneration:
+            fresh.details.structuredContent.agentBrowser.generation,
+        },
+        callContext(),
+      );
+      assert.equal(current.isError, undefined);
+    } finally {
+      await pool.close();
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('a list from before CDP admission loss cannot restore page admission after it completes late', async () => {
+  const f = await fixture();
+  try {
+    const pool = await f.pool();
+    try {
+      const first = await pool.execute(
+        'host-root',
+        'list_pages',
+        {},
+        callContext(),
+      );
+      const generation =
+        first.details.structuredContent.agentBrowser?.generation;
+      assert.equal(typeof generation, 'string');
+      await f.control({hold: 'list_pages'});
+      const pending = pool.execute(
+        'host-root',
+        'list_pages',
+        {browserGeneration: generation},
+        callContext(),
+      );
+      await f.until(entries =>
+        entries.some(
+          entry => entry.event === 'held' && entry.name === 'list_pages',
+        ),
+      );
+      await f.control({
+        hold: undefined,
+        responseTool: 'click2',
+        response: {
+          isError: true,
+          content: [{type: 'text', text: 'TAB_LIST_REQUIRED'}],
+          structuredContent: {errorCode: 'TAB_LIST_REQUIRED'},
+        },
+      });
+      await pool.execute(
+        'host-root',
+        'click2',
+        {pageId: 1, browserGeneration: generation},
+        callContext(),
+      );
+      await f.releaseAll();
+      await pending;
+      const stale = await pool.execute(
+        'host-root',
+        'take_snapshot',
+        {pageId: 1},
+        callContext(),
+      );
+      assert.equal(stale.isError, true);
+      assert.equal(
+        stale.details.structuredContent.errorCode,
+        'TAB_LIST_REQUIRED',
+      );
+      assert.equal(
+        (await f.trace()).some(entry => entry.params?.name === 'take_snapshot'),
+        false,
+      );
+    } finally {
+      await f.releaseAll();
+      await pool.close();
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('one cancelled version waiter cannot abort the shared actor and shutdown drains its surviving waiter', async () => {
+  const f = await fixture();
+  try {
+    const pool = await f.pool();
+    try {
+      await f.control({hold: 'get_server_version'});
+      const controller = new AbortController();
+      const cancelled = pool.execute(
+        'host-root',
+        'get_server_version',
+        {},
+        callContext('host-root', controller.signal),
+      );
+      const surviving = pool.execute(
+        'host-root',
+        'get_server_version',
+        {},
+        callContext(),
+      );
+      await f.until(entries => entries.some(entry => entry.event === 'held'));
+      controller.abort();
+      await assert.rejects(cancelled, {name: 'AbortError'});
+      const closing = pool.close();
+      await f.releaseAll();
+      assert.equal((await surviving).isError, undefined);
+      await closing;
+      assert.equal(f.connections.length, 1);
+      assert.ok(
+        f.connections.every(connection => !connection.transport.connected),
+      );
+      assert.equal(
+        (await f.trace()).some(entry => entry.params?.name === 'tab_session'),
+        false,
+      );
+    } finally {
+      await f.releaseAll();
+      await pool.close();
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('scenario metadata respects explicit structured format and background choices without changing the profile', async () => {
+  const f = await fixture();
+  try {
+    for (const entry of [
+      {
+        args: ['--experimentalStructuredContent=false'],
+        structured: false,
+        background: false,
+      },
+      {
+        args: ['--experimentalToonFormat=true'],
+        structured: false,
+        background: false,
+      },
+      {
+        args: [
+          '--experimentalStructuredContent=true',
+          '--bringPagesToFront=false',
+        ],
+        structured: true,
+        background: true,
+      },
+    ]) {
+      const config = {...f.config, args: [...f.config.args, ...entry.args]};
+      const before = structuredClone(config);
+      const pool = await f.pool(config);
+      try {
+        const result = await pool.execute(
+          'host-root',
+          'get_server_version',
+          {},
+          callContext(),
+        );
+        const metadata = result.details.structuredContent.agentBrowser;
+        assert.equal(metadata.structured, entry.structured);
+        assert.equal(metadata.background, entry.background);
+        assert.deepEqual(Object.keys(metadata).sort(), [
+          'background',
+          'generation',
+          'structured',
+        ]);
+        assert.deepEqual(config, before);
+      } finally {
+        await pool.close();
+      }
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('wrapper rejects unknown arguments before actor work and strips only validated generation', async () => {
+  const f = await fixture();
+  try {
+    const pool = await f.pool();
+    try {
+      const invalid = await pool.execute(
+        'host-root',
+        'new_page',
+        {url: 'https://example.test', unexpected: true},
+        callContext(),
+      );
+      assert.equal(invalid.isError, true);
+      assert.deepEqual(await f.trace(), []);
+      const listed = await pool.execute(
+        'host-root',
+        'list_pages',
+        {},
+        callContext(),
+      );
+      const generation =
+        listed.details.structuredContent.agentBrowser?.generation;
+      assert.equal(typeof generation, 'string');
+      const result = await pool.execute(
+        'host-root',
+        'click2',
+        {pageId: 1, browserGeneration: generation},
+        callContext(),
+      );
+      assert.equal(result.isError, undefined);
+      assert.deepEqual(result.details.structuredContent.args, {pageId: 1});
+    } finally {
+      await pool.close();
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('native MCP content, details, error and images survive removal of only the SDK structured duplicate', async () => {
+  const f = await fixture();
+  try {
+    const pool = await f.pool();
+    try {
+      await pool.execute('host-root', 'list_pages', {}, callContext());
+      const image = {type: 'image', data: 'aGVsbG8=', mimeType: 'image/png'};
+      const originalFence = '```json\n{"snapshot":"safe"}\n```';
+      const raw = {
+        isError: true,
+        content: [
+          {type: 'text', text: 'Server content'},
+          image,
+          {type: 'text', text: originalFence},
+        ],
+        structuredContent: {snapshot: 'safe'},
+        _meta: {fixture: 'retained'},
+      };
+      await f.control({responseTool: 'click2', response: raw});
+      const result = await pool.execute(
+        'host-root',
+        'click2',
+        {pageId: 1},
+        callContext(),
+      );
+      assert.equal(result.isError, true);
+      assert.deepEqual(result.content, [
+        {type: 'text', text: 'Error: Server content'},
+        image,
+        {type: 'text', text: originalFence},
+      ]);
+      assert.deepEqual(result.details.rawContent, raw.content);
+      assert.deepEqual(result.details.mcpMeta, raw._meta);
+      assert.equal(result.details.isError, true);
+      assert.equal(result.details.structuredContent.snapshot, 'safe');
+      assert.equal(
+        result.details.structuredContent.agentBrowser.structured,
+        true,
+      );
+      assert.equal(
+        result.details.structuredContent.agentBrowser.background,
+        false,
+      );
+      assert.equal(
+        result.details.structuredContent.agentBrowser.tools,
+        undefined,
+      );
+      await f.control({
+        response: {
+          ...raw,
+          isError: undefined,
+          content: [
+            {type: 'text', text: JSON.stringify(raw.structuredContent)},
+          ],
+        },
+      });
+      const echoed = await pool.execute(
+        'host-root',
+        'click2',
+        {pageId: 1},
+        callContext(),
+      );
+      assert.deepEqual(echoed.content, [
+        {type: 'text', text: '{"snapshot":"safe"}'},
+      ]);
+    } finally {
+      await pool.close();
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+for (const code of [
+  'STATE_UNSAFE',
+  'STATE_CORRUPT',
+  'STATE_IO',
+  'STATE_CONFLICT',
+  'IDENTITY_INVALID',
+]) {
+  test(`propagates safe ${code} without raw setup text or forwarding`, async () => {
+    const f = await fixture();
+    try {
+      const pool = await f.pool();
+      try {
+        await f.control({
+          bootstrapFailure: `${code}: FIXTURE_RESUME_SECRET /private/fixture-state`,
+        });
+        const result = await pool.execute(
+          'host-root',
+          'list_pages',
+          {},
+          callContext(),
+        );
+        assert.equal(result.isError, true);
+        assert.deepEqual(result.content, [{type: 'text', text: code}]);
+        assert.equal(result.details.structuredContent.errorCode, code);
+        assert.doesNotMatch(
+          JSON.stringify(result),
+          /FIXTURE_RESUME_SECRET|fixture-state/,
+        );
+        const calls = await f.trace();
+        assert.equal(
+          calls.some(
+            entry =>
+              entry.params?.name === 'list_pages' || entry.event === 'effect',
+          ),
+          false,
+        );
+      } finally {
+        await pool.close();
+      }
+    } finally {
+      await f.close();
+    }
+  });
+}

@@ -1,0 +1,196 @@
+exports[`pages > list_pages > list pages for extension pages with --category-extensions 1`] = `
+## Pages
+1: about:blank targetId=<target-id> owner=unowned canClose=false [selected]
+## Extension Pages
+2: chrome-extension://<extension-id>/popup.html targetId=<target-id> owner=unowned canClose=false
+`;
+
+exports[`pages > list_pages > list pages for extension service workers with --category-extensions 1`] = `
+## Pages
+1: about:blank targetId=<target-id> owner=unowned canClose=false [selected]
+## Extension Service Workers
+sw-1: chrome-extension://<extension-id>/sw.js
+`;
+
+exports[`pages > list_pages > list pages for extension service workers without --category-extensions 1`] = `
+## Pages
+1: about:blank targetId=<target-id> owner=unowned canClose=false [selected]
+`;
+
+exports[`pages > list_pages > list pages for side panels with --category-extensions 1`] = `
+## Pages
+1: about:blank targetId=<target-id> owner=unowned canClose=false
+## Extension Pages
+2: Side Panel (chrome-extension://<extension-id>/sidepanel.html) targetId=<target-id> owner=self canClose=true [selected]
+## Extension Service Workers
+sw-1: chrome-extension://<extension-id>/sw.js
+`;
+
+exports[`pages > list_pages > when dialog is open 1`] = `
+{
+  "content": [
+    {
+      "type": "text",
+      "text": "# Open dialog\\nalert: test dialog.\\nCall handle_dialog to handle it before continuing.\\n## Pages\\n1: about:blank targetId=<target-id> owner=unowned canClose=false [selected]"
+    }
+  ],
+  "structuredContent": {
+    "dialog": {
+      "type": "alert",
+      "message": "test dialog",
+      "defaultValue": ""
+    },
+    "pages": [
+      {
+        "id": 1,
+        "url": "about:blank",
+        "title": "",
+        "selected": true,
+        "targetId": "<target-id>",
+        "ownership": {
+          "state": "unowned",
+          "canClose": false
+        }
+      }
+    ]
+  }
+}
+`;
+
+exports[`pages > navigate_page > when dialog is open 1`] = `
+{
+  "content": [
+    {
+      "type": "text",
+      "text": "Successfully navigated to data:text/html,<div>Navigated</div>.\\n## Pages\\n1: data:text/html,<div>Navigated</div> targetId=<target-id> owner=self canClose=true [selected]"
+    }
+  ],
+  "structuredContent": {
+    "message": "Successfully navigated to data:text/html,<div>Navigated</div>.",
+    "pages": [
+      {
+        "id": 1,
+        "url": "data:text/html,<div>Navigated</div>",
+        "title": "",
+        "selected": true,
+        "targetId": "<target-id>",
+        "ownership": {
+          "state": "self",
+          "ownerSessionId": "<session-id>",
+          "canClose": true
+        }
+      }
+    ]
+  }
+}
+`;
+
+exports[`pages > new_page with isolatedContext > when dialog is open 1`] = `
+{
+  "content": [
+    {
+      "type": "text",
+      "text": "# Open dialog\\nalert: test dialog.\\nCall handle_dialog to handle it before continuing.\\n## Pages\\n1: about:blank targetId=<target-id> owner=unowned canClose=false\\n2: data:text/html,<html></html> targetId=<target-id> owner=self canClose=true [selected]"
+    }
+  ],
+  "structuredContent": {
+    "createdPage": {
+      "id": 2,
+      "targetId": "<target-id>"
+    },
+    "dialog": {
+      "type": "alert",
+      "message": "test dialog",
+      "defaultValue": ""
+    },
+    "pages": [
+      {
+        "id": 1,
+        "url": "about:blank",
+        "title": "",
+        "selected": false,
+        "targetId": "<target-id>",
+        "ownership": {
+          "state": "unowned",
+          "canClose": false
+        }
+      },
+      {
+        "id": 2,
+        "url": "data:text/html,<html></html>",
+        "title": "",
+        "selected": true,
+        "targetId": "<target-id>",
+        "ownership": {
+          "state": "self",
+          "ownerSessionId": "<session-id>",
+          "canClose": true
+        }
+      }
+    ]
+  }
+}
+`;
+
+exports[`pages > resize > when dialog is open 1`] = `
+{
+  "content": [
+    {
+      "type": "text",
+      "text": "# Open dialog\\nalert: test dialog.\\nCall handle_dialog to handle it before continuing.\\n## Pages\\n1: about:blank targetId=<target-id> owner=self canClose=true [selected]"
+    }
+  ],
+  "structuredContent": {
+    "dialog": {
+      "type": "alert",
+      "message": "test dialog",
+      "defaultValue": ""
+    },
+    "pages": [
+      {
+        "id": 1,
+        "url": "about:blank",
+        "title": "",
+        "selected": true,
+        "targetId": "<target-id>",
+        "ownership": {
+          "state": "self",
+          "ownerSessionId": "<session-id>",
+          "canClose": true
+        }
+      }
+    ]
+  }
+}
+`;
+
+exports[`pages > select_page > when dialog is open 1`] = `
+{
+  "content": [
+    {
+      "type": "text",
+      "text": "# Open dialog\\nalert: test dialog.\\nCall handle_dialog to handle it before continuing.\\n## Pages\\n1: about:blank targetId=<target-id> owner=unowned canClose=false [selected]"
+    }
+  ],
+  "structuredContent": {
+    "dialog": {
+      "type": "alert",
+      "message": "test dialog",
+      "defaultValue": ""
+    },
+    "pages": [
+      {
+        "id": 1,
+        "url": "about:blank",
+        "title": "",
+        "selected": true,
+        "targetId": "<target-id>",
+        "ownership": {
+          "state": "unowned",
+          "canClose": false
+        }
+      }
+    ]
+  }
+}
+`;

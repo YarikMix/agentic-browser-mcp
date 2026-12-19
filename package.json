@@ -1,0 +1,110 @@
+{
+  "name": "chrome-devtools-mcp",
+  "version": "1.17.0",
+  "description": "Independent fork of Chrome DevTools MCP",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "chrome-devtools-mcp": "./out/Default/gen/src/bin/chrome-devtools-mcp.js",
+    "chrome-devtools": "./out/Default/gen/src/bin/chrome-devtools.js"
+  },
+  "main": "./out/Default/gen/src/index.js",
+  "scripts": {
+    "sync": "npm ci && node scripts/build-fork.ts --sync",
+    "build": "node scripts/build-fork.ts",
+    "build:release": "node scripts/build-fork.ts --release",
+    "typecheck": "npm run build",
+    "format": "node scripts/build-fork.ts --lint --fix && prettier --write --cache .",
+    "check-format": "node scripts/build-fork.ts --lint && prettier --check --cache .",
+    "marketplace:check": "node marketplace/check-server.mjs",
+    "marketplace:focus-popup": "node marketplace/background-popup-focus-check.mjs",
+    "marketplace:focus-tabs": "node marketplace/background-popup-focus-check.mjs --tabs-only",
+    "marketplace:tracked": "bash marketplace/check-tracked.sh",
+    "gen": "npm run build && npm run docs:generate && npm run update-metrics && npm run format",
+    "docs:generate": "node scripts/generate-docs.ts",
+    "start": "npm run build && node out/Default/gen/src/bin/chrome-devtools-mcp.js",
+    "start-debug": "npm run build && NODE_DEBUG=mcp:* node out/Default/gen/src/bin/chrome-devtools-mcp.js",
+    "test": "npm run build && node build/devtools-frontend/out/Default/gen/for_agents/tests/run-tests.js",
+    "test:doctor": "node --test marketplace/doctor/tests/*.test.mjs",
+    "test:omp": "bun omp/tests/run.mjs",
+    "doctor": "node marketplace/doctor.mjs",
+    "test:no-build": "node build/devtools-frontend/out/Default/gen/for_agents/tests/run-tests.js",
+    "test:notices": "npm run build && node build/devtools-frontend/out/Default/gen/for_agents/tests/run-tests.js tests/third_party_notices.test.ts",
+    "test:notices:no-build": "node build/devtools-frontend/out/Default/gen/for_agents/tests/run-tests.js tests/third_party_notices.test.ts",
+    "test:only": "npm run build && node build/devtools-frontend/out/Default/gen/for_agents/tests/run-tests.js --test-only",
+    "test:update-snapshots": "npm run build && node build/devtools-frontend/out/Default/gen/for_agents/tests/run-tests.js --test-update-snapshots",
+    "update-metrics": "node scripts/update_metrics.ts",
+    "verify-npm-package": "node scripts/verify-npm-package.js",
+    "eval": "npm run build && node scripts/eval_gemini.ts",
+    "count-tokens": "node scripts/count_tokens.ts",
+    "profile": "npm run build:release && node scripts/profile/profile_mcp.ts",
+    "test:memory": "npm run build:release && node scripts/profile/profile_mcp.ts --threshold-percentage 1",
+    "profile:footprint": "npm run build:release && node scripts/profile/footprint_mcp.ts",
+    "omp:install": "bun marketplace/install-omp-browser.mjs",
+    "marketplace:release": "bash marketplace/update.sh"
+  },
+  "files": [
+    "out/Default/gen/src",
+    "LICENSE",
+    "LICENSE-APACHE",
+    "!**/*.tsbuildinfo",
+    "!**/*.js.map",
+    "!**/*.ts",
+    "!**/*.d.mts",
+    "!**/*-tsconfig*.json",
+    "!**/*.meta.json",
+    "!**/*.stamp",
+    "!**/*.d"
+  ],
+  "repository": "github:YarikMix/agentic-browser-mcp",
+  "author": "Google LLC",
+  "license": "BSD-3-Clause",
+  "bugs": {
+    "url": "https://github.com/YarikMix/agentic-browser-mcp/issues"
+  },
+  "homepage": "https://github.com/YarikMix/agentic-browser-mcp#readme",
+  "devDependencies": {
+    "@blackwell-systems/gcf": "2.6.1",
+    "@google/genai": "3.6.1",
+    "@modelcontextprotocol/client": "2.4.0",
+    "@modelcontextprotocol/core": "2.4.0",
+    "@modelcontextprotocol/server": "2.4.0",
+    "@toon-format/toon": "4.4.0",
+    "@types/node": "26.6.6",
+    "@types/semver": "7.8.0",
+    "@types/sinon": "22.0.2",
+    "@types/yargs": "17.0.35",
+    "core-js": "3.51.0",
+    "prettier": "3.10.1",
+    "puppeteer": "26.3.0",
+    "semver": "7.8.6",
+    "sinon": "22.1.0",
+    "typescript": "npm:@typescript/typescript6@6.0.2",
+    "yargs": "18.2.0",
+    "zod": "4.6.7"
+  },
+  "peerDependencies": {
+    "@blackwell-systems/gcf": "^2.2.2",
+    "@toon-format/toon": "^4.1.0"
+  },
+  "peerDependenciesMeta": {
+    "@toon-format/toon": {
+      "optional": true
+    },
+    "@blackwell-systems/gcf": {
+      "optional": true
+    }
+  },
+  "engines": {
+    "node": "^20.19.0 || ^22.12.0 || >=23"
+  },
+  "overrides": {
+    "puppeteer-core": "$puppeteer"
+  },
+  "allowScripts": {
+    "core-js": false,
+    "@google/genai": false,
+    "protobufjs": false,
+    "puppeteer": true
+  }
+}

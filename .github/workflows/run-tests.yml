@@ -1,0 +1,199 @@
+name: Verify source and package plugin
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: verify-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Ubuntu 22.04 позволяет использовать user-namespace sandbox Chrome без изменения AppArmor.
+env:
+  PUPPETEER_SKIP_DOWNLOAD: 'true'
+  NODE_TEST_REPORTER: spec
+  LC_ALL: C.UTF-8
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out triggering SHA
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+
+      - name: Prepare isolated environment
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          node -e 'if (process.versions.node.split(".")[0] !== "24") process.exit(1)'
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          source_status=$(git status --porcelain --untracked-files=all)
+          test -z "$source_status"
+          isolated_home=$(mktemp -d "$RUNNER_TEMP/home.XXXXXX")
+          echo "HOME=$isolated_home" >> "$GITHUB_ENV"
+          echo "PUPPETEER_CACHE_DIR=$isolated_home/.cache/puppeteer" >> "$GITHUB_ENV"
+          npm install --global bun@1.3.3
+          bun --version
+
+      - name: Sync pinned DevTools
+        run: |
+          set -euo pipefail
+          npm run sync
+          test "$(git -C build/devtools-frontend rev-parse HEAD)" = f14b7ed8316b705bad7ebb14df8ef3a85f00ac85
+          source_status=$(git status --porcelain --untracked-files=all)
+          test -z "$source_status"
+
+      - name: Install Chrome for Testing
+        run: |
+          set -euo pipefail
+          chrome_path=$(node node_modules/puppeteer/lib/puppeteer/node/cli.js browsers install chrome@stable --format '{{path}}')
+          test -x "$chrome_path"
+          echo "PUPPETEER_EXECUTABLE_PATH=$chrome_path" >> "$GITHUB_ENV"
+
+      - name: Generate and require clean source
+        id: generate
+        run: |
+          set -euo pipefail
+          capture_generated() {
+            result=$?
+            trap - EXIT
+            # Только отслеживаемые справочники и метрики, без GN cli-options и новых файлов.
+            git diff --no-ext-diff --no-textconv -- \
+              docs/tool-reference.md docs/slim-tool-reference.md docs/configuration.md \
+              src/telemetry/tool_call_metrics.json src/telemetry/flag_usage_metrics.json \
+              > "$RUNNER_TEMP/generated.patch"
+            source_status=$(git status --porcelain --untracked-files=all) || result=1
+            test -z "$source_status" || result=1
+            exit "$result"
+          }
+          trap capture_generated EXIT
+          npm run gen
+
+      - name: Upload allowed generated diff on failure
+        if: ${{ failure() && steps.generate.outcome == 'failure' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: generated-review-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/generated.patch
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Check formatting and npm package
+        run: |
+          set -euo pipefail
+          npm run check-format
+          npm run verify-npm-package
+
+      - name: Require complete GN test manifest
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import fs from 'node:fs';
+          const manifest = new Set(fs.readFileSync('build/devtools-frontend/out/Default/gen/for_agents/tests/tests.txt', 'utf8').split(/\r?\n/).map(line => line.trim().replaceAll('\\', '/')).filter(Boolean));
+          const sources = fs.readdirSync('tests', {recursive: true}).filter(file => file.endsWith('.test.ts'));
+          assert.ok(sources.length > 0, 'No source tests found');
+          for (const source of sources) {
+            const compiled = source.replace(/\.ts$/, '.js');
+            assert.ok(manifest.has(compiled), `GN manifest omits ${source}`);
+            assert.ok(fs.statSync(`build/devtools-frontend/out/Default/gen/for_agents/tests/${compiled}`).isFile(), `Missing compiled test ${compiled}`);
+          }
+          console.log(`GN manifest covers all ${sources.length} source test files, including fork suites`);
+          NODE
+
+      - name: Run GN, doctor and OMP suites
+        run: |
+          set -euo pipefail
+          NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--import=$GITHUB_WORKSPACE/build/devtools-frontend/scripts/node_modules_hook.mjs" \
+            xvfb-run -a npm run test:no-build -- --test-concurrency=1
+          npm run test:doctor
+          npm ci --prefix omp
+          npm run test:omp
+          source_status=$(git status --porcelain --untracked-files=all)
+          test -z "$source_status"
+
+  package:
+    needs: [verify]
+    if: >-
+      ${{ needs.verify.result == 'success' &&
+          github.repository == 'YarikMix/agentic-browser-mcp' &&
+          github.ref == 'refs/heads/main' &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out verified SHA in a clean job
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+
+      - name: Prepare isolated packaging environment
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          source_status=$(git status --porcelain --untracked-files=all)
+          test -z "$source_status"
+          test -x plugins/chrome-devtools/bin/run.sh
+          test ! -e plugins/chrome-devtools/server
+          test ! -e plugins/chrome-devtools/omp
+          test ! -e plugins/chrome-devtools/SOURCE.md
+          echo "HOME=$(mktemp -d "$RUNNER_TEMP/home.XXXXXX")" >> "$GITHUB_ENV"
+          npm install --global bun@1.3.3
+          bun --version
+
+      - name: Build and verify plugin from source
+        run: |
+          set -euo pipefail
+          npm run marketplace:release
+          npm run marketplace:check -- --require-version
+          npm run marketplace:tracked
+
+      - name: Archive checked plugin and provenance
+        run: |
+          set -euo pipefail
+          result="$RUNNER_TEMP/plugin-release"
+          mkdir "$result"
+          archive="agentic-browser-mcp-$GITHUB_SHA.tar.gz"
+          tar -czf "$result/$archive" -C plugins chrome-devtools
+          printf 'repository=https://github.com/%s\nsource=%s\nrun=https://github.com/%s/actions/runs/%s\nattempt=%s\n' \
+            "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" > "$result/source.txt"
+          (cd "$result" && sha256sum "$archive" > SHA256SUMS)
+
+      - name: Upload verified plugin only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: agentic-browser-mcp-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/plugin-release/agentic-browser-mcp-${{ github.sha }}.tar.gz
+            ${{ runner.temp }}/plugin-release/SHA256SUMS
+            ${{ runner.temp }}/plugin-release/source.txt
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0

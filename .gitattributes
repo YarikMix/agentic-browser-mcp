@@ -1,0 +1,7 @@
+* text=auto eol=lf
+
+# Marketplace: rules for merging upstream releases only. The ours driver is opt-in per merge:
+#   git -c merge.ours.driver=true merge <upstream tag>
+# Without it git does a normal text merge, so everyday merges and rebases are unaffected.
+/README.md merge=ours
+/.gitignore merge=union

@@ -1,0 +1,187 @@
+# Copyright 2026 The Chromium Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("../../scripts/build/ninja/script_test.gni")
+import("../../scripts/build/ninja/vars.gni")
+import("../for_agents.gni")
+
+if (build_with_chromium) {
+  import("//build/config/cast.gni")
+  import("//build/config/chromeos/args.gni")
+}
+
+for_agents_test_module("helpers") {
+  sources = [
+    "mocks.ts",
+    "resultsink-reporter.ts",
+    "run-tests.ts",
+    "server.ts",
+    "setup.ts",
+    "setupDevTools.ts",
+    "snapshot.ts",
+    "utils.ts",
+  ]
+
+  ts_deps = [
+    "../../front_end/testing:test_id_generation",
+    "../../test/conductor:core",
+    "../src:core",
+    "../src:mcp_lib",
+    "../src:page",
+    "../src/config",
+    "../src/daemon",
+    "../src/daemon:utils",
+    "../src/devtools",
+    "../src/ownership",
+    "../src/processors",
+    "../src/third_party",
+    "../src/utils",
+  ]
+}
+
+for_agents_test_module("root_tests") {
+  sources = [
+    "LogpointManager.test.ts",
+    "McpContext.test.ts",
+    "McpPage.test.ts",
+    "McpResponse.test.ts",
+    "McpServer.test.ts",
+    "McpWorker.test.ts",
+    "NetworkOverrideManager.test.ts",
+    "SlimMcpResponse.test.ts",
+    "TextSnapshot.test.ts",
+    "ToolHandler.test.ts",
+    "browser.test.ts",
+    "buildInfo.test.ts",
+    "cli-imports.test.ts",
+    "cli.test.ts",
+    "discarded_tabs.test.ts",
+    "fork-cookies.test.ts",
+    "fork-network-overrides.test.ts",
+    "index.test.ts",
+    "lint-fork.test.ts",
+    "network_blocking.test.ts",
+    "network_overrides.test.ts",
+    "resultsink-reporter.test.ts",
+    "roots.test.ts",
+    "run-tests.test.ts",
+    "serverInfo.test.ts",
+    "session-tabs.test.ts",
+    "shutdown.test.ts",
+    "third_party_notices.test.ts",
+    "verify-npm-package.test.ts",
+  ]
+
+  public_inputs = [
+    "../scripts/build-info.d.mts",
+    "../scripts/lint-fork.d.mts",
+    "../src/ownership/session-state.d.mts",
+  ]
+  public_deps = [
+    "..:fork_test_modules",
+    "..:omp_session_state",
+  ]
+
+  ts_deps = [
+    ":helpers",
+    "../../test/conductor:core",
+    "../src:core",
+    "../src:mcp_lib",
+    "../src:page",
+    "../src:types",
+    "../src/collectors",
+    "../src/collectors:constants",
+    "../src/config",
+    "../src/config:cli_commands",
+    "../src/config:cli_options",
+    "../src/devtools",
+    "../src/formatters",
+    "../src/network",
+    "../src/network:rules",
+    "../src/ownership",
+    "../src/processors",
+    "../src/telemetry",
+    "../src/telemetry:types",
+    "../src/third_party",
+    "../src/tools",
+    "../src/tools:categories",
+    "../src/tools:definition",
+    "../src/utils",
+    "network",
+    "ownership",
+    "trace-processing/fixtures",
+  ]
+}
+
+group("tests") {
+  testonly = true
+  public_deps = [
+    ":helpers",
+    ":root_tests",
+    "agent-browser",
+    "collectors",
+    "config",
+    "daemon",
+    "devtools",
+    "e2e",
+    "formatters",
+    "marketplace",
+    "network",
+    "ownership",
+    "processors",
+    "telemetry",
+    "telemetry/watchdog",
+    "tools",
+    "tools/slim",
+    "trace-processing",
+    "trace-processing/fixtures",
+    "utils",
+  ]
+}
+
+generated_file("test_inputs") {
+  testonly = true
+  outputs = [ "$target_gen_dir/tests.txt" ]
+  data = outputs
+  data_keys = [ "tests" ]
+  rebase = target_gen_dir
+
+  deps = [ ":tests" ]
+}
+
+node_script_test("devtools_for_agents_tests") {
+  script = "$target_gen_dir/run-tests.js"
+  data = [
+    "../../test/TestExpectations",
+    "../marketplace/check-server.mjs",
+    "../marketplace/lib/",
+    "../node_modules/",
+    "../omp/catalog.mjs",
+    "../omp/extension.mjs",
+    "../omp/package.json",
+    "../omp/scenario.mjs",
+    "../omp/session-pool.mjs",
+    "../package.json",
+    "../plugins/chrome-devtools/bin/run.sh",
+    "../scripts/verify-npm-package.js",
+    "./",
+  ]
+  data_deps = [
+    ":test_inputs",
+    ":tests",
+    "..:devtools_deps",
+    "../src:all",
+  ]
+
+  # The tests start a browser: the one that Chromium builds, or the Chrome for
+  # Testing binary that a standalone checkout downloads.
+  if (build_with_chromium) {
+    if (!is_ios && !is_android && !is_castos && !is_fuchsia &&
+        !is_chromeos_device) {
+      data_deps += [ "//chrome" ]
+    }
+  } else {
+    data += [ devtools_location_prepend + "third_party/chrome/" ]
+  }
+}

@@ -1,0 +1,277 @@
+import {spawn} from 'node:child_process';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {isDeepStrictEqual} from 'node:util';
+
+import {inspectPlugin} from './release-store.mjs';
+import {resolveServerEntrypoint} from './server-entry.mjs';
+
+/** @typedef {import('../../src/serverInfo.js').ServerRuntimeInfo} ServerRuntimeInfo */
+
+export async function probeStdio(root, args, timeoutMs = 30000, options = {}) {
+  await resolveServerEntrypoint(root);
+  const env = {
+    ...process.env,
+    CDM_EXTRA_ARGS: '',
+    CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY: '1',
+    CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS: '1',
+    CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: '1',
+    ...options.env,
+  };
+  if (!options.env?.CDM_FILESYSTEM_ROOT) delete env.CDM_FILESYSTEM_ROOT;
+  const child = spawn(options.command ?? 'sh', [
+    options.launcher ?? path.join(root, 'bin/run.sh'),
+    ...args,
+  ], {
+    cwd: root,
+    env,
+    detached: true,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  let closed = false;
+  const close = new Promise(resolve =>
+    child.once('close', () => {
+      closed = true;
+      resolve();
+    }),
+  );
+  let timer;
+  let failed;
+  let counter = 0;
+  let buffer = '';
+  let bytes = 0;
+  let ffmpegWarning = false;
+  let stderrTail = '';
+  const pending = new Map();
+  const failure = new Promise((resolve, reject) => {
+    failed = () => reject(new Error('Plugin stdio probe failed'));
+    timer = setTimeout(
+      () => reject(new Error('Plugin stdio probe timed out')),
+      timeoutMs,
+    );
+  });
+  child.on('error', failed);
+  child.on('exit', failed);
+  child.stdin.on('error', failed);
+  child.stdout.on('error', failed);
+  child.stderr.on('error', failed);
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', chunk => {
+    const text = stderrTail + chunk;
+    ffmpegWarning ||= text.includes('ffmpeg не найден');
+    stderrTail = text.slice(-64);
+  });
+  child.stdout.on('data', chunk => {
+    bytes += chunk.length;
+    if (bytes > 1024 * 1024) {
+      failed();
+      return;
+    }
+    buffer += chunk.toString('utf8');
+    let newline;
+    while ((newline = buffer.indexOf('\n')) !== -1) {
+      const line = buffer.slice(0, newline);
+      buffer = buffer.slice(newline + 1);
+      try {
+        const message = JSON.parse(line);
+        if (
+          !message ||
+          message.jsonrpc !== '2.0' ||
+          !pending.has(message.id) ||
+          !Object.hasOwn(message, 'result') ||
+          Object.hasOwn(message, 'error')
+        )
+          throw new Error();
+        const resolve = pending.get(message.id);
+        pending.delete(message.id);
+        resolve(message.result);
+      } catch {
+        failed();
+      }
+    }
+  });
+  function send(message) {
+    child.stdin.write(JSON.stringify({jsonrpc: '2.0', ...message}) + '\n');
+  }
+  function rpc(method, params) {
+    return new Promise(resolve => {
+      const id = ++counter;
+      pending.set(id, resolve);
+      send({id, method, params});
+    });
+  }
+  const run = async () => {
+    const initialize = await rpc('initialize', {
+      protocolVersion: '2025-06-18',
+      capabilities: {},
+      clientInfo: {name: 'chrome-devtools-update-probe', version: '1'},
+    });
+    if (initialize?.protocolVersion !== '2025-06-18' || !initialize?.serverInfo)
+      throw new Error('Invalid initialize response');
+    send({method: 'notifications/initialized', params: {}});
+    const tools = (await rpc('tools/list', {}))?.tools;
+    if (!Array.isArray(tools)) throw new Error('Invalid tools response');
+    const versionTool =
+      options.requireVersion !== false &&
+      tools.find(tool => tool.name === 'get_server_version');
+    const version = versionTool
+      ? await rpc('tools/call', {name: 'get_server_version', arguments: {}})
+      : null;
+    const repeated = versionTool
+      ? await rpc('tools/call', {name: 'get_server_version', arguments: {}})
+      : null;
+    const bootstrap = options.bootstrap
+      ? await rpc('tools/call', {
+          name: 'tab_session',
+          arguments: {action: 'bootstrap', client: 'omp', conversationId: 'release-package-check'},
+        })
+      : undefined;
+    if (buffer.length) throw new Error('Unexpected stdout');
+    return {initialize, tools, version, repeated, bootstrap, ffmpegWarning};
+  };
+  try {
+    return await Promise.race([run(), failure]);
+  } finally {
+    clearTimeout(timer);
+    pending.clear();
+    const kill = signal => {
+      if (child.pid) {
+        try {
+          process.kill(-child.pid, signal);
+        } catch (error) {
+          if (error.code !== 'ESRCH') throw error;
+        }
+      }
+    };
+    if (!closed) kill('SIGTERM');
+    const force = setTimeout(() => kill('SIGKILL'), 100);
+    await close;
+    clearTimeout(force);
+    child.stdout.removeAllListeners('data');
+    child.stdin.destroy();
+  }
+}
+
+export const hasTool = (tools, name) => tools.some(tool => tool.name === name);
+export const toolProperty = (tools, name, key) =>
+  tools.find(tool => tool.name === name)?.inputSchema?.properties?.[key];
+export const hasHiddenFocus = tools =>
+  ['new_page', 'select_page'].every((name, index) => {
+    const properties = tools.find(tool => tool.name === name)?.inputSchema?.properties;
+    return properties && !Object.hasOwn(properties, index === 0 ? 'background' : 'bringToFront');
+  });
+export const hasRightButton = (tools, name) =>
+  isDeepStrictEqual(toolProperty(tools, name, 'button')?.enum, ['left', 'right']);
+export const hasNativeVideo = tools => {
+  const video = toolProperty(tools, 'screencast_start', 'filePath')?.description;
+  return typeof video === 'string' && video.includes('.mp4') && !video.includes('.webm');
+};
+
+function verifySchemas(tools, vision) {
+  if (!hasHiddenFocus(tools)) throw new Error('Focus schema check failed');
+  if (!hasRightButton(tools, 'click') || (vision && !hasRightButton(tools, 'click_at')))
+    throw new Error('Click schema check failed');
+  if (!hasNativeVideo(tools) || !hasTool(tools, 'screencast_stop') || !hasTool(tools, 'list_extensions'))
+    throw new Error('MP4 or extension schema check failed');
+}
+
+export function verifyRuntime(result, manifestVersion, upstream, commit) {
+  const tool = result.tools.find(tool => tool.name === 'get_server_version');
+  const info = result.version?.structuredContent;
+  let text;
+  try {
+    text = JSON.parse(result.version?.content?.[0]?.text);
+  } catch {
+    throw new Error('Invalid runtime metadata');
+  }
+  const fields = [
+    'upstreamVersion',
+    'pluginVersion',
+    'sourceCommit',
+    'buildKind',
+    'pid',
+    'startedAt',
+    'nodeVersion',
+  ].sort();
+  if (
+    !tool?.annotations?.readOnlyHint ||
+    tool.inputSchema?.additionalProperties !== false ||
+    Object.keys(tool.inputSchema?.properties ?? {}).length ||
+    !info ||
+    !isDeepStrictEqual(Object.keys(info).sort(), fields) ||
+    info.pluginVersion !== manifestVersion ||
+    info.upstreamVersion !== upstream ||
+    !commit ||
+    info.sourceCommit !== commit ||
+    manifestVersion !== `${upstream}-y.${commit.slice(0, 7)}` ||
+    info.buildKind !== 'release' ||
+    result.initialize.serverInfo.version !== manifestVersion ||
+    !Number.isSafeInteger(info.pid) ||
+    info.pid <= 0 ||
+    typeof info.startedAt !== 'string' ||
+    !Number.isFinite(Date.parse(info.startedAt)) ||
+    !/^v\d+\.\d+\.\d+/.test(info.nodeVersion ?? '') ||
+    result.version.isError === true ||
+    result.version.content?.length !== 1 ||
+    result.version.content[0].type !== 'text' ||
+    !isDeepStrictEqual(info, text) ||
+    !isDeepStrictEqual(result.version, result.repeated)
+  )
+    throw new Error('Release runtime identity check failed');
+  return {
+    upstreamVersion: info.upstreamVersion,
+    pluginVersion: info.pluginVersion,
+    sourceCommit: info.sourceCommit,
+    buildKind: info.buildKind,
+    pid: info.pid,
+    startedAt: info.startedAt,
+    nodeVersion: info.nodeVersion,
+  };
+}
+
+/** @returns {Promise<{runtime:ServerRuntimeInfo, checks:string[]}>} */
+export async function probePlugin(pluginDir, kind, timeoutMs = 30000) {
+  if (
+    !['release', 'legacy-recovery'].includes(kind) ||
+    !Number.isFinite(timeoutMs) ||
+    timeoutMs <= 0
+  )
+    throw new Error('Invalid probe options');
+  const plugin = await inspectPlugin(pluginDir);
+  const root = plugin.directory;
+  const args = [
+    '--browserUrl',
+    'http://127.0.0.1:1',
+    '--pageIdRouting',
+    '--bringPagesToFront=false',
+    '--usageStatistics=false',
+    '--categoryExtensions=true',
+  ];
+  const base = await probeStdio(root, args, timeoutMs);
+  verifySchemas(base.tools, false);
+  if (!hasTool(base.tools, 'get_server_version'))
+    throw new Error('Release has no runtime identity API');
+  const upstream = JSON.parse(
+    await fs.readFile(path.join(root, 'server/package.json'), 'utf8'),
+  ).version;
+  const source = await fs.readFile(path.join(root, 'SOURCE.md'), 'utf8');
+  const commit = source.match(/^- Коммит: ([a-f0-9]{40})$/m)?.[1] ?? null;
+  const runtime = verifyRuntime(base, plugin.version, upstream, commit);
+  const vision = await probeStdio(
+    root,
+    [...args, '--experimentalVision=true'],
+    timeoutMs,
+  );
+  verifySchemas(vision.tools, true);
+  verifyRuntime(vision, plugin.version, upstream, commit);
+  return {
+    runtime,
+    checks: [
+      'isolated stdio initialize/tools/list',
+      'hidden focus properties',
+      'left/right click and click_at',
+      'native MP4 and extension tools',
+      'strict release identity verified',
+    ],
+  };
+}

@@ -1,0 +1,50 @@
+# Copyright 2026 The Chromium Authors
+# Use of this source code is governed by a BSD-style license that can be
+# found in the LICENSE file.
+
+import("../scripts/build/ninja/copy.gni")
+
+copy_to_gen("omp_session_state") {
+  sources = [
+    "src/ownership/session-state.mjs",
+    "src/ownership/session-state.d.mts",
+  ]
+}
+
+copy_to_gen("fork_test_modules") {
+  testonly = true
+  sources = [
+    "marketplace/stable-run.sh",
+    "marketplace/lib/probe.mjs",
+    "marketplace/lib/probe.d.mts",
+    "marketplace/lib/omp-package.mjs",
+    "marketplace/lib/release-store.mjs",
+    "marketplace/lib/release-store.d.mts",
+    "marketplace/lib/server-entry.mjs",
+    "marketplace/lib/transaction.mjs",
+    "marketplace/lib/transaction.d.mts",
+    "tests/marketplace/fixtures/mcp-server.mjs",
+    "scripts/build-info.mjs",
+    "scripts/build-info.d.mts",
+    "scripts/lint-fork.mjs",
+    "scripts/lint-fork.d.mts",
+  ]
+}
+
+group("for_agents") {
+  testonly = true
+  deps = [
+    ":devtools_deps",
+    "src:all",
+    "tests",
+    "tests:devtools_for_agents_tests",
+  ]
+}
+
+group("devtools_deps") {
+  public_deps = [
+    "../front_end/entrypoints/formatter_worker:worker_entrypoint",
+    "../front_end/entrypoints/heap_snapshot_worker:worker_entrypoint",
+    "../front_end/models/issues_manager:descriptions",
+  ]
+}

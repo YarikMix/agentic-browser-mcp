@@ -1,0 +1,517 @@
+/**
+ * @license
+ * Copyright 2026 Google LLC
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import assert from 'node:assert/strict';
+import {execFile} from 'node:child_process';
+import {
+  cp,
+  mkdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
+import path from 'node:path';
+import {describe, it} from 'node:test';
+
+import {installation} from './installations.js';
+
+async function checker(
+  mode: string,
+  strict: boolean,
+  layout = 'build/src',
+  damage?:
+    | 'host'
+    | 'helper'
+    | 'version'
+    | 'catalog'
+    | 'scenario'
+    | 'catalog-link'
+    | 'scenario-link'
+    | 'browser-api'
+    | 'scenario-version',
+  checkNodePath = false,
+  legacyEngine = false,
+  schemaDamage?: {
+    tool: string;
+    property?: string;
+    pageIdBound?: {minimum?: number; exclusiveMinimum?: number};
+    cookie?:
+      'required' | 'strict' | 'selection' | 'confirmDomain' | 'readOnlyHint';
+  },
+) {
+  const f = await installation(mode, undefined, layout);
+  try {
+    await mkdir(path.join(f.root, 'marketplace'));
+    await cp(
+      'marketplace/check-server.mjs',
+      path.join(f.root, 'marketplace/check-server.mjs'),
+    );
+    await cp('marketplace/lib', path.join(f.root, 'marketplace/lib'), {
+      recursive: true,
+    });
+    await mkdir(path.join(f.root, 'plugins'));
+    await cp(f.plugin, path.join(f.root, 'plugins/chrome-devtools'), {
+      recursive: true,
+    });
+    if (schemaDamage) {
+      const entry = path.join(
+        f.root,
+        'plugins/chrome-devtools/server',
+        layout,
+        'bin/chrome-devtools-mcp.js',
+      );
+      await writeFile(
+        entry,
+        `
+const damage = ${JSON.stringify(schemaDamage)};
+const originalWrite = process.stdout.write.bind(process.stdout);
+process.stdout.write = (chunk, ...args) => {
+  const message = JSON.parse(String(chunk));
+  if (message.result?.tools) {
+    const tools = message.result.tools;
+    if (damage.tool === 'mock_network' || damage.tool === 'remove_network_mock') {
+      tools.push({name: damage.tool, inputSchema: {type: 'object', properties: {}}});
+    } else if (damage.pageIdBound) {
+      const target = tools.find(tool => tool.name === damage.tool);
+      if (target) target.inputSchema.properties.pageId = {type: 'integer', ...damage.pageIdBound};
+    } else if (damage.cookie) {
+      const target = tools.find(tool => tool.name === damage.tool);
+      if (target) {
+        const schema = target.inputSchema;
+        if (damage.cookie === 'required') schema.required = schema.required.filter(key => key !== damage.property);
+        if (damage.cookie === 'strict') schema.additionalProperties = true;
+        if (damage.cookie === 'selection') schema.properties.selection.oneOf[0].additionalProperties = true;
+        if (damage.cookie === 'confirmDomain') schema.properties.selection.oneOf[1].required = ['kind'];
+        if (damage.cookie === 'readOnlyHint') target.annotations.readOnlyHint = !target.annotations.readOnlyHint;
+      }
+    } else if (damage.property) {
+      const target = tools.find(tool => tool.name === damage.tool);
+      if (target) delete target.inputSchema.properties[damage.property];
+    } else {
+      message.result.tools = tools.filter(tool => tool.name !== damage.tool);
+    }
+  }
+  return originalWrite(JSON.stringify(message) + '\\n', ...args);
+};
+` + (await readFile(entry, 'utf8')),
+      );
+    }
+    if (checkNodePath) {
+      await mkdir(path.join(f.root, 'parent-bin'));
+      await writeFile(
+        path.join(f.root, 'parent-bin/ffmpeg'),
+        '#!/bin/sh\nexit 99\n',
+        {mode: 0o700},
+      );
+      const entry = path.join(
+        f.root,
+        'plugins/chrome-devtools/server',
+        layout,
+        'bin/chrome-devtools-mcp.js',
+      );
+      await writeFile(
+        entry,
+        `
+import {spawnSync} from 'node:child_process';
+import checkFs from 'node:fs';
+import checkPath from 'node:path';
+if (process.env.CDM_FFMPEG_DIRS === '') {
+  const node = spawnSync('node', ['--version'], {encoding: 'utf8'});
+  const bin = process.env.PATH.split(checkPath.delimiter)[0];
+  checkFs.appendFileSync(process.env.CDM_PROBE_TRACE, JSON.stringify({
+    noFfmpegNode: true,
+    nodeStatus: node.status,
+    nodeVersion: node.stdout?.trim(),
+    searchPath: process.env.PATH,
+    home: process.env.HOME,
+    binEntries: checkFs.readdirSync(bin),
+    nodeTarget: checkFs.existsSync(checkPath.join(bin, 'node'))
+      ? checkFs.realpathSync(checkPath.join(bin, 'node')) : null,
+  }) + '\\n');
+}
+` + (await readFile(entry, 'utf8')),
+      );
+    }
+    if (strict) {
+      const plugin = path.join(f.root, 'plugins/chrome-devtools');
+      const omp = path.join(plugin, 'omp');
+      await mkdir(omp, {recursive: true});
+      for (const name of ['extension.mjs', 'session-pool.mjs', 'catalog.mjs']) {
+        await cp(path.join('omp', name), path.join(omp, name));
+      }
+      const manifest = JSON.parse(await readFile('omp/package.json', 'utf8'));
+      manifest.version = '1.11.0-y.1234567';
+      delete manifest.engines;
+      if (legacyEngine) {
+        manifest.engines = {omp: '19.0.0'};
+      }
+      if (damage === 'version') {
+        manifest.version = '1.11.0-y.7654321';
+      }
+      if (damage === 'browser-api') {
+        manifest.browserApi = 2;
+      }
+      delete manifest.devDependencies;
+      await writeFile(path.join(omp, 'package.json'), JSON.stringify(manifest));
+      const helper = path.join(
+        plugin,
+        'server/out/Default/gen/src/ownership/session-state.mjs',
+      );
+      await mkdir(path.dirname(helper), {recursive: true});
+      await cp('src/ownership/session-state.mjs', helper);
+      if (damage === 'host') {
+        await rm(path.join(omp, 'session-pool.mjs'));
+      }
+      if (damage === 'helper') {
+        await rm(helper);
+      }
+      if (damage === 'catalog' || damage === 'scenario') {
+        await rm(path.join(omp, `${damage}.mjs`));
+      } else if (damage === 'catalog-link' || damage === 'scenario-link') {
+        const file = path.join(omp, `${damage.split('-')[0]}.mjs`);
+        await cp(file, path.join(omp, 'linked.mjs'));
+        await rm(file);
+        await symlink('linked.mjs', file);
+      } else if (damage === 'scenario-version') {
+        const file = path.join(omp, 'scenario.mjs');
+        await writeFile(
+          file,
+          (await readFile(file, 'utf8')).replaceAll(
+            '1.11.0-y.1234567',
+            '1.11.0-y.7654321',
+          ),
+        );
+      }
+    }
+    const tracePath = path.join(f.root, 'trace');
+    const {promise, resolve} = Promise.withResolvers<{
+      code: number;
+      output: string;
+    }>();
+    execFile(
+      process.execPath,
+      [
+        path.join(f.root, 'marketplace/check-server.mjs'),
+        ...(strict ? ['--require-version'] : []),
+      ],
+      {
+        cwd: f.root,
+        env: {
+          ...process.env,
+          CDM_PROBE_TRACE: tracePath,
+          CDM_EXTRA_ARGS: '--config private',
+          PATH: `${path.join(f.root, 'parent-bin')}${path.delimiter}${process.env.PATH ?? ''}`,
+        },
+        timeout: 15000,
+      },
+      (error, stdout, stderr) => {
+        resolve({
+          code: error ? Number(error.code) : 0,
+          output: stdout + stderr,
+        });
+      },
+    );
+    const result = await promise;
+    const trace = (await readFile(tracePath, 'utf8'))
+      .trim()
+      .split('\n')
+      .map(line => JSON.parse(line));
+    for (const start of trace.filter(item => item.pid)) {
+      assert.throws(() => process.kill(start.pid, 0));
+      assert.equal(start.discovery, '1');
+      assert.equal(start.statistics, '1');
+      assert.deepEqual(start.argv, [
+        '--browserUrl',
+        'http://127.0.0.1:1',
+        '--pageIdRouting',
+        '--bringPagesToFront=false',
+        '--usageStatistics=false',
+        '--categoryExtensions=true',
+      ]);
+    }
+    assert.equal(trace.filter(item => item.pid).length, 5);
+    return {...result, trace};
+  } finally {
+    await f.cleanup();
+  }
+}
+
+describe('OMP package launcher', () => {
+  for (const scenario of ['default', 'environment', 'argument']) {
+    it(`preserves the ${scenario} filesystem root without client templates`, async () => {
+      const f = await installation('release', undefined, 'out/Default/gen/src');
+      try {
+        await cp(
+          'plugins/chrome-devtools/bin/run.sh',
+          path.join(f.plugin, 'bin/run.sh'),
+        );
+        await writeFile(
+          path.join(
+            f.plugin,
+            'server/out/Default/gen/src/bin/chrome-devtools-mcp.js',
+          ),
+          'console.log(JSON.stringify(process.argv.slice(2)));',
+        );
+        const root = path.join(f.root, 'explicit files');
+        const args = scenario === 'argument' ? ['--filesystemRoot', root] : [];
+        const {promise, resolve, reject} = Promise.withResolvers<string>();
+        execFile(
+          'sh',
+          [path.join(f.plugin, 'bin/run.sh'), ...args],
+          {
+            env: {
+              ...process.env,
+              CDM_FILESYSTEM_ROOT: scenario === 'environment' ? root : '',
+              CDM_EXTRA_ARGS: '--bringPagesToFront=true',
+              TMPDIR: f.root,
+            },
+          },
+          (error, stdout) => (error ? reject(error) : resolve(stdout)),
+        );
+        const result = await promise;
+        assert.deepEqual(JSON.parse(result), [
+          '--filesystemRoot',
+          scenario === 'default'
+            ? path.join(f.root, `omp-browser-${process.getuid?.()}`)
+            : root,
+          '--bringPagesToFront=true',
+        ]);
+      } finally {
+        await f.cleanup();
+      }
+    });
+  }
+});
+
+describe('packaged checker CLI', () => {
+  for (const layout of ['build/src', 'out/Default/gen/src']) {
+    for (const strict of [false, true]) {
+      it(`preserves all five valid modes in ${layout} with strict=${strict}`, async () => {
+        const result = await checker('release', strict, layout);
+        assert.equal(result.code, 0, result.output);
+        assert.match(result.output, /PASS/);
+        assert.equal(
+          result.trace.filter(item => item.method === 'tools/call').length,
+          strict ? 11 : 0,
+        );
+      });
+    }
+    it(`accepts a legacy OMP engine field in ${layout}`, async () => {
+      const result = await checker(
+        'release',
+        true,
+        layout,
+        undefined,
+        false,
+        true,
+      );
+      assert.equal(result.code, 0, result.output);
+      assert.match(result.output, /PASS/);
+    });
+  }
+
+  for (const strict of [false, true]) {
+    it(`keeps PATH node invokable without inheriting parent binaries with strict=${strict}`, async () => {
+      const result = await checker(
+        'release',
+        strict,
+        'out/Default/gen/src',
+        undefined,
+        true,
+      );
+      const probes = result.trace.filter(item => item.noFfmpegNode);
+      assert.equal(probes.length, 1);
+      const probe = probes[0];
+      assert.equal(probe.nodeStatus, 0, 'no-ffmpeg PATH must resolve node');
+      assert.equal(probe.nodeVersion, process.version);
+      assert.equal(path.basename(probe.home), 'home');
+      assert.deepEqual(probe.searchPath.split(path.delimiter), [
+        path.join(path.dirname(probe.home), 'bin'),
+        '/usr/bin',
+        '/bin',
+      ]);
+      assert.deepEqual(probe.binEntries, ['node']);
+      assert.equal(probe.nodeTarget, await realpath(process.execPath));
+      assert.equal(result.code, 0, result.output);
+      assert.match(result.output, strict ? /проверок: 29/ : /проверок: 21/);
+    });
+  }
+
+  for (const damage of [
+    {tool: 'screencast_start', property: 'browserWindow'},
+    {tool: 'take_snapshot', property: 'selector'},
+    {tool: 'click', property: 'backgroundPopupUrl'},
+    {tool: 'click', property: 'dblClick'},
+    {tool: 'click', property: 'includeSnapshot'},
+    {tool: 'manage_page_ownership'},
+    {tool: 'manage_page_ownership', property: 'confirm'},
+    {tool: 'manage_page_ownership', property: 'transferToken'},
+    {tool: 'open_devtools'},
+    {tool: 'get_devtools_comments'},
+    {tool: 'get_devtools_comments', property: 'includeTransmitted'},
+    {tool: 'resolve_devtools_comment'},
+    {tool: 'reveal_in_devtools'},
+    {tool: 'add_network_override'},
+    {tool: 'add_network_override', property: 'action'},
+    {tool: 'list_network_overrides'},
+    {tool: 'remove_network_override'},
+    {tool: 'clear_network_overrides'},
+    {tool: 'mock_network'},
+    {tool: 'remove_network_mock'},
+  ]) {
+    it(`rejects fork schema regression ${damage.tool}.${damage.property ?? '*'}`, async () => {
+      const result = await checker(
+        'release',
+        true,
+        'out/Default/gen/src',
+        undefined,
+        false,
+        false,
+        damage,
+      );
+      assert.equal(result.code, 1, result.output);
+      assert.match(result.output, /FAIL fork tool schemas/);
+      assert.match(result.output, /OK   release runtime identity/);
+    });
+  }
+
+  it('rejects missing or weakened cookie schemas', async () => {
+    const damages: Array<{
+      tool: string;
+      property?: string;
+      cookie?:
+        'required' | 'strict' | 'selection' | 'confirmDomain' | 'readOnlyHint';
+    }> = [{tool: 'list_cookies'}, {tool: 'delete_cookies'}];
+    for (const tool of ['list_cookies', 'delete_cookies']) {
+      for (const property of ['domain', 'pageId']) {
+        damages.push({tool, property});
+        damages.push({tool, property, cookie: 'required'});
+      }
+      damages.push({tool, cookie: 'strict'});
+      damages.push({tool, cookie: 'readOnlyHint'});
+    }
+    damages.push(
+      {tool: 'delete_cookies', property: 'selection'},
+      {tool: 'delete_cookies', property: 'selection', cookie: 'required'},
+      {tool: 'delete_cookies', cookie: 'selection'},
+      {tool: 'delete_cookies', cookie: 'confirmDomain'},
+    );
+    for (const damage of damages) {
+      const result = await checker(
+        'release',
+        true,
+        'out/Default/gen/src',
+        undefined,
+        false,
+        false,
+        damage,
+      );
+      assert.notEqual(result.code, 0, JSON.stringify(damage));
+      assert.match(result.output, /FAIL fork tool schemas/);
+    }
+  });
+
+  for (const tool of ['list_cookies', 'delete_cookies']) {
+    const bounds: Array<{
+      label: string;
+      bound: {minimum?: number; exclusiveMinimum?: number};
+    }> = [
+      {label: 'zero', bound: {minimum: 0}},
+      {label: 'negative inclusive', bound: {minimum: -1}},
+      {label: 'negative exclusive', bound: {exclusiveMinimum: -1}},
+      {label: 'missing bound', bound: {}},
+    ];
+    for (const {label, bound} of bounds) {
+      it(`rejects ${tool} pageId schema allowing ${label}`, async () => {
+        const result = await checker(
+          'release',
+          true,
+          'out/Default/gen/src',
+          undefined,
+          false,
+          false,
+          {tool, pageIdBound: bound},
+        );
+        assert.notEqual(result.code, 0, JSON.stringify(bound));
+        assert.match(result.output, /FAIL fork tool schemas/);
+      });
+    }
+  }
+
+  it('rejects noisy extraArgs stdout without exposing child output', async () => {
+    const result = await checker('checker-noisy', false);
+    assert.equal(result.code, 1, result.output);
+    assert.match(result.output, /FAIL/);
+    assert.match(result.output, /extraArgs/);
+    assert.equal(result.output.includes('private sentinel'), false);
+  });
+
+  it('rejects a no-ffmpeg warning split inside a UTF-8 character without exposing stderr', async () => {
+    const result = await checker('split-warning', false);
+    assert.equal(result.code, 1, result.output);
+    assert.match(result.output, /FAIL нет предупреждения про ffmpeg/);
+    assert.equal(result.output.includes('private sentinel'), false);
+    assert.equal(result.output.includes('ffmpeg не найден'), false);
+  });
+
+  for (const damage of ['host', 'helper']) {
+    it(`strictly refuses missing ${damage} assets`, async () => {
+      assert.ok(damage === 'host' || damage === 'helper');
+      const result = await checker(
+        'release',
+        true,
+        'out/Default/gen/src',
+        damage,
+      );
+      assert.equal(result.code, 1, result.output);
+      assert.match(result.output, /FAIL/);
+    });
+  }
+
+  for (const damage of [
+    'catalog',
+    'scenario',
+    'catalog-link',
+    'scenario-link',
+    'browser-api',
+    'scenario-version',
+  ] as const) {
+    it(`strictly refuses invalid browser contract ${damage}`, async () => {
+      const result = await checker(
+        'release',
+        true,
+        'out/Default/gen/src',
+        damage,
+      );
+      assert.equal(result.code, 1, result.output);
+      assert.match(result.output, /FAIL OMP host assets and release identity/);
+    });
+  }
+
+  it('strictly refuses a mismatched OMP manifest version with otherwise valid assets', async () => {
+    const result = await checker(
+      'release',
+      true,
+      'out/Default/gen/src',
+      'version',
+    );
+    assert.equal(result.code, 1, result.output);
+    assert.match(
+      result.output,
+      /FAIL OMP(?: 19)? host assets and release identity/,
+    );
+    assert.match(result.output, /OK   release runtime identity/);
+    assert.doesNotMatch(result.output, /FAIL automatic bootstrap/);
+  });
+
+  it('strictly refuses a release without automatic bootstrap schema', async () => {
+    const result = await checker('bootstrap-missing', true);
+    assert.equal(result.code, 1, result.output);
+    assert.match(result.output, /FAIL/);
+  });
+});

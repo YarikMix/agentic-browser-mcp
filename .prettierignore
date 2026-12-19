@@ -1,0 +1,13 @@
+# Prettier-only ignores.
+CHANGELOG.md
+build
+build_overrides
+buildtools
+out
+third_party
+
+# Marketplace
+plugins/
+/marketplace/
+docs/superpowers/
+.superpowers/
