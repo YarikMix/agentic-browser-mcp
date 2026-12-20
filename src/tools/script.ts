@@ -6,11 +6,10 @@
  */
 
 import {pathToFileURL} from 'node:url';
-import {Script} from 'node:vm';
 
 import type {ParsedArguments} from '../config/mcp-options.js';
 import type {Frame, JSHandle, Page, WebWorker} from '../third_party/browser.js';
-import {zod} from '../third_party/index.js';
+import {loadBrowser, zod} from '../third_party/index.js';
 
 import {ToolCategory} from './categories.js';
 import {
@@ -253,22 +252,6 @@ const resolveScriptSource = async (
   }
 };
 
-const markSyntaxError = (
-  source: string,
-  response: Response,
-  signal: AbortSignal | undefined,
-): void => {
-  signal?.throwIfAborted();
-  try {
-    // Только компиляция после отказа подготовки: исходник на хосте не исполняется.
-    new Script(source);
-  } catch (error) {
-    if (error instanceof SyntaxError) {
-      response.setErrorCode('EVALUATE_SCRIPT_SYNTAX_ERROR');
-    }
-  }
-};
-
 const evaluate = async (
   evaluatable: Evaluatable,
   source: string,
@@ -277,15 +260,59 @@ const evaluate = async (
   response: Response,
   signal: AbortSignal | undefined,
 ): Promise<string | undefined> => {
+  const {CdpFrame, CdpPage} = await loadBrowser();
+  signal?.throwIfAborted();
+  const frame =
+    evaluatable instanceof CdpPage ? evaluatable.mainFrame() : evaluatable;
+  const realm = frame instanceof CdpFrame ? frame.mainRealm() : undefined;
+  const executionContext = realm?.context;
+  const client = realm?.client;
+  const rejectPreparation = async (
+    error: unknown,
+    preparedSource: string,
+  ): Promise<never> => {
+    try {
+      if (
+        !signal?.aborted &&
+        realm &&
+        executionContext &&
+        client &&
+        realm.context === executionContext &&
+        realm.client === client
+      ) {
+        // Компилируем без запуска тем же CDP-клиентом в исходном контексте.
+        const {exceptionDetails} = await client.send('Runtime.compileScript', {
+          expression: preparedSource,
+          sourceURL: '',
+          persistScript: false,
+          executionContextId: executionContext.id,
+        });
+        if (exceptionDetails?.exception?.objectId) {
+          await client.send('Runtime.releaseObject', {
+            objectId: exceptionDetails.exception.objectId,
+          });
+        }
+        if (
+          !signal?.aborted &&
+          realm.context === executionContext &&
+          realm.client === client &&
+          exceptionDetails?.exception?.subtype === 'error' &&
+          exceptionDetails.exception.className === 'SyntaxError'
+        ) {
+          response.setErrorCode('EVALUATE_SCRIPT_SYNTAX_ERROR');
+        }
+      }
+    } catch {
+      // Недоступное подтверждение не заменяет исходную ошибку и не даёт диагноз.
+    }
+    throw error;
+  };
   if (format === 'function') {
     const functionSource = source.trimEnd().replace(/;$/, '');
     const preparedSource = `(\n${functionSource}\n)`;
     using fn = await evaluatable
       .evaluateHandle<[], () => (...args: unknown[]) => unknown>(preparedSource)
-      .catch(error => {
-        markSyntaxError(preparedSource, response, signal);
-        throw error;
-      });
+      .catch(error => rejectPreparation(error, preparedSource));
     signal?.throwIfAborted();
     // Normalize non-Error values inside the page callback (serialized by Puppeteer) so CDP preserves the message.
     return await evaluatable.evaluate(
@@ -318,10 +345,9 @@ const evaluate = async (
       ...args,
     );
   }
-  using value = await evaluatable.evaluateHandle(source).catch(error => {
-    markSyntaxError(source, response, signal);
-    throw error;
-  });
+  using value = await evaluatable
+    .evaluateHandle(source)
+    .catch(error => rejectPreparation(error, source));
   signal?.throwIfAborted();
   return await evaluatable.evaluate(value => JSON.stringify(value), value);
 };
