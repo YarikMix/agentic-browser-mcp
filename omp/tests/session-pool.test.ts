@@ -955,6 +955,95 @@ test('generation-bound errors keep typed status without leaking native content; 
   }
 });
 
+test('only failed generation-bound evaluate_script syntax errors receive the safe hint', async () => {
+  const f = await fixture();
+  const pool = await f.pool();
+  try {
+    const listed = await pool.execute(
+      'host-root',
+      'list_pages',
+      {},
+      callContext(),
+    );
+    const generation = listed.details.structuredContent.agentBrowser.generation;
+    for (const sample of [
+      {
+        tool: 'evaluate_script',
+        code: 'EVALUATE_SCRIPT_SYNTAX_ERROR',
+        isError: true,
+        hint: true,
+      },
+      {
+        tool: 'evaluate_script',
+        code: 'WAIT_TIMEOUT',
+        isError: true,
+        hint: false,
+      },
+      {
+        tool: 'wait_for',
+        code: 'EVALUATE_SCRIPT_SYNTAX_ERROR',
+        isError: true,
+        hint: false,
+      },
+      {
+        tool: 'evaluate_script',
+        code: 'EVALUATE_SCRIPT_SYNTAX_ERROR',
+        isError: false,
+        hint: false,
+      },
+    ]) {
+      await f.control({
+        responseTool: sample.tool,
+        response: {
+          isError: sample.isError,
+          content: [{type: 'text', text: 'SECRET_NATIVE_STACK'}],
+          structuredContent: {
+            errorCode: sample.code,
+            errorMessage: 'SECRET_MESSAGE',
+            stack: 'SECRET_STACK',
+            snapshot: {value: 'SECRET_FIELD'},
+          },
+        },
+      });
+      const params =
+        sample.tool === 'evaluate_script'
+          ? {pageId: 1, function: '() => 1'}
+          : {pageId: 1, text: ['Ready']};
+      const bound = await pool.execute(
+        'host-root',
+        sample.tool,
+        {...params, browserGeneration: generation},
+        callContext(),
+      );
+      const serialized = text(bound);
+      if (sample.isError) {
+        assert.doesNotMatch(serialized, /SECRET_/);
+        assert.equal(bound.details.structuredContent.errorCode, sample.code);
+        assert.equal(
+          bound.content[0].text,
+          sample.hint
+            ? 'EVALUATE_SCRIPT_SYNTAX_ERROR: Check JavaScript syntax and escaping. In JS Eval, use String.raw for regex backslashes.'
+            : 'BROWSER_SCENARIO_OPERATION_FAILED',
+        );
+      } else {
+        assert.match(serialized, /SECRET_NATIVE_STACK/);
+        assert.doesNotMatch(serialized, /Check JavaScript syntax/);
+      }
+      const direct = await pool.execute(
+        'host-root',
+        sample.tool,
+        params,
+        callContext(),
+      );
+      assert.match(text(direct), /SECRET_NATIVE_STACK/);
+      assert.match(text(direct), /SECRET_FIELD/);
+    }
+  } finally {
+    await pool.close();
+    await f.close();
+  }
+});
+
 test('isolated fixture uses the actual v19 stdio client and conservative MCP metadata bridge', async () => {
   const f = await fixture();
   try {

@@ -56,6 +56,67 @@ describe('script', () => {
         assert.strictEqual(JSON.parse(lineEvaluation), 10);
       });
     });
+    for (const sample of [
+      {
+        source: `() => /\n/.test('SECRET_SOURCE')`,
+        format: 'function',
+        syntax: true,
+      },
+      {source: 'const SECRET_SOURCE = ;', format: 'script', syntax: true},
+      {
+        source: '() => { throw new SyntaxError("SECRET_RUNTIME"); }',
+        format: 'function',
+        syntax: false,
+      },
+      {
+        source: 'throw new SyntaxError("SECRET_RUNTIME")',
+        format: 'script',
+        syntax: false,
+      },
+      {
+        source: '(() => { throw new SyntaxError("SECRET_PREPARATION"); })()',
+        format: 'function',
+        syntax: false,
+      },
+      {
+        source: '() => { throw new Error("SECRET_RUNTIME"); }',
+        format: 'function',
+        syntax: false,
+      },
+    ]) {
+      it(`classifies ${sample.format} failure without confusing runtime errors: ${sample.source}`, async () => {
+        await withMcpContext(async (_response, context, args) => {
+          const result = await new ToolHandler(
+            evaluateScript(args),
+            createMockServerConfig(args),
+            async () => context,
+            () => {},
+          ).handle({function: sample.source, format: sample.format});
+          assert.strictEqual(result.isError, true);
+          assert.strictEqual(
+            result.structuredContent?.errorCode,
+            sample.syntax ? 'EVALUATE_SCRIPT_SYNTAX_ERROR' : undefined,
+          );
+          if (!sample.syntax) {
+            assert.match(JSON.stringify(result), /SECRET_/);
+          }
+        });
+      });
+    }
+    it('preserves regex escapes supplied through String.raw', async () => {
+      await withMcpContext(async (response, context, args) => {
+        await evaluateScript(args).handler(
+          {
+            params: {
+              function: String.raw`() => 'row\n42'.split(/\n/)[1].match(/\d+/)[0]`,
+            },
+          },
+          response,
+          context,
+        );
+        assert.strictEqual(JSON.parse(response.responseLines[2]), '42');
+      });
+    });
     it('evaluates an inline classic script', async () => {
       await withMcpContext(async (response, context, args) => {
         await evaluateScript(args).handler(

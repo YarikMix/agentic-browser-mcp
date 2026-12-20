@@ -547,7 +547,7 @@ export class BrowserSessionPool {
     }
   }
 
-  #result(result, entry, callContext) {
+  #result(result, entry, callContext, toolName) {
     if (
       callContext.generationBound &&
       (result.isError === true || result.details?.isError === true)
@@ -556,7 +556,16 @@ export class BrowserSessionPool {
       const errorCode = result.details?.structuredContent?.errorCode;
       result = {
         isError: true,
-        content: [{type: 'text', text: 'BROWSER_SCENARIO_OPERATION_FAILED'}],
+        content: [
+          {
+            type: 'text',
+            text:
+              toolName === 'evaluate_script' &&
+              errorCode === 'EVALUATE_SCRIPT_SYNTAX_ERROR'
+                ? 'EVALUATE_SCRIPT_SYNTAX_ERROR: Check JavaScript syntax and escaping. In JS Eval, use String.raw for regex backslashes.'
+                : 'BROWSER_SCENARIO_OPERATION_FAILED',
+          },
+        ],
         details: {
           isError: true,
           structuredContent: {
@@ -821,7 +830,9 @@ export class BrowserSessionPool {
     }
     const previous = this.#entries.get(conversationId);
     const rejected = code =>
-      Promise.resolve(this.#result(failure(code), previous, callContext));
+      Promise.resolve(
+        this.#result(failure(code), previous, callContext, toolName),
+      );
     if (this.#closed) {
       return rejected('BROWSER_POOL_CLOSED');
     }
@@ -898,7 +909,8 @@ export class BrowserSessionPool {
   async #execute(id, toolName, params, callContext, admission, generation) {
     let entry;
     let callStarted = false;
-    const resultFor = result => this.#result(result, entry, callContext);
+    const resultFor = result =>
+      this.#result(result, entry, callContext, toolName);
     try {
       callContext.signal?.throwIfAborted();
       entry = await this.#acquire(id, callContext.signal);

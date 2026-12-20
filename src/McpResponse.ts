@@ -74,6 +74,7 @@ import type {
   LighthouseData,
   PageOwnershipView,
   Response,
+  ResponseErrorCode,
   SnapshotParams,
   WebAuthnAuthenticatorState,
 } from './tools/ToolDefinition.js';
@@ -111,7 +112,7 @@ export class McpResponse implements Response {
   #createdPage?: {id: number; targetId: string};
   #screenshotFilePath?: string;
   #hasSensitiveFields?: boolean;
-  #errorCode?: 'WAIT_TIMEOUT' | 'INTERACTION_TIMEOUT';
+  #errorCode?: ResponseErrorCode;
   #pagesOwnershipFilter: 'all' | 'mine' = 'all';
   #includeExtensionServiceWorkers = false;
   #includeExtensionPages = false;
@@ -207,7 +208,7 @@ export class McpResponse implements Response {
     this.#hasSensitiveFields = value;
   }
 
-  setErrorCode(code: 'WAIT_TIMEOUT' | 'INTERACTION_TIMEOUT'): void {
+  setErrorCode(code: ResponseErrorCode): void {
     this.#errorCode = code;
   }
 
@@ -1032,7 +1033,7 @@ export class McpResponse implements Response {
       screenshotFilePath?: string;
       hasSensitiveFields?: boolean;
       createdPage?: {id: number; targetId: string};
-      errorCode?: 'WAIT_TIMEOUT' | 'INTERACTION_TIMEOUT';
+      errorCode?: ResponseErrorCode;
       tabId?: string;
       networkRequest?: object;
       networkRequests?: object[];

@@ -414,6 +414,14 @@ CrUX «не запрошен» отличается от «нет данных»
   Namespace SDK 19.5 теряет error details: untyped throw прекращает вызовы без
   fallback/диагностики. Opt-in sensitivity/unknown frames/origin loss запрещают снимок.
   Недостающий выданный observation tool помечается missing; deny прекращает всё.
+- `evaluate_script` помечает подтверждённый синтаксический отказ подготовки кодом
+  `EVALUATE_SCRIPT_SYNTAX_ERROR`; runtime `SyntaxError` не получает этот диагноз.
+  Прямой ответ сохраняет нативную ошибку. С `browserGeneration` вместо сырого
+  текста возвращается только фиксированная подсказка проверить синтаксис и
+  экранирование, использовать `String.raw` для обратных слешей regex в JS Eval.
+  Остальные ошибки очищаются по прежним правилам, код не исправляется и не
+  исполняется повторно. Проверки: [script](../tests/tools/script.test.ts),
+  [session pool](../omp/tests/session-pool.test.ts).
 - Compact terminal TUI labels содержат только operation/page/status/image marker.
   Expanded/native evidence сохраняется и может содержать личные данные.
   Transcript presenters default-disabled; plugin не меняет setting.

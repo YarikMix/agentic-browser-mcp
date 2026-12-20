@@ -6,6 +6,7 @@
  */
 
 import {pathToFileURL} from 'node:url';
+import {Script} from 'node:vm';
 
 import type {ParsedArguments} from '../config/mcp-options.js';
 import type {Frame, JSHandle, Page, WebWorker} from '../third_party/browser.js';
@@ -252,19 +253,39 @@ const resolveScriptSource = async (
   }
 };
 
+const markSyntaxError = (
+  source: string,
+  response: Response,
+  signal: AbortSignal | undefined,
+): void => {
+  signal?.throwIfAborted();
+  try {
+    // Только компиляция после отказа подготовки: исходник на хосте не исполняется.
+    new Script(source);
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      response.setErrorCode('EVALUATE_SCRIPT_SYNTAX_ERROR');
+    }
+  }
+};
+
 const evaluate = async (
   evaluatable: Evaluatable,
   source: string,
   format: 'function' | 'script',
   args: Array<JSHandle<unknown>>,
+  response: Response,
   signal: AbortSignal | undefined,
 ): Promise<string | undefined> => {
   if (format === 'function') {
     const functionSource = source.trimEnd().replace(/;$/, '');
-    using fn = await evaluatable.evaluateHandle<
-      [],
-      () => (...args: unknown[]) => unknown
-    >(`(\n${functionSource}\n)`);
+    const preparedSource = `(\n${functionSource}\n)`;
+    using fn = await evaluatable
+      .evaluateHandle<[], () => (...args: unknown[]) => unknown>(preparedSource)
+      .catch(error => {
+        markSyntaxError(preparedSource, response, signal);
+        throw error;
+      });
     signal?.throwIfAborted();
     // Normalize non-Error values inside the page callback (serialized by Puppeteer) so CDP preserves the message.
     return await evaluatable.evaluate(
@@ -297,7 +318,10 @@ const evaluate = async (
       ...args,
     );
   }
-  using value = await evaluatable.evaluateHandle(source);
+  using value = await evaluatable.evaluateHandle(source).catch(error => {
+    markSyntaxError(source, response, signal);
+    throw error;
+  });
   signal?.throwIfAborted();
   return await evaluatable.evaluate(value => JSON.stringify(value), value);
 };
@@ -313,7 +337,14 @@ const performEvaluation = async (
   const {signal} = options;
   signal?.throwIfAborted();
   // Отмена ответа не завершает JavaScript: guard ждёт исхода CDP.
-  const result = await evaluate(evaluatable, source, format, args, signal);
+  const result = await evaluate(
+    evaluatable,
+    source,
+    format,
+    args,
+    response,
+    signal,
+  );
   signal?.throwIfAborted();
 
   if (options.filePath) {
