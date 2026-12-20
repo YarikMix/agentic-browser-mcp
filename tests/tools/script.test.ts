@@ -109,7 +109,7 @@ describe('script', () => {
           assert.strictEqual(result.isError, true);
           assert.ok(result.structuredContent);
           assert.strictEqual(
-            result.structuredContent.errorCode,
+            Reflect.get(result.structuredContent, 'errorCode'),
             sample.syntax ? 'EVALUATE_SCRIPT_SYNTAX_ERROR' : undefined,
           );
           if (!sample.syntax) {
