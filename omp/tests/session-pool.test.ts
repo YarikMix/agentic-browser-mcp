@@ -427,8 +427,9 @@ test('slow diagnostics do not consume the scheduled launch wave', async () => {
   const clock = () => timestamp;
   const originalRun = f.system.run.bind(f.system);
   f.system.run = async (file: string, args: string[]) => {
-    if (file === '/bin/launchctl' && args[0] === 'print')
+    if (file === '/bin/launchctl' && args[0] === 'print') {
       timestamp += 50000000000n;
+    }
     return await originalRun(file, args);
   };
   try {
