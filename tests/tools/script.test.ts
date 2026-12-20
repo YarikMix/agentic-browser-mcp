@@ -95,13 +95,21 @@ describe('script', () => {
         await withMcpContext(async (_response, context, args) => {
           const result = await new ToolHandler(
             evaluateScript(args),
-            createMockServerConfig(args),
+            createMockServerConfig({
+              ...args,
+              experimentalStructuredContent: true,
+            }),
             async () => context,
             () => {},
-          ).handle({function: sample.source, format: sample.format});
+          ).handle({
+            pageId: context.getSelectedMcpPage().id,
+            function: sample.source,
+            format: sample.format,
+          });
           assert.strictEqual(result.isError, true);
+          assert.ok(result.structuredContent);
           assert.strictEqual(
-            result.structuredContent?.errorCode,
+            result.structuredContent.errorCode,
             sample.syntax ? 'EVALUATE_SCRIPT_SYNTAX_ERROR' : undefined,
           );
           if (!sample.syntax) {
