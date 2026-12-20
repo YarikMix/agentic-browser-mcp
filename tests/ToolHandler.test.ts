@@ -351,7 +351,7 @@ describe('ToolHandler', () => {
           const definition = factory(args);
           const action =
             definition.name === 'click'
-              ? locator.click
+              ? handle.click
               : definition.name === 'hover'
                 ? locator.hover
                 : locator.fill;

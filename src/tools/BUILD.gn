@@ -34,6 +34,7 @@ for_agents_module("definition") {
 
 for_agents_module("tools") {
   sources = [
+    "clickTarget.ts",
     "comments.ts",
     "console.ts",
     "cookies.ts",

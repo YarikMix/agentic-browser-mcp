@@ -20,6 +20,7 @@ import type {WaitForEventsResult} from '../utils/WaitForHelper.js';
 import {zodTransform} from '../utils/zod.js';
 
 import {ToolCategory} from './categories.js';
+import {observeInputTarget, waitForClickTarget} from './clickTarget.js';
 import {
   definePageTool,
   ElementLookupError,
@@ -159,88 +160,16 @@ async function handleInputError(
     }
     try {
       const observed = await raceWithTimeout(
-        handle.evaluate((node, pointer) => {
-          if (!node.isConnected) {
-            return 'INTERACTION_STALE_UID';
-          }
-          const style = getComputedStyle(node);
-          const rects = node.getClientRects();
-          if (
-            node.matches(':disabled') ||
-            style.visibility === 'hidden' ||
-            style.visibility === 'collapse'
-          ) {
-            return 'INTERACTION_UNAVAILABLE';
-          }
-          let rect: DOMRect | undefined;
-          for (const fragment of rects) {
-            if (fragment.width > 0 && fragment.height > 0) {
-              rect = fragment;
-              break;
-            }
-          }
-          if (!rect) {
-            return 'INTERACTION_UNAVAILABLE';
-          }
-          if (
-            !pointer ||
-            !(node instanceof HTMLElement) ||
-            window !== window.top ||
-            node.getRootNode() !== document ||
-            rects.length !== 1 ||
-            rect.left < 0 ||
-            rect.top < 0 ||
-            rect.right > innerWidth ||
-            rect.bottom > innerHeight
-          ) {
-            return undefined;
-          }
-          for (
-            let current: Element | null = node;
-            current;
-            current = current.parentElement
-          ) {
-            const css = getComputedStyle(current);
-            if (
-              css.pointerEvents === 'none' ||
-              css.transform !== 'none' ||
-              css.rotate !== 'none' ||
-              css.scale !== 'none' ||
-              css.translate !== 'none' ||
-              css.perspective !== 'none' ||
-              css.clipPath !== 'none' ||
-              css.clip !== 'auto' ||
-              css.maskImage !== 'none' ||
-              css.zoom !== '1' ||
-              (current !== document.body &&
-                current !== document.documentElement &&
-                (css.overflowX !== 'visible' || css.overflowY !== 'visible'))
-            ) {
-              return undefined;
-            }
-          }
-          const hit = document.elementFromPoint(
-            rect.x + rect.width / 2,
-            rect.y + rect.height / 2,
-          );
-          if (
-            hit &&
-            !hit.shadowRoot &&
-            hit.getRootNode() === document &&
-            !node.contains(hit) &&
-            !hit.contains(node)
-          ) {
-            return 'INTERACTION_OBSCURED';
-          }
-          return undefined;
-        }, options.pointer === true),
+        handle.evaluate(observeInputTarget, {
+          pointer: options.pointer === true,
+        }),
         {
           timeoutMs: 200,
           signal,
           createError: () => new Error('Interaction observation unavailable.'),
         },
       );
-      if (observed) {
+      if (observed && observed !== 'moving' && observed !== 'scroll') {
         code = observed;
         break;
       }
@@ -435,6 +364,7 @@ export const click: PageToolFactory = definePageTool<typeof clickSchema>(
         !request.params.dblClick &&
         request.params.button !== 'right' &&
         aXNode?.role === 'option';
+      let pointerPhase: 'preparing' | 'sending' | undefined;
       try {
         const result = await request.page.waitForEventsAfterAction(
           async signal => {
@@ -451,21 +381,40 @@ export const click: PageToolFactory = definePageTool<typeof clickSchema>(
               return;
             }
 
-            await handle
-              .asLocator()
-              .click({
+            pointerPhase = 'preparing';
+            const {TimeoutError} = await loadBrowser();
+            const deadline = new AbortController();
+            const inputSignal = AbortSignal.any(
+              request.signal
+                ? [signal, deadline.signal, request.signal]
+                : [signal, deadline.signal],
+            );
+            // Повторять можно только наблюдения, но не сам ввод.
+            const sendOnce = async (): Promise<void> => {
+              await waitForClickTarget(handle, inputSignal);
+              inputSignal.throwIfAborted();
+              pointerPhase = 'sending';
+              await handle.click({
                 count: request.params.dblClick ? 2 : 1,
                 button: request.params.button,
+              });
+            };
+            try {
+              await raceWithTimeout(sendOnce(), {
+                timeoutMs: request.page.pptrPage.getDefaultTimeout(),
+                createError: () => new TimeoutError('Click timed out.'),
+                onTimeout: () => deadline.abort(),
+                signal: inputSignal,
+              });
+              pointerPhase = undefined;
+            } catch (error) {
+              await handleInputError(error, request.page, response, {
+                handle,
+                pointer: true,
                 signal,
-              })
-              .catch(error =>
-                handleInputError(error, request.page, response, {
-                  handle,
-                  pointer: true,
-                  signal,
-                  cancelSignal: request.signal,
-                }),
-              );
+                cancelSignal: request.signal,
+              });
+            }
           },
         );
         response.appendResponseLine(`Successfully ${verb} on the element`);
@@ -474,7 +423,16 @@ export const click: PageToolFactory = definePageTool<typeof clickSchema>(
           response.includeSnapshot();
         }
       } catch (error) {
-        await handleActionError(error, uid, request.page);
+        if (pointerPhase === 'preparing' && request.page.getDialog()) {
+          throw new Error('A dialog interrupted click preparation.');
+        }
+        const {TimeoutError} = await loadBrowser();
+        // Нативный отказ может содержать разметку перекрывающего элемента.
+        const failure =
+          !pointerPhase || error instanceof TimeoutError
+            ? error
+            : new Error('Click failed. Check the target before continuing.');
+        await handleActionError(failure, uid, request.page);
         response.appendResponseLine(
           `The element was ${verb} and it opened a dialog.`,
         );

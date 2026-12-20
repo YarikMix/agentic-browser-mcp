@@ -4,6 +4,7 @@
 
 import assert from 'node:assert';
 import {describe, it} from 'node:test';
+import {setImmediate} from 'node:timers/promises';
 import sinon from 'sinon';
 
 import {McpResponse} from '../../src/McpResponse.js';
@@ -189,17 +190,18 @@ describe('input', () => {
               transformed: sample.change === 'transform',
             });
           }
-          const {locator} = createMockElementHandle();
-          locator.click.rejects(
-            sample.generic
-              ? new Error('SECRET_NATIVE')
-              : new TimeoutError('SECRET_NATIVE'),
-          );
-          sinon.stub(target, 'asLocator').returns(locator);
+          const send = sinon
+            .stub(target, 'click')
+            .rejects(
+              sample.generic
+                ? new Error('SECRET_NATIVE')
+                : new TimeoutError('SECRET_NATIVE'),
+            );
+          // Ошибку отправки моделируем после успешной подготовки.
+          const evaluate = sinon.stub(target, 'evaluate').callThrough();
+          evaluate.onFirstCall().resolves(undefined);
           if (sample.change === 'observation') {
-            sinon
-              .stub(target, 'evaluate')
-              .rejects(new Error('SECRET_OBSERVATION'));
+            evaluate.onSecondCall().rejects(new Error('SECRET_OBSERVATION'));
           }
           sinon.stub(page, 'getElementByUid').resolves(target);
           const code = sinon.spy(response, 'setErrorCode');
@@ -215,7 +217,10 @@ describe('input', () => {
           } else {
             sinon.assert.notCalled(code);
           }
-          sinon.assert.calledOnce(locator.click);
+          sinon.assert.calledOnceWithExactly(send, {
+            count: 1,
+            button: undefined,
+          });
         });
       });
     }
@@ -237,10 +242,10 @@ describe('input', () => {
         assert.ok(
           rects.slice(1).some(rect => rect.width > 0 && rect.height > 0),
         );
-        const {locator} = createMockElementHandle();
         const target: ElementHandle<Element> = handle;
-        locator.click.rejects(new TimeoutError('SECRET_NATIVE'));
-        sinon.stub(target, 'asLocator').returns(locator);
+        const send = sinon
+          .stub(target, 'click')
+          .rejects(new TimeoutError('SECRET_NATIVE'));
         sinon.stub(page, 'getElementByUid').resolves(target);
         const code = sinon.spy(response, 'setErrorCode');
         await assert.rejects(
@@ -251,7 +256,7 @@ describe('input', () => {
           ),
         );
         sinon.assert.calledOnceWithExactly(code, 'INTERACTION_TIMEOUT');
-        sinon.assert.calledOnce(locator.click);
+        sinon.assert.calledOnceWithExactly(send, {count: 1, button: undefined});
       });
     });
 
@@ -393,12 +398,12 @@ describe('input', () => {
     for (const interruption of ['cancelled', 'dialog', 'deadline']) {
       it(`keeps ${interruption} observation from replacing the original timeout`, async () => {
         const {args, page, context, response} = createHandlerMocks();
-        const {handle, locator} = createMockElementHandle();
+        const {handle} = createMockElementHandle();
         const controller = new AbortController();
         page.getElementByUid.resolves(handle);
         const original = new TimeoutError('SECRET_NATIVE');
-        locator.click.rejects(original);
-        handle.evaluate.callsFake(async () => {
+        handle.click.rejects(original);
+        handle.evaluate.onSecondCall().callsFake(async () => {
           if (interruption === 'cancelled') {
             controller.abort();
           }
@@ -438,21 +443,28 @@ describe('input', () => {
         } else {
           sinon.assert.notCalled(response.setErrorCode);
         }
-        sinon.assert.calledOnce(locator.click);
+        sinon.assert.calledOnceWithExactly(handle.click, {
+          count: 1,
+          button: undefined,
+        });
       });
     }
 
     it('never observes element state after successful pointer input', async () => {
       const {args, page, context, response} = createHandlerMocks();
-      const {handle, locator} = createMockElementHandle();
+      const {handle} = createMockElementHandle();
       page.getElementByUid.resolves(handle);
       await click(args).handler(
         {params: {uid: 'fixture'}, page},
         response,
         context,
       );
-      sinon.assert.calledOnce(locator.click);
-      sinon.assert.notCalled(handle.evaluate);
+      sinon.assert.calledOnceWithExactly(handle.click, {
+        count: 1,
+        button: undefined,
+      });
+      sinon.assert.calledOnce(handle.evaluate);
+      sinon.assert.callOrder(handle.evaluate, handle.click);
       sinon.assert.notCalled(response.setErrorCode);
     });
 
@@ -558,6 +570,226 @@ describe('input', () => {
   });
 
   describe('click', () => {
+    for (const interruption of ['cancel', 'dialog', 'timeout']) {
+      it(`never sends a late click after ${interruption} during preparation`, async () => {
+        const {page, context, response, args} = createHandlerMocks();
+        const {handle} = createMockElementHandle();
+        const controller = new AbortController();
+        const pending = Promise.withResolvers<undefined>();
+        if (interruption === 'dialog') {
+          page.waitForEventsAfterAction.callsFake(async action => {
+            await action(controller.signal);
+            return {};
+          });
+        }
+        page.getElementByUid.resolves(handle);
+        page.pptrPage.getDefaultTimeout.returns(100);
+        handle.evaluate.onFirstCall().callsFake(async () => {
+          if (interruption === 'dialog') {
+            page.getDialog.returns(createMockDialog());
+          }
+          if (interruption !== 'timeout') {
+            controller.abort();
+          }
+          return await pending.promise;
+        });
+        await assert.rejects(
+          click(args).handler(
+            {
+              params: {uid: 'fixture'},
+              page,
+              signal: interruption === 'cancel' ? controller.signal : undefined,
+            },
+            response,
+            context,
+          ),
+        );
+        pending.resolve(undefined);
+        await setImmediate();
+        sinon.assert.notCalled(handle.click);
+        sinon.assert.notCalled(response.appendResponseLine);
+        if (interruption === 'timeout') {
+          sinon.assert.calledOnceWithExactly(
+            response.setErrorCode,
+            'INTERACTION_TIMEOUT',
+          );
+        } else {
+          sinon.assert.notCalled(response.setErrorCode);
+        }
+      });
+    }
+
+    it('does not replay or disclose a rejected native click', async () => {
+      const {page, context, response, args} = createHandlerMocks();
+      const {handle} = createMockElementHandle();
+      page.getElementByUid.resolves(handle);
+      handle.click.rejects(
+        new Error('Node is covered by <div#SECRET_OVERLAY>'),
+      );
+      await assert.rejects(
+        click(args).handler(
+          {params: {uid: 'fixture'}, page},
+          response,
+          context,
+        ),
+        error => {
+          assert.doesNotMatch(String(error), /SECRET_OVERLAY/);
+          return true;
+        },
+      );
+      sinon.assert.calledOnceWithExactly(handle.click, {
+        count: 1,
+        button: undefined,
+      });
+      sinon.assert.notCalled(response.setErrorCode);
+      sinon.assert.notCalled(response.appendResponseLine);
+    });
+
+    it('allows a descendant and an associated label without scrolling', async () => {
+      await withMcpContext(async (response, context, args) => {
+        const page = context.getSelectedMcpPage();
+        await page.pptrPage.setContent(html`
+          <style>
+            body {
+              height: 200vh;
+            }
+            button,
+            input,
+            label {
+              position: absolute;
+              top: 70vh;
+              width: 120px;
+              height: 40px;
+              margin: 0;
+            }
+            input,
+            label {
+              left: 160px;
+            }
+          </style>
+          <button onclick="document.body.dataset.trusted = event.isTrusted">
+            <span style="display:block">Create</span>
+          </button>
+          <input
+            type="checkbox"
+            id="accept"
+          />
+          <label for="accept">Accept</label>
+        `);
+        for (const role of ['button', 'checkbox']) {
+          page.textSnapshot = await TextSnapshot.create(page);
+          const node = [...page.textSnapshot.idToNode.values()].find(
+            candidate => candidate.role === role,
+          );
+          assert.ok(node);
+          await click(args).handler(
+            {params: {uid: node.id}, page},
+            response,
+            context,
+          );
+        }
+        assert.deepEqual(
+          await page.pptrPage.evaluate(() => [
+            document.body.dataset.trusted,
+            document.querySelector('input')?.checked,
+            scrollY,
+          ]),
+          ['true', true, 0],
+        );
+      });
+    });
+
+    for (const cover of ['transient', 'persistent', 'replacement']) {
+      it(`handles a ${cover} cover in a background page without replay`, async () => {
+        await withMcpContext(async (response, context, args) => {
+          const page = await context.newPage(true);
+          await page.settleFocusEmulation();
+          const pptrPage = page.pptrPage;
+          await pptrPage.setContent(html`
+            <style>
+              body {
+                height: 250vh;
+              }
+              button,
+              aside {
+                position: absolute;
+                top: 75vh;
+                left: 24px;
+                width: 160px;
+                height: 44px;
+              }
+              aside {
+                z-index: 1;
+                background: silver;
+              }
+            </style>
+            <button id="target">Create</button>
+            <aside id="SECRET_OVERLAY">Loading</aside>
+          `);
+          await pptrPage.evaluate(mode => {
+            for (const type of ['pointerdown', 'click']) {
+              document.addEventListener(type, event => {
+                if (event.target instanceof Element) {
+                  const {dataset} = document.body;
+                  dataset.events =
+                    (dataset.events ?? '') +
+                    `${event.target.id}:${type}:${event.isTrusted};`;
+                }
+              });
+            }
+            if (mode !== 'persistent') {
+              window.addEventListener(
+                'scroll',
+                () => {
+                  requestAnimationFrame(() => {
+                    const button = document.querySelector('button');
+                    if (mode === 'replacement' && button) {
+                      button.replaceWith(button.cloneNode(true));
+                    }
+                    document.querySelector('aside')?.remove();
+                  });
+                },
+                {once: true},
+              );
+            }
+          }, cover);
+          page.textSnapshot = await TextSnapshot.create(page);
+          const button = [...page.textSnapshot.idToNode.values()].find(
+            node => node.role === 'button',
+          );
+          assert.ok(button);
+          pptrPage.setDefaultTimeout(cover === 'persistent' ? 500 : 3000);
+          const code = sinon.spy(response, 'setErrorCode');
+          const action = click(args).handler(
+            {params: {uid: button.id}, page},
+            response,
+            context,
+          );
+          if (cover === 'transient') {
+            await action;
+            sinon.assert.notCalled(code);
+          } else {
+            await assert.rejects(action, error => {
+              assert.doesNotMatch(String(error), /SECRET_OVERLAY/);
+              return true;
+            });
+            sinon.assert.calledOnceWithExactly(
+              code,
+              cover === 'persistent'
+                ? 'INTERACTION_OBSCURED'
+                : 'INTERACTION_STALE_UID',
+            );
+          }
+          assert.strictEqual(
+            await pptrPage.evaluate(() => document.body.dataset.events ?? ''),
+            cover === 'transient'
+              ? 'target:pointerdown:true;target:click:true;'
+              : '',
+          );
+        });
+      });
+    }
+
     describe('backgroundPopupUrl', () => {
       const expected = 'https://preview.test/pipelines/new';
 
@@ -1067,7 +1299,7 @@ describe('input', () => {
 
     it('does not include snapshot by default', async () => {
       const {page, context, response, args} = createHandlerMocks();
-      const {handle, locator} = createMockElementHandle();
+      const {handle} = createMockElementHandle();
       page.getElementByUid.resolves(handle);
 
       await click(args).handler(
@@ -1082,13 +1314,10 @@ describe('input', () => {
       );
 
       sinon.assert.calledOnceWithExactly(page.getElementByUid, '1_1');
-      sinon.assert.calledOnceWithMatch(
-        locator.click,
-        sinon.match({
-          count: 1,
-          signal: sinon.match.instanceOf(AbortSignal),
-        }),
-      );
+      sinon.assert.calledOnceWithExactly(handle.click, {
+        count: 1,
+        button: undefined,
+      });
       sinon.assert.calledOnceWithExactly(
         response.appendResponseLine,
         'Successfully clicked on the element',
@@ -1098,7 +1327,7 @@ describe('input', () => {
 
     it('includes snapshot if includeSnapshot is true', async () => {
       const {page, context, response, args} = createHandlerMocks();
-      const {handle, locator} = createMockElementHandle();
+      const {handle} = createMockElementHandle();
       page.getElementByUid.resolves(handle);
 
       await click(args).handler(
@@ -1114,13 +1343,10 @@ describe('input', () => {
       );
 
       sinon.assert.calledOnceWithExactly(page.getElementByUid, '1_1');
-      sinon.assert.calledOnceWithMatch(
-        locator.click,
-        sinon.match({
-          count: 1,
-          signal: sinon.match.instanceOf(AbortSignal),
-        }),
-      );
+      sinon.assert.calledOnceWithExactly(handle.click, {
+        count: 1,
+        button: undefined,
+      });
       sinon.assert.calledOnceWithExactly(
         response.appendResponseLine,
         'Successfully clicked on the element',
@@ -1317,9 +1543,9 @@ describe('input', () => {
 
     it('does not fail when the click opens a dialog', async () => {
       const {page, context, response, args} = createHandlerMocks();
-      const {handle, locator} = createMockElementHandle();
+      const {handle} = createMockElementHandle();
       page.getElementByUid.resolves(handle);
-      locator.click.rejects(new Error('Timed out'));
+      handle.click.rejects(new Error('Timed out'));
       page.getDialog.returns(createMockDialog({message: 'Are you sure?'}));
 
       await click(args).handler(
@@ -1343,9 +1569,9 @@ describe('input', () => {
 
     it('does not fail when the double click opens a dialog', async () => {
       const {page, context, response, args} = createHandlerMocks();
-      const {handle, locator} = createMockElementHandle();
+      const {handle} = createMockElementHandle();
       page.getElementByUid.resolves(handle);
-      locator.click.rejects(new Error('Timed out'));
+      handle.click.rejects(new Error('Timed out'));
       page.getDialog.returns(createMockDialog({message: 'Are you sure?'}));
 
       await click(args).handler(
@@ -1370,7 +1596,7 @@ describe('input', () => {
 
     it('left button behaves like default', async () => {
       const {page, context, response, args} = createHandlerMocks();
-      const {handle, locator} = createMockElementHandle();
+      const {handle} = createMockElementHandle();
       page.getElementByUid.resolves(handle);
 
       await click(args).handler(
@@ -1385,7 +1611,7 @@ describe('input', () => {
         context,
       );
 
-      sinon.assert.calledOnceWithMatch(locator.click, {
+      sinon.assert.calledOnceWithExactly(handle.click, {
         count: 1,
         button: 'left',
       });
@@ -1397,7 +1623,7 @@ describe('input', () => {
 
     it('double right clicks', async () => {
       const {page, context, response, args} = createHandlerMocks();
-      const {handle, locator} = createMockElementHandle();
+      const {handle} = createMockElementHandle();
       page.getElementByUid.resolves(handle);
 
       await click(args).handler(
@@ -1413,7 +1639,7 @@ describe('input', () => {
         context,
       );
 
-      sinon.assert.calledOnceWithMatch(locator.click, {
+      sinon.assert.calledOnceWithExactly(handle.click, {
         count: 2,
         button: 'right',
       });
@@ -1425,9 +1651,9 @@ describe('input', () => {
 
     it('does not fail when the right click opens a dialog', async () => {
       const {page, context, response, args} = createHandlerMocks();
-      const {handle, locator} = createMockElementHandle();
+      const {handle} = createMockElementHandle();
       page.getElementByUid.resolves(handle);
-      locator.click.rejects(new Error('Timed out'));
+      handle.click.rejects(new Error('Timed out'));
       page.getDialog.returns(createMockDialog({message: 'Are you sure?'}));
 
       await click(args).handler(
@@ -1443,7 +1669,10 @@ describe('input', () => {
         context,
       );
 
-      sinon.assert.calledWithMatch(locator.click, {count: 1, button: 'right'});
+      sinon.assert.calledOnceWithExactly(handle.click, {
+        count: 1,
+        button: 'right',
+      });
       sinon.assert.calledOnceWithExactly(
         response.appendResponseLine,
         'The element was right clicked and it opened a dialog.',
