@@ -143,6 +143,7 @@ for (const [name, directory, expected] of [
   test(`recovery distinguishes ${name}`, async t => {
     scenario.pgrep = result('123\n');
     const executable = '/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta';
+    t.mock.method(system, 'profileLock', async candidate => candidate === directory ? {local: true, pid: 123} : null);
     t.mock.method(system, 'processInfo', async () => ({uid: 501, executable,
       command: `${executable} --remote-debugging-port=9333 --user-data-dir=${directory} --enable-features=WebMCP`}));
     const inspected = await inspectRecovery(system);
@@ -150,6 +151,16 @@ for (const [name, directory, expected] of [
     assert.equal(inspected.inProgress, !expected);
   });
 }
+
+test('flattened other-profile text without matching lock never permits recovery', async t => {
+  scenario.pgrep = result('123\n');
+  const executable = '/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta';
+  t.mock.method(system, 'processInfo', async () => ({uid: 501, executable,
+    command: `${executable} --user-data-dir=${home}/other profile --no-first-run`}));
+  const inspected = await inspectRecovery(system);
+  assert.equal(inspected.eligible, false);
+  assert.equal(inspected.inProgress, false);
+});
 
 test('a matching live SingletonLock means wait, not forbidden or relaunch', async t => {
   scenario.pgrep = result('123\n');

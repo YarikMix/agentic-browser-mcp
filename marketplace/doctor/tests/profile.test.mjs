@@ -15,7 +15,7 @@ function system(overrides = {}) {
   return Object.assign(new DoctorSystem(), {
     platform: () => 'darwin', uid: () => 501, home: () => home,
     canonicalPath: async value => value,
-    profileLock: async () => null,
+    profileLock: async () => ({pid: 123, local: true}),
     processInfo: async () => ({uid: 501, executable, command}),
     run: async () => output('p123\ncGoogle Chrome Beta\nu501\nf59\nn127.0.0.1:9333\n'),
   }, overrides);
@@ -68,15 +68,46 @@ for (const result of [output('', 1), {...output('SECRET'), timedOut: true}, {...
   });
 }
 
-test('process inspection reads bounded individual ps fields without a shell', async () => {
-  const calls = [];
-  const actual = Object.assign(new DoctorSystem(), {run: async (file, args) => {
-    calls.push([file, args]);
-    return output({'uid=': ' 501\n', 'comm=': `${executable}\n`, 'command=': `${command}\n`}[args.at(-1)]);
-  }});
-  assert.deepEqual(await actual.processInfo(123), {uid: 501, executable, command});
-  assert.equal(calls.length, 3);
-  assert.ok(calls.every(([file, args]) => file === '/bin/ps' && args.slice(0, 3).join(' ') === '-ww -p 123'));
+for (const [name, mapping, available] of [
+  ['real Beta executable', `p123\nftxt\nn${executable}\nftxt\nn/other/mapping\n`, true],
+  ['spoofed argv zero with Beta mapped later', `p123\nftxt\nn/tmp/foreign\nftxt\nn${executable}\n`, false],
+  ['missing executable identity', '', false],
+  ['wrong process identity', `p124\nftxt\nn${executable}\n`, false],
+]) {
+  test(`checks actual executable independently of argv: ${name}`, async () => {
+    const calls = [];
+    const actual = system({processInfo: DoctorSystem.prototype.processInfo, run: async (file, args) => {
+      calls.push([file, args]);
+      if (file === '/bin/ps') {
+        return output({'uid=': '501\n', 'comm=': `${executable}\n`, 'command=': `${command}\n`}[args.at(-1)]);
+      }
+      if (args.includes('txt')) {return output(mapping);}
+      return output('p123\ncGoogle Chrome Beta\nu501\nf59\nn127.0.0.1:9333\n');
+    }});
+    assert.equal((await recovery.assertAgentListener(actual)).available, available);
+    if (available) {
+      assert.ok(calls.some(([file, args]) => file === '/usr/sbin/lsof' && args.join(' ') === '-nP -a -p 123 -d txt -Ffn'));
+      assert.equal(calls.some(([, args]) => args.includes('comm=')), false);
+    }
+  });
+}
+
+for (const actualProfile of [profile, '/Users/doctor']) {
+  test(`identical flattened ps text requires independent profile ownership: ${actualProfile}`, async () => {
+    const genuineArgv = [executable, '--remote-debugging-port=9333', `--user-data-dir=${profile}`, '--enable-features=WebMCP', '--no-first-run'];
+    const foreignArgv = [executable, '--remote-debugging-port=9333', '--user-data-dir=/Users/doctor', 'test/chrome-agents', '--enable-features=WebMCP', '--no-first-run'];
+    assert.equal(genuineArgv.join(' '), foreignArgv.join(' '));
+    const inspected = await recovery.assertAgentListener(system({
+      processInfo: async () => ({uid: 501, executable, command: (actualProfile === profile ? genuineArgv : foreignArgv).join(' ')}),
+      profileLock: async candidate => candidate === actualProfile ? {pid: 123, local: true} : null,
+    }));
+    assert.equal(inspected.available, actualProfile === profile);
+  });
+}
+
+test('IPv6-only listener does not prove the fixed IPv4 endpoint', async () => {
+  const inspected = await recovery.assertAgentListener(system({run: async () => output('p123\nu501\nn[::1]:9333\n')}));
+  assert.equal(inspected.available, false);
 });
 
 test('accepts a matching hostname-pid SingletonLock', async () => {

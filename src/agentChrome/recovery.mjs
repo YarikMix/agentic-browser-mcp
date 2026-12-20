@@ -175,7 +175,7 @@ async function inspectProcess(system, pid) {
   ) {
     return null;
   }
-  // ps не сохраняет границы argv: принимаем только однозначную штатную форму флагов.
+  // ps даёт только кандидата: фактический профиль подтверждаем через SingletonLock.
   const flags = info.command
     .slice(betaExecutable.length + 1)
     .split(' --')
@@ -210,7 +210,12 @@ async function inspectProcess(system, pid) {
   if (!profile) {
     return null;
   }
-  return {profile: await system.canonicalPath(profile), port};
+  profile = await system.canonicalPath(profile);
+  const lock = await system.profileLock(profile);
+  if (!lock?.local || lock.pid !== pid) {
+    return null;
+  }
+  return {profile, port};
 }
 
 export async function assertAgentListener(system) {
@@ -253,7 +258,9 @@ export async function assertAgentListener(system) {
         if (!['n127.0.0.1:9333', 'n[::1]:9333'].includes(line)) {
           return denied();
         }
-        listeners++;
+        if (line === 'n127.0.0.1:9333') {
+          listeners++;
+        }
       } else if (!/^[cf]/.test(line)) {
         return denied();
       }

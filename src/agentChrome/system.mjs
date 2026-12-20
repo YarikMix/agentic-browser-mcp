@@ -68,7 +68,7 @@ export class DoctorSystem {
 
   async processInfo(pid) {
     const values = [];
-    for (const field of ['uid', 'comm', 'command']) {
+    for (const field of ['uid', 'command']) {
       const result = await this.run('/bin/ps', [
         '-ww',
         '-p',
@@ -90,7 +90,32 @@ export class DoctorSystem {
     if (!/^\d+$/.test(values[0])) {
       return null;
     }
-    return {uid: Number(values[0]), executable: values[1], command: values[2]};
+    const mapped = await this.run('/usr/sbin/lsof', [
+      '-nP',
+      '-a',
+      '-p',
+      String(pid),
+      '-d',
+      'txt',
+      '-Ffn',
+    ]);
+    if (mapped.failed || mapped.timedOut || mapped.code !== 0) {
+      return null;
+    }
+    const lines = mapped.stdout.trim().split(/\r?\n/);
+    // Первый txt — исполняемый файл; последующие записи могут быть библиотеками.
+    if (
+      lines[0] !== `p${pid}` ||
+      lines[1] !== 'ftxt' ||
+      !lines[2]?.startsWith('n/')
+    ) {
+      return null;
+    }
+    return {
+      uid: Number(values[0]),
+      executable: lines[2].slice(1),
+      command: values[1],
+    };
   }
 
   async isExecutable(file) {
