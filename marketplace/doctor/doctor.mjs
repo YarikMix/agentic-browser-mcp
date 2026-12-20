@@ -52,7 +52,7 @@ export async function runDoctor({pluginRoot, repair = false}, {
     report.exitCode = initialMcp.ready ? 0 : 1;
     return report;
   }
-  if (!repair) return report;
+  if (!repair) {return report;}
   if (!allowed(initial)) {
     report.repair.outcome = 'blocked';
     initial.checks.push(repairCheck('blocked', 'skipped', 'Безопасность автоматического восстановления не подтверждена.'));
@@ -106,7 +106,7 @@ export async function runDoctor({pluginRoot, repair = false}, {
       return report;
     }
     const remaining = deadline - performance.now();
-    if (remaining > 0) await new Promise(resolve => setTimeout(resolve, Math.min(250, remaining)));
+    if (remaining > 0) {await new Promise(resolve => setTimeout(resolve, Math.min(250, remaining)));}
   }
   report.repair.outcome = 'cdp-timeout';
   after.checks.push(repairCheck('cdp_timeout', 'failed', 'После kickstart CDP не появился в отведённое время; причину установить нельзя.'));

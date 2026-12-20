@@ -166,7 +166,8 @@ if (lintFiles) {
         process.execPath,
         [
           path.join(devtoolsDir, 'scripts/lint/run_lint_check.mjs'),
-          ...(values.fix ? [] : ['--no-fix']),
+          // Явный --fix сохраняет типы импортов при повторном разборе в CI.
+          values.fix ? '--fix' : '--no-fix',
           '.',
         ],
         {cwd: fixture, stdio: 'inherit'},

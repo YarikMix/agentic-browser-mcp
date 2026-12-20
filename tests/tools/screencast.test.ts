@@ -12,7 +12,6 @@ import os from 'node:os';
 import path from 'node:path';
 import {describe, it} from 'node:test';
 import {runInNewContext} from 'node:vm';
-
 import sinon from 'sinon';
 
 import {ConfigLocator} from '../../src/config/ConfigLocator.js';
@@ -234,7 +233,10 @@ describe('screencast', () => {
             .stub(fs, 'mkdtemp')
             .rejects(new Error('unexpected filesystem write'));
           const tool = startScreencast({...args, isolated: true, ...overrides});
-          const params = zod.object(tool.schema).parse({browserWindow: true});
+          const params = zod.object(tool.schema).parse({
+            pageId: 1,
+            browserWindow: true,
+          });
           assert.strictEqual(params.browserWindow, true);
 
           await assert.rejects(

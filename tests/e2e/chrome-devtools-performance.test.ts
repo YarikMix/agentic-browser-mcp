@@ -91,7 +91,6 @@ describe('chrome-devtools', () => {
       [
         'performance_analyze_custom_track',
         pageId,
-        '--trackName',
         'CLI Runtime',
         '--trackGroup',
         'CLI',

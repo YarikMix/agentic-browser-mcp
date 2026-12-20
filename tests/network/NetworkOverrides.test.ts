@@ -9,8 +9,8 @@ import {describe, it} from 'node:test';
 import sinon from 'sinon';
 
 import {McpPage} from '../../src/McpPage.js';
-import {NetworkOverrides} from '../../src/network/NetworkOverrides.js';
 import type {NetworkOverrideInput} from '../../src/network/NetworkOverrideRule.js';
+import {NetworkOverrides} from '../../src/network/NetworkOverrides.js';
 import {
   CDPSessionEvent,
   Locator,

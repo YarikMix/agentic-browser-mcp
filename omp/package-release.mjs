@@ -4,21 +4,22 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import fs from 'node:fs/promises';
-import path from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {VERSION} from '@oh-my-pi/pi-coding-agent';
 import {createMCPToolName} from '@oh-my-pi/pi-coding-agent/mcp';
 import {groupMCPNamespaces} from '@oh-my-pi/pi-coding-agent/mcp/eval-namespaces';
-import {
-  resolveBuildInfo,
-  renderBuildInfoModule,
-} from '../scripts/build-info.mjs';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+
 import {
   inspectOmpPackage,
   OMP_RUNTIME_FILES,
   SCENARIO_OPERATIONS,
 } from '../marketplace/lib/omp-package.mjs';
+import {
+  resolveBuildInfo,
+  renderBuildInfoModule,
+} from '../scripts/build-info.mjs';
 
 /** Штампует только staging; SDK нужен сборке и не копируется в runtime. */
 export async function packageRelease({

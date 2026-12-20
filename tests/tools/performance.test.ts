@@ -387,27 +387,28 @@ describe('performance', () => {
     it('rejects invalid pagination and accepts both page size boundaries', () => {
       const {args} = createHandlerMocks();
       const schema = zod.object(analyzeCustomTrack(args).schema);
+      const track = {pageId: 1, trackName: 'Runtime'};
       for (const pageSize of [0, 501, 1.5]) {
         assert.strictEqual(
-          schema.safeParse({trackName: 'Runtime', pageSize}).success,
+          schema.safeParse({...track, pageSize}).success,
           false,
         );
       }
       for (const pageIdx of [-1, 0.5]) {
         assert.strictEqual(
-          schema.safeParse({trackName: 'Runtime', pageIdx}).success,
+          schema.safeParse({...track, pageIdx}).success,
           false,
         );
       }
       for (const pageSize of [1, 500]) {
-        assert.deepStrictEqual(schema.parse({trackName: 'Runtime', pageSize}), {
-          trackName: 'Runtime',
+        assert.deepStrictEqual(schema.parse({...track, pageSize}), {
+          ...track,
           pageSize,
           pageIdx: 0,
         });
       }
-      assert.deepStrictEqual(schema.parse({trackName: 'Runtime'}), {
-        trackName: 'Runtime',
+      assert.deepStrictEqual(schema.parse(track), {
+        ...track,
         pageSize: 50,
         pageIdx: 0,
       });

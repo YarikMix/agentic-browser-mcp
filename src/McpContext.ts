@@ -11,27 +11,14 @@ import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {isDeepStrictEqual} from 'node:util';
 
-import {overrideDevToolsGlobals} from './devtools/DevtoolsUtils.js';
 import {readBrowserTargetSnapshot} from './BrowserTargetSnapshot.js';
-import type {TabOwnershipContext} from './TabOwnershipContext.js';
-import {OwnershipError} from './ownership/types.js';
-import type {
-  OwnershipCommand,
-  OwnershipResult,
-  SessionInfo,
-  SessionBootstrapResult,
-} from './ownership/types.js';
-import type {
-  HeapSnapshotManager,
-  HeapSnapshotAggregateData,
-  HeapSnapshotDiff,
-  HeapSnapshotDetailedClassDiff,
-  DuplicateStringGroup,
-  HeapEdgesQueryOptions,
-  HeapQueryOptions,
-} from './processors/HeapSnapshotManager.js';
+import type {UncaughtError} from './collectors/PageCollector.js';
+import {ServiceWorkerCollector} from './collectors/ServiceWorkerCollector.js';
+import type {ParsedArguments} from './config/mcp-options.js';
+import type {ReadonlyServerConfig} from './config/ServerConfig.js';
+import {overrideDevToolsGlobals} from './devtools/DevtoolsUtils.js';
 import {McpPage} from './McpPage.js';
-import {NetworkOverrides} from './network/NetworkOverrides.js';
+import {McpWorker} from './McpWorker.js';
 import {
   listCookies,
   deleteCookies,
@@ -47,9 +34,25 @@ import type {
   OverrideRemoveResult,
   OverrideClearResult,
 } from './network/NetworkOverrideRule.js';
-import type {UncaughtError} from './collectors/PageCollector.js';
-import {ServiceWorkerCollector} from './collectors/ServiceWorkerCollector.js';
-import {Mutex, type Root} from './third_party/index.js';
+import {NetworkOverrides} from './network/NetworkOverrides.js';
+import {
+  OwnershipError,
+  type OwnershipCommand,
+  type OwnershipResult,
+  type SessionInfo,
+  type SessionBootstrapResult,
+} from './ownership/types.js';
+import type {
+  HeapSnapshotManager,
+  HeapSnapshotAggregateData,
+  HeapSnapshotDiff,
+  HeapSnapshotDetailedClassDiff,
+  DuplicateStringGroup,
+  HeapEdgesQueryOptions,
+  HeapQueryOptions,
+} from './processors/HeapSnapshotManager.js';
+import type {TraceResult} from './processors/PerformanceTrace.js';
+import type {TabOwnershipContext} from './TabOwnershipContext.js';
 import {
   Locator,
   type Browser,
@@ -68,8 +71,7 @@ import {
   type Extension,
   type DevTools,
 } from './third_party/browser.js';
-import type {ParsedArguments} from './config/mcp-options.js';
-import type {ReadonlyServerConfig} from './config/ServerConfig.js';
+import {Mutex, type Root} from './third_party/index.js';
 import {ToolCategory} from './tools/categories.js';
 import {
   CLOSE_PAGE_ERROR,
@@ -81,9 +83,8 @@ import {
   type DevToolsData,
   type SupportedExtensions,
 } from './tools/ToolDefinition.js';
-import type {TraceResult} from './processors/PerformanceTrace.js';
 import type {Logger} from './types.js';
-import {McpWorker} from './McpWorker.js';
+import {validateCapturedPopupUrl} from './utils/backgroundPopup.js';
 import {
   fileUrlToPathWithPosixFallback,
   getTempFilePath,
@@ -98,7 +99,6 @@ import {
 import {raceWithTimeout} from './utils/raceWithTimeout.js';
 import type {TaskQueue, TaskRunner} from './utils/TaskRunner.js';
 import {isAllowedUrl, validateUrl} from './utils/url.js';
-import {validateCapturedPopupUrl} from './utils/backgroundPopup.js';
 
 export interface McpContextOptions {
   config: ReadonlyServerConfig;

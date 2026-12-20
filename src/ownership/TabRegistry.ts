@@ -9,14 +9,14 @@ import {randomBytes, randomUUID} from 'node:crypto';
 import {ownershipHash} from './FileLocks.js';
 import type {OwnershipStore} from './OwnershipStore.js';
 import type {TabSession} from './TabSession.js';
-import {OwnershipError} from './types.js';
-import type {
-  OwnershipCommand,
-  OwnershipGuard,
-  OwnershipResult,
-  TabKey,
-  TabOwnership,
-  TabRecord,
+import {
+  OwnershipError,
+  type OwnershipCommand,
+  type OwnershipGuard,
+  type OwnershipResult,
+  type TabKey,
+  type TabOwnership,
+  type TabRecord,
 } from './types.js';
 
 interface OwnedTabScope {

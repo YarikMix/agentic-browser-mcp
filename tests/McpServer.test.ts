@@ -6,6 +6,7 @@ import {Client, InMemoryTransport} from '@modelcontextprotocol/client';
 import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
+import {PassThrough} from 'node:stream';
 import {afterEach, describe, it} from 'node:test';
 import {pathToFileURL} from 'node:url';
 import sinon from 'sinon';
@@ -20,8 +21,15 @@ import {getIssueDescription} from '../src/devtools/issueDescriptions.js';
 import {McpServer} from '../src/index.js';
 import {McpContext} from '../src/McpContext.js';
 import type {CookieDeletion} from '../src/network/Cookies.js';
+import {OwnershipStore} from '../src/ownership/OwnershipStore.js';
+import {TabSession} from '../src/ownership/TabSession.js';
 import {ClearcutLogger} from '../src/telemetry/ClearcutLogger.js';
-import {CdpScreenRecording} from '../src/third_party/browser.js';
+import {CdpScreenRecording, type Protocol} from '../src/third_party/browser.js';
+import {
+  StdioServerTransport,
+  McpServer as SdkMcpServer,
+  zod,
+} from '../src/third_party/index.js';
 import {ToolHandler} from '../src/ToolHandler.js';
 import {ToolCategory} from '../src/tools/categories.js';
 import type {ToolDefinition} from '../src/tools/ToolDefinition.js';
@@ -39,15 +47,6 @@ import {
   createMockServerConfig,
 } from './mocks.js';
 import {createTempFile, createTempDir, settle} from './utils.js';
-import {OwnershipStore} from '../src/ownership/OwnershipStore.js';
-import {TabSession} from '../src/ownership/TabSession.js';
-import {PassThrough} from 'node:stream';
-import {
-  StdioServerTransport,
-  McpServer as SdkMcpServer,
-  zod,
-} from '../src/third_party/index.js';
-import type {Protocol} from '../src/third_party/browser.js';
 
 describe('McpServer', () => {
   const servers: McpServer[] = [];
@@ -2489,7 +2488,7 @@ describe('server ownership lifecycle', () => {
         await f.context.createPagesSnapshot();
         const [page] = f.context.getPages();
         assert.ok(page);
-        const recorder = sinon.createStubInstance(ScreenRecorder);
+        const recorder = sinon.createStubInstance(CdpScreenRecording);
         const stop =
           resource === 'screencast' ? recorder.stop : pptrPage.tracing.stop;
         const stopError = new Error(`${resource} stop unconfirmed`);
@@ -2673,7 +2672,10 @@ describe('server ownership lifecycle', () => {
         await call;
       }
       assert.strictEqual(context.browser, replacement);
-      sinon.assert.calledOnceWithExactly(browserManager.ensureBrowser);
+      sinon.assert.calledOnceWithExactly(
+        browserManager.ensureBrowser,
+        sinon.match.number,
+      );
     },
   );
 

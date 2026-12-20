@@ -4,23 +4,24 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import fs from 'node:fs/promises';
-import path from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {normalizeSchemaForMCP} from '@oh-my-pi/pi-ai/utils/schema';
+import {parseArgs} from '@oh-my-pi/pi-coding-agent/cli/args';
 import {
   createMCPToolName,
   createLegacyMCPToolName,
 } from '@oh-my-pi/pi-coding-agent/mcp';
-import {parseArgs} from '@oh-my-pi/pi-coding-agent/cli/args';
-import {getMCPConfigPath} from '@oh-my-pi/pi-utils';
 import {jsx} from '@oh-my-pi/pi-tui';
+import {getMCPConfigPath} from '@oh-my-pi/pi-utils';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+
+import {readCatalog} from './catalog.mjs';
 import {
   BrowserSessionPool,
   managedPaths,
   readManagedProfile,
 } from './session-pool.mjs';
-import {readCatalog} from './catalog.mjs';
 
 function browserLabel(operation, args, options, result) {
   const page =

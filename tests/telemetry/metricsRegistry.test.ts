@@ -12,7 +12,6 @@ import {
 } from '../../src/telemetry/metricsRegistry.js';
 import {zod} from '../../src/third_party/index.js';
 import {ToolCategory} from '../../src/tools/categories.js';
-import type {ToolDefinition} from '../../src/tools/ToolDefinition.js';
 import {
   addNetworkOverride,
   listNetworkOverrides,
@@ -20,6 +19,7 @@ import {
   clearNetworkOverrides,
 } from '../../src/tools/networkOverrides.js';
 import {handleDialog} from '../../src/tools/pages.js';
+import type {ToolDefinition} from '../../src/tools/ToolDefinition.js';
 import {createMockParsedArguments} from '../mocks.js';
 
 describe('metricsRegistry', () => {

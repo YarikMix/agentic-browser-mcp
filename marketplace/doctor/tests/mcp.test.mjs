@@ -8,6 +8,7 @@ import path from 'node:path';
 import {test} from 'node:test';
 
 import {inspectPlugin, probeMcp} from '../mcp.mjs';
+
 import {stdioPlugin} from './fixtures.mjs';
 
 const options = {
@@ -34,14 +35,14 @@ test('runs controlled argv and environment through a spaced plugin root, then cl
   const inherited = new Map(envKeys.map(key => [key, process.env[key]]));
   t.after(() => {
     for (const [key, value] of inherited) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
+      if (value === undefined) {delete process.env[key];}
+      else {process.env[key] = value;}
     }
   });
-  for (const key of envKeys) process.env[key] = 'UNTRUSTED_PARENT_VALUE';
+  for (const key of envKeys) {process.env[key] = 'UNTRUSTED_PARENT_VALUE';}
   const result = await probeMcp(plugin.root, true, options);
   assert.equal(result.ready, true);
-  for (const key of envKeys) assert.equal(process.env[key], 'UNTRUSTED_PARENT_VALUE');
+  for (const key of envKeys) {assert.equal(process.env[key], 'UNTRUSTED_PARENT_VALUE');}
   const startup = await plugin.read('startup.json');
   assert.deepEqual(startup.argv, ['--browserUrl', 'http://127.0.0.1:12345', '--pageIdRouting', '--bringPagesToFront=false', '--usageStatistics=false', '--categoryExtensions=true']);
   assert.equal(startup.extraArgs, '');
@@ -140,8 +141,8 @@ for (const contents of [
   test(`refuses missing or mismatched SOURCE ${JSON.stringify(contents)} before launch`, async t => {
     const plugin = await stdioPlugin(t);
     const source = path.join(plugin.root, 'SOURCE.md');
-    if (contents === null) await rm(source);
-    else await writeFile(source, contents);
+    if (contents === null) {await rm(source);}
+    else {await writeFile(source, contents);}
     const result = await probeMcp(plugin.root, true, options);
     assert.equal(result.ready, false);
     hasCode(result, 'plugin_source_invalid');

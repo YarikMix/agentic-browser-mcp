@@ -9,10 +9,7 @@ import {createHash} from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {describe, it} from 'node:test';
-
 import sinon from 'sinon';
-
-import {createTempDir} from '../utils.js';
 
 import {
   loadState,
@@ -20,6 +17,7 @@ import {
   saveState,
   type StateLocation,
 } from '../../src/ownership/session-state.mjs';
+import {createTempDir} from '../utils.js';
 
 const posix = {
   skip:

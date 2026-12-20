@@ -15,7 +15,7 @@ async function privateEntry(file, directory) {
     info.mode & 0o077 ||
     (process.getuid && info.uid !== process.getuid())
   )
-    throw new Error('Unsafe private transaction path');
+    {throw new Error('Unsafe private transaction path');}
   return info;
 }
 
@@ -27,14 +27,14 @@ export async function checkPrivateState(stateDir) {
     (await fs.readFile(marker, 'utf8')) !==
     '{"format":"chrome-devtools-release-store","version":1}\n'
   )
-    throw new Error('Foreign release state');
+    {throw new Error('Foreign release state');}
   for (const name of ['transactions', 'releases', '.records', '.staging'])
-    await privateEntry(path.join(stateDir, name), true);
+    {await privateEntry(path.join(stateDir, name), true);}
 }
 
 async function syncPath(file, directory = false) {
   if (directory && !(await fs.lstat(file)).isDirectory())
-    throw new Error('Expected sync directory');
+    {throw new Error('Expected sync directory');}
   const handle = await fs.open(file, 'r');
   try {
     await handle.sync();
@@ -71,7 +71,7 @@ export async function acquireUpdateLock(stateDir) {
   let released = false;
   return {
     async release() {
-      if (released) return;
+      if (released) {return;}
       const current = await fs.lstat(file);
       if (
         !current.isFile() ||
@@ -79,7 +79,7 @@ export async function acquireUpdateLock(stateDir) {
         current.ino !== identity.ino ||
         current.dev !== identity.dev
       )
-        throw new Error('Update lock ownership changed');
+        {throw new Error('Update lock ownership changed');}
       await fs.unlink(file);
       await syncPath(stateDir, true);
       released = true;

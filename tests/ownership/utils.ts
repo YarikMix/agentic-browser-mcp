@@ -9,10 +9,10 @@ import {fork, type ChildProcess} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import path from 'node:path';
 
-import type {TabKey} from '../../src/ownership/types.js';
 import {OwnershipStore} from '../../src/ownership/OwnershipStore.js';
-import {TabSession} from '../../src/ownership/TabSession.js';
 import {TabRegistry} from '../../src/ownership/TabRegistry.js';
+import {TabSession} from '../../src/ownership/TabSession.js';
+import type {TabKey} from '../../src/ownership/types.js';
 
 export interface SessionPair extends AsyncDisposable {
   store: OwnershipStore;

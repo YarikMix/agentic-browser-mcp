@@ -3,13 +3,16 @@
 
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
+import {tmpdir} from 'node:os';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
 import {test} from 'node:test';
+import {fileURLToPath} from 'node:url';
+
 import {main, parseArgs} from '../../doctor.mjs';
-import {renderJson, renderText} from '../report.mjs';
 import {kickstart} from '../recovery.mjs';
+import {renderJson, renderText} from '../report.mjs';
 import {DoctorSystem} from '../system.mjs';
+
 import {deferredService, httpService, stdioPlugin} from './fixtures.mjs';
 
 const cli = fileURLToPath(new URL('../../doctor.mjs', import.meta.url));
@@ -106,7 +109,7 @@ for (const json of [false, true]) {
     const io = capture();
     assert.equal(await main(json ? ['--json'] : [], {...io, diagnose: async () => {throw new Error('SECRET_TOKEN https://private.example/page');}}), 1);
     const text = io.stdout.join('');
-    if (json) assert.equal(JSON.parse(text).attempts[0].checks[0].code, 'doctor_internal_error');
+    if (json) {assert.equal(JSON.parse(text).attempts[0].checks[0].code, 'doctor_internal_error');}
     assert.match(text, /Проверка нового MCP не подтверждена; подключение текущей сессии не проверено/);
     assert.doesNotMatch(text + io.stderr.join(''), /SECRET|private\.example|Проверен новый диагностический MCP/);
     assert.match(text, /OMP/);
@@ -192,16 +195,16 @@ for (const json of [false, true]) {
     const commands = [];
     t.mock.method(system, 'run', async (file, args) => {
       commands.push([file, args]);
-      if (file === '/usr/bin/plutil') return output(JSON.stringify({Label: 'local.chrome-agents', ProgramArguments: [launcher], AbandonProcessGroup: true}));
-      if (file === '/usr/bin/pgrep') return output('', 1);
-      if (file === '/bin/launchctl' && args[0] === 'print') return output(`${target} = {
+      if (file === '/usr/bin/plutil') {return output(JSON.stringify({Label: 'local.chrome-agents', ProgramArguments: [launcher], AbandonProcessGroup: true}));}
+      if (file === '/usr/bin/pgrep') {return output('', 1);}
+      if (file === '/bin/launchctl' && args[0] === 'print') {return output(`${target} = {
  path = ${home}/Library/LaunchAgents/local.chrome-agents.plist
  state = not running
  program = ${launcher}
  arguments = {
   ${launcher}
  }
-}`);
+}`);}
       if (file === '/bin/launchctl' && args[0] === 'kickstart') {
         assert.equal(io.stdout.length, 0);
         assert.equal(io.stderr.length, json ? 0 : 1);
@@ -272,7 +275,8 @@ for (const [outcome, meaning] of [
 
 for (const argv of [['--help'], ['--unknown'], ['--plugin-root']]) {
   test(`CLI subprocess is safe for ${JSON.stringify(argv)}`, () => {
-    const child = spawnSync(process.execPath, [cli, ...argv], {encoding: 'utf8', cwd: '/private/tmp', timeout: 2000});
+    const child = spawnSync(process.execPath, [cli, ...argv], {encoding: 'utf8', cwd: tmpdir(), timeout: 2000});
+    assert.ifError(child.error);
     assert.equal(child.status, argv[0] === '--help' ? 0 : 2);
     assert.equal(child.signal, null);
   });

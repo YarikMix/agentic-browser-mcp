@@ -10,13 +10,13 @@ import os from 'node:os';
 import path from 'node:path';
 
 import type {ParsedArguments} from '../config/mcp-options.js';
-import {zod} from '../third_party/index.js';
 import type {
   Page,
   ScreenRecorder,
   ScreenRecording,
   VideoFormat,
 } from '../third_party/browser.js';
+import {zod} from '../third_party/index.js';
 
 import {ToolCategory} from './categories.js';
 import {definePageTool, type PageToolFactory} from './ToolDefinition.js';
@@ -120,7 +120,7 @@ export const startScreencast: PageToolFactory = definePageTool(
 
       const browserWindow = Boolean(request.params.browserWindow);
       if (browserWindow) {
-        const unsupported = () =>
+        const unsupported = (): Error =>
           new Error(
             'browserWindow recording requires Chrome 159+ in an isolated direct MCP stdio process with a server-launched temporary profile and pipe transport; attach, CLI/daemon, legacy and launch overrides are not supported.',
           );

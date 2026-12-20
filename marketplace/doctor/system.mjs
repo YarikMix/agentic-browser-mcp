@@ -41,7 +41,7 @@ export class DoctorSystem {
       let size = 0;
       const chunks = [];
       const finish = (code = null) => {
-        if (settled) return;
+        if (settled) {return;}
         settled = true;
         clearTimeout(deadline);
         clearTimeout(terminateTimer);
@@ -59,7 +59,7 @@ export class DoctorSystem {
         }
       };
       const stop = () => {
-        if (stopping || settled) return;
+        if (stopping || settled) {return;}
         stopping = true;
         failed = true;
         // Only the diagnostic child handle is signalled; never discovered PIDs.
@@ -79,13 +79,13 @@ export class DoctorSystem {
         for (const stream of [child.stdout, child.stderr]) {
           stream.on('error', stop);
           stream.on('data', chunk => {
-            if (stopping || settled) return;
+            if (stopping || settled) {return;}
             size += chunk.length;
             if (size > maxBytes) {
               stop();
               return;
             }
-            if (stream === child.stdout) chunks.push(chunk);
+            if (stream === child.stdout) {chunks.push(chunk);}
           });
         }
         deadline = setTimeout(() => {

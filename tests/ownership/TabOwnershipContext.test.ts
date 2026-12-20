@@ -8,10 +8,10 @@ import assert from 'node:assert/strict';
 import {describe, it} from 'node:test';
 import sinon from 'sinon';
 
-import {TabOwnershipContext} from '../../src/TabOwnershipContext.js';
-import {TabSession} from '../../src/ownership/TabSession.js';
 import {TabRegistry} from '../../src/ownership/TabRegistry.js';
+import {TabSession} from '../../src/ownership/TabSession.js';
 import {OwnershipError} from '../../src/ownership/types.js';
+import {TabOwnershipContext} from '../../src/TabOwnershipContext.js';
 import {createTestTabOwnership} from '../utils.js';
 
 describe('TabOwnershipContext', () => {

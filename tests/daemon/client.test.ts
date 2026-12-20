@@ -15,8 +15,8 @@ import fs, {
 } from 'node:fs';
 import net from 'node:net';
 import {dirname, join} from 'node:path';
-import {pathToFileURL} from 'node:url';
 import {describe, it, afterEach, beforeEach} from 'node:test';
+import {pathToFileURL} from 'node:url';
 import sinon from 'sinon';
 
 import {

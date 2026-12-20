@@ -642,12 +642,12 @@ Results are paginated (10 entries per page by default); use pageIdx to page thro
 
 ### `screencast_start`
 
-**Description:** Starts recording a screencast (video) of the target page, or of its browser window when browserWindow is true.
+**Description:** Starts recording the target page, or its isolated browser window when browserWindow is true. Window recording includes browser UI and whichever tab is active; it does not activate the target tab.
 
 **Parameters:**
 
 - **pageId** (number) **(required)**: Targets a specific page by ID.
-- **browserWindow** (boolean) _(optional)_: Set to true to record the browser window that shows the target page instead of only the page viewport, including browser UI and docked DevTools. Shows the active tab of the window. Requires Chrome 159 or later; older versions ignore this parameter and record only the page. Not supported in chrome-headless-shell or for undocked DevTools windows. Defaults to false.
+- **browserWindow** (boolean) _(optional)_: Record the browser window, including browser UI and the active tab, instead of the page viewport. Requires Chrome 159+ launched by this direct MCP stdio process with --isolated, a temporary profile and pipe transport, without attach, custom profiles or launch overrides. Rejected in CLI/daemon, shared OMP connections, legacy recorder and unsupported or unconfirmed modes; never falls back to page recording. Not supported for undocked DevTools or chrome-headless-shell. Defaults to false.
 - **filePath** (string) _(optional)_: Output file path (.mp4). Uses mkdtemp to generate a unique path if not provided.
 
 ---
@@ -701,6 +701,7 @@ in the DevTools Elements panel (if any).
 - **pageId** (number) **(required)**: Targets a specific page by ID.
 - **checkSensitiveFields** (boolean) _(optional)_: Opt in to a server-side credential, OTP and file-control check without reading values. The structured hasSensitiveFields boolean is omitted when safety cannot be determined, including unresolved frames.
 - **filePath** (string) _(optional)_: The absolute path, or a path relative to the current working directory, to save the snapshot to instead of attaching it to the response.
+- **selector** (string) _(optional)_: Return the accessibility subtree of the first main-frame element matching a Puppeteer selector (CSS, ::-p-text, ::-p-xpath, or >>>). Omit for the whole page. Returns an error if the element or its accessibility content is missing.
 - **verbose** (boolean) _(optional)_: Whether to include all possible information available in the full a11y tree. Default is false.
 
 ---

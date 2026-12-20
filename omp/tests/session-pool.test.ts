@@ -4,9 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import assert from 'node:assert/strict';
 import {test, spyOn} from 'bun:test';
+import assert from 'node:assert/strict';
 import {setImmediate} from 'node:timers/promises';
+
 import {callContext, fixture, native, version} from './fixtures/host.ts';
 
 const text = (value: unknown) => JSON.stringify(value);

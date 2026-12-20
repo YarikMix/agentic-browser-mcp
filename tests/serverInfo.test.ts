@@ -9,7 +9,6 @@ import {on} from 'node:events';
 import {createInterface} from 'node:readline';
 import {PassThrough} from 'node:stream';
 import {describe, it} from 'node:test';
-
 import sinon from 'sinon';
 
 import {BUILD_INFO, type BuildInfo} from '../src/buildInfo.js';

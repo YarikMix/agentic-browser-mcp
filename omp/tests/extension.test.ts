@@ -4,20 +4,24 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {toolWireSchema} from '@oh-my-pi/pi-ai';
+import {RegisteredToolAdapter} from '@oh-my-pi/pi-coding-agent/extensibility/extensions/wrapper';
+import {initializeExtensions} from '@oh-my-pi/pi-coding-agent/modes/runtime-init';
+import {UiNode} from '@oh-my-pi/pi-tui';
+import {renderBlock} from '@oh-my-pi/pi-tui/term/render';
+import {visibleWidth} from '@oh-my-pi/pi-tui/text/width';
+import {loadThemeSync} from '@oh-my-pi/pi-tui/theme/loader';
+import {currentTheme, setCurrentTheme} from '@oh-my-pi/pi-tui/theme/runtime';
+import {getMCPConfigPath} from '@oh-my-pi/pi-utils';
+import {test} from 'bun:test';
 import assert from 'node:assert/strict';
 import {cp, mkdir, readFile, rm, symlink, writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {test} from 'bun:test';
-import {getMCPConfigPath} from '@oh-my-pi/pi-utils';
-import {toolWireSchema} from '@oh-my-pi/pi-ai';
-import {UiNode} from '@oh-my-pi/pi-tui';
-import {renderBlock} from '@oh-my-pi/pi-tui/term/render';
-import {loadThemeSync} from '@oh-my-pi/pi-tui/theme/loader';
-import {currentTheme, setCurrentTheme} from '@oh-my-pi/pi-tui/theme/runtime';
-import {visibleWidth} from '@oh-my-pi/pi-tui/text/width';
-import {RegisteredToolAdapter} from '@oh-my-pi/pi-coding-agent/extensibility/extensions/wrapper';
-import {initializeExtensions} from '@oh-my-pi/pi-coding-agent/modes/runtime-init';
+
+import {catalogPath, writeCatalog} from '../catalog.mjs';
+import {managedPaths, readManagedProfile} from '../session-pool.mjs';
+
 import {
   agentFixture,
   fixture,
@@ -27,9 +31,6 @@ import {
   startHost,
   version,
 } from './fixtures/host.ts';
-
-import {catalogPath, writeCatalog} from '../catalog.mjs';
-import {managedPaths, readManagedProfile} from '../session-pool.mjs';
 
 const source = fileURLToPath(new URL('../', import.meta.url));
 

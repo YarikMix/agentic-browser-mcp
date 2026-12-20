@@ -11,14 +11,14 @@ const inside = (parent, child) => child.startsWith(parent + path.sep);
 export async function resolveServerEntrypoint(pluginRoot) {
   const root = await fs.realpath(pluginRoot);
   const server = await fs.realpath(path.join(root, 'server'));
-  if (!inside(root, server)) throw new Error('Invalid plugin server directory');
+  if (!inside(root, server)) {throw new Error('Invalid plugin server directory');}
   const manifest = await fs.realpath(path.join(server, 'package.json'));
-  if (!inside(server, manifest)) throw new Error('Invalid server package');
+  if (!inside(server, manifest)) {throw new Error('Invalid server package');}
   const metadata = JSON.parse(await fs.readFile(manifest, 'utf8'));
   const entry = metadata?.bin?.['chrome-devtools-mcp'];
-  if (!entries.has(entry)) throw new Error('Unsupported server entrypoint');
+  if (!entries.has(entry)) {throw new Error('Unsupported server entrypoint');}
   const resolved = await fs.realpath(path.join(server, entry));
   if (!inside(server, resolved) || !(await fs.stat(resolved)).isFile())
-    throw new Error('Invalid server entrypoint');
+    {throw new Error('Invalid server entrypoint');}
   return resolved;
 }

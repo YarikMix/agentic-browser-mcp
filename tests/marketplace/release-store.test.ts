@@ -26,7 +26,6 @@ import fs, {
 import path from 'node:path';
 import {describe, it} from 'node:test';
 import {promisify} from 'node:util';
-
 import sinon from 'sinon';
 
 import {
@@ -35,6 +34,7 @@ import {
   type ReleaseRecord,
 } from '../../marketplace/lib/release-store.mjs';
 import {acquireUpdateLock} from '../../marketplace/lib/transaction.mjs';
+
 import {installation, retainLegacyOmp, version} from './installations.js';
 
 async function retainArchive(
@@ -1816,7 +1816,6 @@ describe('managed release store', () => {
       assert.equal(await readFile(b.file, 'utf8'), b.bytes);
       assert.equal(await readFile(c.file, 'utf8'), c.bytes);
     } finally {
-      sinon.restore();
       await f.cleanup();
     }
   });
@@ -1849,7 +1848,6 @@ describe('managed release store', () => {
       assert.equal(await readFile(file, 'utf8'), bytes);
       assert.equal((await f.store.readCurrent())?.releaseId, f.c.releaseId);
     } finally {
-      sinon.restore();
       await f.cleanup();
     }
   });
@@ -2440,7 +2438,6 @@ describe('managed release store', () => {
           'keep staging sentinel',
         );
       } finally {
-        sinon.restore();
         await f.cleanup();
       }
     });

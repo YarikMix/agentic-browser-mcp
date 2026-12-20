@@ -1,9 +1,9 @@
 // Copyright 2026 Google LLC
 // SPDX-License-Identifier: Apache-2.0
 
+import {mkdtemp, mkdir, readFile, rm, writeFile} from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
-import {mkdtemp, mkdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 
@@ -60,8 +60,8 @@ export async function deferredService(t, handler, tcp = false) {
     socket.on('close', () => sockets.delete(socket));
   });
   t.after(async () => {
-    for (const socket of sockets) socket.destroy();
-    if (server.listening) await new Promise(resolve => server.close(resolve));
+    for (const socket of sockets) {socket.destroy();}
+    if (server.listening) {await new Promise(resolve => server.close(resolve));}
   });
   return {
     browserUrl,

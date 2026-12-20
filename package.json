@@ -35,7 +35,7 @@
     "test:update-snapshots": "npm run build && node build/devtools-frontend/out/Default/gen/for_agents/tests/run-tests.js --test-update-snapshots",
     "update-metrics": "node scripts/update_metrics.ts",
     "verify-npm-package": "node scripts/verify-npm-package.js",
-    "eval": "npm run build && node scripts/eval_gemini.ts",
+    "eval": "npm run build && node build/devtools-frontend/for_agents/scripts/eval_gemini.ts",
     "count-tokens": "node scripts/count_tokens.ts",
     "profile": "npm run build:release && node scripts/profile/profile_mcp.ts",
     "test:memory": "npm run build:release && node scripts/profile/profile_mcp.ts --threshold-percentage 1",

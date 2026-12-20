@@ -6,6 +6,7 @@ import net from 'node:net';
 import {test} from 'node:test';
 
 import {probeCdp, probePort} from '../cdp.mjs';
+
 import {closedPort, httpService, tcpService} from './fixtures.mjs';
 
 const options = {

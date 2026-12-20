@@ -7,7 +7,6 @@
 import assert from 'node:assert';
 import fs from 'node:fs/promises';
 import {describe, it} from 'node:test';
-
 import sinon from 'sinon';
 
 import {FileLocks} from '../../src/ownership/FileLocks.js';

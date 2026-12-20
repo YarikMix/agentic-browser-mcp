@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {createHash} from 'node:crypto';
 import fs, {
   mkdtemp,
   mkdir,
@@ -12,7 +13,6 @@ import fs, {
   rm,
   cp,
 } from 'node:fs/promises';
-import {createHash} from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 

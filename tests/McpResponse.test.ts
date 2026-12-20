@@ -12,7 +12,6 @@ import type {ParsedArguments} from '../src/config/mcp-options.js';
 import type {TargetUniverse} from '../src/devtools/DevtoolsUtils.js';
 import {ConsoleFormatter} from '../src/formatters/ConsoleFormatter.js';
 import type {McpContext} from '../src/McpContext.js';
-import type {PageOwnershipView} from '../src/tools/ToolDefinition.js';
 import {McpResponse, type DataFormat} from '../src/McpResponse.js';
 import {
   parseRawTraceBuffer,
@@ -29,6 +28,7 @@ import {
   newPage,
   selectPage,
 } from '../src/tools/pages.js';
+import type {PageOwnershipView} from '../src/tools/ToolDefinition.js';
 import type {TextSnapshotNode} from '../src/types.js';
 import {parseByteSizeRange} from '../src/utils/bytes.js';
 
@@ -1730,13 +1730,19 @@ describe('McpResponse network pagination', () => {
       });
     });
 
-    it('requires a group when custom track names are ambiguous', async () => {
+    it('lists all matching groups when trackGroup is omitted', async () => {
       const trace = await parseSyntheticTrace(true, ['Wiz', 'Other']);
       const response = new McpResponse(createMockServerConfig());
       response.attachTraceCustomTrack(trace, {trackName: 'Runtime'});
       const result = await response.handle(createMockMcpContext());
-      assert.ok('error' in result.structuredContent);
-      assert.ok(!('traceCustomTrack' in result.structuredContent));
+      const text = getTextContent(result.content[0]);
+      assert.ok(text.includes('# Track Group: Wiz'));
+      assert.ok(text.includes('Operation: "render-0"'));
+      assert.ok(text.includes('# Track Group: Other'));
+      assert.ok(text.includes('Operation: "render-1"'));
+      assert.deepStrictEqual(result.structuredContent, {
+        traceCustomTrack: text,
+      });
     });
 
     it('paginates entries without exposing event keys', async () => {

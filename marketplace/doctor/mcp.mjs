@@ -6,6 +6,7 @@ import {mkdtemp, readFile, realpath, rm, stat} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {StringDecoder} from 'node:string_decoder';
+
 import {resolveServerEntrypoint} from '../lib/server-entry.mjs';
 
 export const MCP_DEFAULTS = Object.freeze({
@@ -31,7 +32,7 @@ export async function inspectPlugin(pluginRoot) {
   });
   const root = await realpath(pluginRoot).catch(() => null);
   const asset = async relative => {
-    if (!root) throw new Error('Invalid plugin root');
+    if (!root) {throw new Error('Invalid plugin root');}
     const file = await realpath(path.join(root, relative));
     if (!file.startsWith(root + path.sep) || !(await stat(file)).isFile()) {
       throw new Error('Invalid plugin asset');
@@ -110,7 +111,7 @@ class StdioSession {
     this.#deadline = setTimeout(() => this.fail('timeout', 'Истекло время протокольной проверки MCP с резервом на завершение процесса.'), Math.max(0, protocolDeadline - performance.now()));
     child.on('error', () => this.fail('spawn_failed', 'Не удалось запустить локальный MCP.'));
     child.on('exit', () => {
-      if (!this.#protocolDone) this.fail('exited', 'MCP завершился до окончания проверки.');
+      if (!this.#protocolDone) {this.fail('exited', 'MCP завершился до окончания проверки.');}
     });
     child.stdin.on('error', () => this.fail('write_failed', 'Не удалось отправить запрос MCP.'));
     child.stdout.on('error', () => this.fail('read_failed', 'Не удалось прочитать поток MCP.'));
@@ -121,28 +122,28 @@ class StdioSession {
         this.fail('stdout_limit', 'Поток stdout MCP превышает допустимый размер.');
         return;
       }
-      if (this.#failure) return;
+      if (this.#failure) {return;}
       this.#buffer += this.#decoder.write(chunk);
       let newline;
       while ((newline = this.#buffer.indexOf('\n')) !== -1) {
         const line = this.#buffer.slice(0, newline);
         this.#buffer = this.#buffer.slice(newline + 1);
         this.#receive(line);
-        if (this.#failure) break;
+        if (this.#failure) {break;}
       }
     });
     child.stdout.on('end', () => {
-      if (this.#buffer.trim()) this.fail('invalid_json', 'MCP прислал незавершённую строку протокола.');
+      if (this.#buffer.trim()) {this.fail('invalid_json', 'MCP прислал незавершённую строку протокола.');}
     });
     child.stderr.on('data', chunk => {
       this.#stderrBytes += chunk.length;
-      if (this.#stderrBytes > options.maxStderrBytes) this.fail('stderr_limit', 'Поток stderr MCP превышает допустимый размер.');
+      if (this.#stderrBytes > options.maxStderrBytes) {this.fail('stderr_limit', 'Поток stderr MCP превышает допустимый размер.');}
     });
   }
 
   fail(code, message) {
     this.#failure ??= new ProbeError(code, message);
-    for (const {reject} of this.#pending.values()) reject(this.#failure);
+    for (const {reject} of this.#pending.values()) {reject(this.#failure);}
     this.#pending.clear();
   }
 
@@ -159,7 +160,7 @@ class StdioSession {
       return;
     }
     // Server notifications and requests never schedule client tool calls.
-    if (typeof response.method === 'string') return;
+    if (typeof response.method === 'string') {return;}
     const pending = this.#pending.get(response.id);
     const hasResult = Object.hasOwn(response, 'result');
     const hasError = Object.hasOwn(response, 'error');
@@ -182,7 +183,7 @@ class StdioSession {
   #write(message) {
     try {
       this.#child.stdin.write(`${JSON.stringify(message)}\n`, error => {
-        if (error) this.fail('write_failed', 'Не удалось отправить запрос MCP.');
+        if (error) {this.fail('write_failed', 'Не удалось отправить запрос MCP.');}
       });
     } catch {
       this.fail('write_failed', 'Не удалось отправить запрос MCP.');
@@ -190,7 +191,7 @@ class StdioSession {
   }
 
   async request(method, params) {
-    if (this.#failure) throw this.#failure;
+    if (this.#failure) {throw this.#failure;}
     const id = ++this.#nextId;
     return await new Promise((resolve, reject) => {
       this.#pending.set(id, {resolve, reject});
@@ -199,7 +200,7 @@ class StdioSession {
   }
 
   initialized() {
-    if (this.#failure) throw this.#failure;
+    if (this.#failure) {throw this.#failure;}
     this.#write({jsonrpc: '2.0', method: 'notifications/initialized'});
   }
 
@@ -214,11 +215,11 @@ class StdioSession {
 }
 
 function requireResult(valid, code, message) {
-  if (!valid) throw new ProbeError(code, message);
+  if (!valid) {throw new ProbeError(code, message);}
 }
 
 function contentBlock(value) {
-  if (!record(value)) return false;
+  if (!record(value)) {return false;}
   switch (value.type) {
     case 'text': return typeof value.text === 'string';
     case 'image':
@@ -252,7 +253,7 @@ async function protocol(session, cdpAvailable, checks) {
     'tools_invalid', 'MCP вернул некорректный список инструментов.');
     found ||= result.tools.some(tool => tool.name === 'list_pages');
     cursor = result.nextCursor;
-    if (cursor === undefined) break;
+    if (cursor === undefined) {break;}
     requireResult(!cursors.has(cursor), 'cursor_repeated', 'MCP повторил cursor списка инструментов.');
     cursors.add(cursor);
     requireResult(page < 19, 'page_limit', 'Список инструментов MCP превышает 20 страниц.');
@@ -288,9 +289,9 @@ async function cleanup(child, closed, timeoutMs, deadline) {
   const waitDeadline = remainingWaits => Math.min(performance.now() + timeoutMs, deadline - remainingWaits * timeoutMs);
   try {
     child.stdin.end();
-    if (await waitForClose(closed, waitDeadline(2))) return true;
+    if (await waitForClose(closed, waitDeadline(2))) {return true;}
     child.kill('SIGTERM');
-    if (await waitForClose(closed, waitDeadline(1))) return true;
+    if (await waitForClose(closed, waitDeadline(1))) {return true;}
     child.kill('SIGKILL');
     return await waitForClose(closed, waitDeadline(0));
   } finally {
@@ -309,7 +310,7 @@ export async function probeMcp(pluginRoot, cdpAvailable, options = {}) {
   const protocolDeadline = deadline - 3 * shutdownTimeoutMs;
   const inspected = await inspectPlugin(pluginRoot);
   const checks = [...inspected.checks];
-  if (!inspected.runnable) return {checks, ready: false};
+  if (!inspected.runnable) {return {checks, ready: false};}
   let directory;
   let child;
   let closed;
@@ -333,17 +334,17 @@ export async function probeMcp(pluginRoot, cdpAvailable, options = {}) {
     session = new StdioSession(child, settings, protocolDeadline);
     ready = await protocol(session, cdpAvailable, checks);
   } catch (error) {
-    if (error instanceof ProbeError) checks.push(check('mcp', error.code, 'failed', error.message));
-    else checks.push(check('mcp', child ? 'probe_failed' : 'spawn_failed', 'failed', 'Не удалось выполнить локальную проверку MCP.'));
+    if (error instanceof ProbeError) {checks.push(check('mcp', error.code, 'failed', error.message));}
+    else {checks.push(check('mcp', child ? 'probe_failed' : 'spawn_failed', 'failed', 'Не удалось выполнить локальную проверку MCP.'));}
   } finally {
     session?.stop();
     try {
-      if (child) cleaned = await cleanup(child, closed, shutdownTimeoutMs, deadline);
+      if (child) {cleaned = await cleanup(child, closed, shutdownTimeoutMs, deadline);}
     } catch {
       cleaned = false;
     }
     try {
-      if (directory) await rm(directory, {recursive: true, force: true});
+      if (directory) {await rm(directory, {recursive: true, force: true});}
     } catch {
       cleaned = false;
     }

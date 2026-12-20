@@ -4,30 +4,32 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import assert from 'node:assert/strict';
-import childProcess from 'node:child_process';
-import fs from 'node:fs/promises';
-import path from 'node:path';
-import {fileURLToPath, pathToFileURL} from 'node:url';
-import {createHash} from 'node:crypto';
-import {test} from 'bun:test';
-import sinon from 'sinon';
+import {PluginManager} from '@oh-my-pi/pi-coding-agent/extensibility/plugins';
 import {
   getMCPConfigPath,
   getPluginsDir,
   getPluginsNodeModules,
   getPluginsLockfile,
 } from '@oh-my-pi/pi-utils';
-import {PluginManager} from '@oh-my-pi/pi-coding-agent/extensibility/plugins';
+import {test} from 'bun:test';
+import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
+import {createHash} from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {fileURLToPath, pathToFileURL} from 'node:url';
+import sinon from 'sinon';
+
+import {ReleaseStore} from '../../marketplace/lib/release-store.mjs';
 import {
   installation,
   retainLegacyOmp,
 } from '../../tests/marketplace/installations.ts';
-import {ReleaseStore} from '../../marketplace/lib/release-store.mjs';
-import {actorOptions, readManagedProfile} from '../session-pool.mjs';
+import {catalogKey, publicTools, readCatalog} from '../catalog.mjs';
 import {packageRelease} from '../package-release.mjs';
 import {runScenario as sourceScenario} from '../scenario.mjs';
-import {catalogKey, publicTools, readCatalog} from '../catalog.mjs';
+import {actorOptions, readManagedProfile} from '../session-pool.mjs';
+
 import {native} from './fixtures/host.ts';
 
 const workspace = fileURLToPath(new URL('../../', import.meta.url));

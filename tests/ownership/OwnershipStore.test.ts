@@ -9,7 +9,6 @@ import {randomUUID} from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {describe, it} from 'node:test';
-
 import sinon from 'sinon';
 
 import {OwnershipStore} from '../../src/ownership/OwnershipStore.js';

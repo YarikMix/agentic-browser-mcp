@@ -2,12 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from 'node:assert/strict';
-import {beforeEach, test} from 'node:test';
 import {chmod, mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
-import {DoctorSystem} from '../system.mjs';
+import {beforeEach, test} from 'node:test';
+
 import {inspectRecovery, kickstart} from '../recovery.mjs';
+import {DoctorSystem} from '../system.mjs';
 
 const home = '/Users/doctor test';
 const launcher = `${home}/bin/chrome-agents`;
@@ -47,9 +48,9 @@ beforeEach(t => {
   t.mock.method(system, 'home', () => home);
   t.mock.method(system, 'isExecutable', async () => scenario.executable ?? true);
   t.mock.method(system, 'run', async file => {
-    if (file === '/usr/bin/plutil') return scenario.plutil ?? result(JSON.stringify({...plist, ...scenario.plist}));
-    if (file === '/bin/launchctl') return scenario.launchctl ?? result(scenario.job ?? job);
-    if (file === '/usr/bin/pgrep') return scenario.pgrep ?? result('', 1);
+    if (file === '/usr/bin/plutil') {return scenario.plutil ?? result(JSON.stringify({...plist, ...scenario.plist}));}
+    if (file === '/bin/launchctl') {return scenario.launchctl ?? result(scenario.job ?? job);}
+    if (file === '/usr/bin/pgrep') {return scenario.pgrep ?? result('', 1);}
     throw new Error('Unexpected diagnostic command');
   });
 });

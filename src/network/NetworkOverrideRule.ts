@@ -4,8 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {zod} from '../third_party/index.js';
 import type {Protocol} from '../third_party/browser.js';
+import {zod} from '../third_party/index.js';
 
 const HTTP_TOKEN = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
 const MAX_BODY_BYTES = 1048576;

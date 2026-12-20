@@ -7,13 +7,12 @@
 import assert from 'node:assert';
 import {describe, it} from 'node:test';
 
-import {BUILD_INFO} from '../src/buildInfo.js';
-import {VERSION} from '../src/version.js';
-
 import {
   resolveBuildInfo,
   renderBuildInfoModule,
 } from '../scripts/build-info.mjs';
+import {BUILD_INFO} from '../src/buildInfo.js';
+import {VERSION} from '../src/version.js';
 
 const sourceCommit = 'abcdef0123456789abcdef0123456789abcdef01';
 const development = {
