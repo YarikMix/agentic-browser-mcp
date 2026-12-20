@@ -466,7 +466,9 @@ async function preflight(options, store, files) {
     ) {
       refuse('OMP_BROWSER_PROFILE_UNSUPPORTED');
     }
-    if (flag === -1) profile = withWebMcp;
+    if (flag === -1) {
+      profile = withWebMcp;
+    }
   }
   const target = path.join(files.stateDir, 'current/omp');
   const plugin = await pluginState(target, storedProfile);
