@@ -5,6 +5,7 @@
 import {Client, InMemoryTransport} from '@modelcontextprotocol/client';
 import assert from 'node:assert';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {PassThrough} from 'node:stream';
 import {afterEach, describe, it} from 'node:test';
@@ -24,7 +25,11 @@ import type {CookieDeletion} from '../src/network/Cookies.js';
 import {OwnershipStore} from '../src/ownership/OwnershipStore.js';
 import {TabSession} from '../src/ownership/TabSession.js';
 import {ClearcutLogger} from '../src/telemetry/ClearcutLogger.js';
-import {CdpScreenRecording, type Protocol} from '../src/third_party/browser.js';
+import {
+  CdpScreenRecording,
+  puppeteer,
+  type Protocol,
+} from '../src/third_party/browser.js';
 import {
   StdioServerTransport,
   McpServer as SdkMcpServer,
@@ -305,6 +310,113 @@ describe('McpServer', () => {
       sinon.match({config: sinon.match.same(config)}),
     );
     sinon.assert.calledOnceWithExactly(context.dispose);
+  });
+
+  for (const phase of ['inspection', 'handshake']) {
+    it(`cancels a pending reconnect during ${phase} before shutdown cleanup finishes`, async () => {
+      sinon.stub(os, 'platform').returns('darwin');
+      const inspected = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const cleaning = Promise.withResolvers<void>();
+      const finishCleanup = Promise.withResolvers<void>();
+      const browser = createMockPuppeteerBrowser();
+      const lateBrowser = createMockPuppeteerBrowser();
+      const connect = sinon.stub(puppeteer, 'connect').resolves(browser);
+      let commands = 0;
+      const config = parseConfig(['--browserUrl=http://127.0.0.1:9333']);
+      const manager = new BrowserManager(config, {
+        nativeTransport: 'omp-stdio',
+        ensureAgentChrome: async ({isAborted}) => {
+          if (connect.called) {
+            if (phase === 'inspection') {
+              inspected.resolve();
+              await resume.promise;
+            }
+            if (isAborted?.()) throw new Error('AGENT_CHROME_CANCELLED');
+            commands++;
+          }
+          return 'ws://127.0.0.1:9333/devtools/browser/PRIVATE_VERIFIED_WS';
+        },
+      });
+      connect.onSecondCall().callsFake(async () => {
+        inspected.resolve();
+        await resume.promise;
+        return lateBrowser;
+      });
+      const context = createMockMcpContext();
+      context.getPages.returns([]);
+      sinon.stub(McpContext, 'create').callsFake((_logger, options) => {
+        context.ensureBrowser.callsFake(async (deadline, signal) => {
+          return await options.getBrowser(deadline, signal);
+        });
+        return context;
+      });
+      context.releaseScreencasts.callsFake(async () => {
+        cleaning.resolve();
+        await finishCleanup.promise;
+      });
+      const server = await McpServer.from(config, {browserManager: manager});
+      servers.push(server);
+      await server.callTool('list_pages');
+      browser.emit('disconnected', undefined);
+      const controller = new AbortController();
+      const pending = server.callTool(
+        'list_pages',
+        {},
+        {signal: controller.signal},
+      );
+      await inspected.promise;
+      const closing = server.close();
+      try {
+        await cleaning.promise;
+        assert.equal(controller.signal.aborted, false);
+        resume.resolve();
+        assert.equal((await pending).isError, true);
+        assert.equal(commands, phase === 'inspection' ? 0 : 1);
+        assert.equal(connect.callCount, phase === 'inspection' ? 1 : 2);
+        if (phase === 'handshake')
+          sinon.assert.calledOnce(lateBrowser.disconnect);
+      } finally {
+        resume.resolve();
+        finishCleanup.resolve();
+        await pending;
+        await closing;
+      }
+    });
+  }
+
+  it('keeps the cached live browser connected until shutdown cleanup finishes', async () => {
+    const browser = createMockPuppeteerBrowser();
+    sinon.stub(puppeteer, 'connect').resolves(browser);
+    const config = parseConfig(['--browserUrl=http://127.0.0.1:9334']);
+    const manager = new BrowserManager(config);
+    const context = createMockMcpContext();
+    const cleaning = Promise.withResolvers<void>();
+    const finishCleanup = Promise.withResolvers<void>();
+    context.getPages.returns([]);
+    sinon.stub(McpContext, 'create').callsFake((_logger, options) => {
+      context.ensureBrowser.callsFake(async (deadline, signal) => {
+        return await options.getBrowser(deadline, signal);
+      });
+      return context;
+    });
+    context.releaseScreencasts.callsFake(async () => {
+      cleaning.resolve();
+      await finishCleanup.promise;
+    });
+    const server = await McpServer.from(config, {browserManager: manager});
+    servers.push(server);
+    await server.callTool('list_pages');
+    const closing = server.close();
+    try {
+      await cleaning.promise;
+      sinon.assert.notCalled(browser.disconnect);
+      assert.equal(browser.connected, true);
+    } finally {
+      finishCleanup.resolve();
+      await closing;
+    }
+    sinon.assert.calledOnce(browser.disconnect);
   });
 
   it('retries creating the context when a previous creation threw', async () => {

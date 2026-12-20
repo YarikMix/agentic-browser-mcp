@@ -170,7 +170,7 @@ export async function ensureAgentChrome({
         fail('STATE_UNSAFE');
       }
       // Сравниваем начало вызова, а не время позднего получения lease; будущее после reboot устарело.
-      if (scheduledAt <= clock() && startedAt <= expiresAt) {
+      if (scheduledAt <= clock() && startedAt < expiresAt) {
         return await wait();
       }
     }

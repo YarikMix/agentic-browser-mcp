@@ -77,6 +77,7 @@ export class McpServer {
   #context?: McpContext;
   #contextPromise?: Promise<McpContext>;
   #closing = false;
+  readonly #shutdownAbortController = new AbortController();
   #closePromise?: Promise<void>;
   readonly #tabSession: TabSession;
   readonly #tabRegistry: TabRegistry;
@@ -346,6 +347,7 @@ export class McpServer {
       return this.#closePromise;
     }
     this.#closing = true;
+    this.#shutdownAbortController.abort();
     this.#idleCloseAbortController?.abort();
     this.#idleTimer?.dispose();
     this.#configWatcher?.dispose();
@@ -505,7 +507,15 @@ export class McpServer {
           heapSnapshotManager: this.#heapSnapshotManager,
           taskRunner: this.#taskRunner,
           getBrowser: (deadline, signal) =>
-            this.#browserManager.ensureBrowser(deadline, signal),
+            this.#browserManager.ensureBrowser(
+              deadline,
+              signal
+                ? AbortSignal.any([
+                    signal,
+                    this.#shutdownAbortController.signal,
+                  ])
+                : this.#shutdownAbortController.signal,
+            ),
         });
         if (this.#closing) {
           try {

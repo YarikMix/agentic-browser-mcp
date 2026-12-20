@@ -227,6 +227,17 @@ test('publication consumes the fixed wave budget before readiness verification',
   assert.equal(f.kicks().length, 1);
 });
 
+for (const [startedAt, launches] of [[999999999n, false], [1000000000n, true], [1000000001n, true]]) {
+  test(`free lease at ${startedAt} respects the exclusive wave expiry`, async t => {
+    const f = await startupFixture(t);
+    await f.files.write('', {scheduledAt: '900000000', expiresAt: '1000000000'});
+    const pending = f.run({clock: () => startedAt});
+    if (launches) assert.match(await pending, /\/devtools\/browser\//);
+    else await assert.rejects(pending, /AGENT_CHROME_TIMEOUT/);
+    assert.equal(f.kicks().length, launches ? 1 : 0);
+  });
+}
+
 test('unsafe coordination record refuses without repairing it', async t => {
   const f = await startupFixture(t);
   await f.files.write('', {finishedAt: 'PRIVATE_CORRUPT'});
