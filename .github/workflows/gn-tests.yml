@@ -66,9 +66,11 @@ jobs:
           echo "PUPPETEER_EXECUTABLE_PATH=$chrome_path" >> "$GITHUB_ENV"
 
       - name: Run GN shard
+        timeout-minutes: 10
         run: |
           set -euo pipefail
+          # Дождаться передачи последних результатов дочерних процессов до выхода Node.
           NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--import=$GITHUB_WORKSPACE/build/devtools-frontend/scripts/node_modules_hook.mjs" \
-            xvfb-run -a npm run test:no-build -- --test-concurrency=1
+            xvfb-run -a npm run test:no-build -- --test-concurrency=1 --no-test-force-exit
           source_status=$(git status --porcelain --untracked-files=all)
           test -z "$source_status"
