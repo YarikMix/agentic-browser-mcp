@@ -54,19 +54,24 @@ for (const conclusion of [
   null,
 ]) {
   test(`refuses completed ${conclusion} verification`, () => {
-    const input = jobs();
-    input[0].conclusion = conclusion;
-    assert.throws(() => ci.verificationState(input, identity));
+    for (const index of [0, 6]) {
+      const input = jobs();
+      input[index].conclusion = conclusion;
+      assert.throws(() => ci.verificationState(input, identity));
+    }
   });
 }
 
 for (const change of [
-  input => input.pop(),
   input => input.splice(2, 1),
+  input => input.push({...input.at(-1), id: 100}),
   input => input.push({...input[2], id: 100}),
   input => (input[0].run_id = 43),
   input => (input[0].run_attempt = 1),
   input => (input[0].head_sha = 'c'.repeat(40)),
+  input => (input.at(-1).run_id = 43),
+  input => (input.at(-1).run_attempt = 1),
+  input => (input.at(-1).head_sha = 'c'.repeat(40)),
   input => (input[0].status = 'unknown'),
   input => delete input[0].run_attempt,
 ]) {
@@ -79,6 +84,131 @@ for (const change of [
     );
   });
 }
+
+// Порядок, имена и состояния из jobs API запуска PR #7, run #34 до появления verify.
+function earlyJobs() {
+  return [
+    'Source checks',
+    'GN 3 / GN shard',
+    'GN 2 / GN shard',
+    'GN 0 / GN shard',
+    'Doctor and OMP',
+    'GN 1 / GN shard',
+    'package',
+  ].map((name, id) => ({
+    id,
+    name,
+    run_id: identity.runId,
+    run_attempt: identity.attempt,
+    head_sha: identity.sha,
+    status: name === 'package' ? 'completed' : 'in_progress',
+    conclusion: name === 'package' ? 'success' : null,
+  }));
+}
+
+test('polls authentic jobs API sequence through absent verify and scheduling gap until verify succeeds', async () => {
+  const early = earlyJobs();
+  const gap = early.map(job => ({
+    ...job,
+    status: 'completed',
+    conclusion: 'success',
+  }));
+  const queued = [
+    ...gap,
+    {...jobs().at(-1), status: 'queued', conclusion: null},
+  ];
+  const snapshots = [early, gap, queued, jobs()];
+  let time = 0;
+  let calls = 0;
+  await ci.waitForVerification(identity, {
+    getJobs: () =>
+      ci.getAttemptJobs(
+        'https://api.github.com',
+        'owner/repo',
+        identity,
+        'token',
+        async () => {
+          const snapshot = snapshots[calls++];
+          return {
+            ok: true,
+            json: async () => ({total_count: snapshot.length, jobs: snapshot}),
+          };
+        },
+      ),
+    now: () => time,
+    sleep: async ms => (time += ms),
+    timeoutMs: 20,
+    pollMs: 5,
+  });
+  assert.equal(calls, 4);
+  assert.equal(time, 15);
+});
+
+for (const completed of [false, true]) {
+  test(`absent verify cannot permit upload and times out with prerequisites completed=${completed}`, async () => {
+    const input = earlyJobs();
+    if (completed) {
+      for (const job of input) {
+        job.status = 'completed';
+        job.conclusion = 'success';
+      }
+    }
+    let time = 0;
+    let calls = 0;
+    await assert.rejects(
+      ci.waitForVerification(identity, {
+        getJobs: async () => {
+          calls++;
+          return input;
+        },
+        now: () => time,
+        sleep: async ms => (time += ms),
+        timeoutMs: 7,
+        pollMs: 5,
+      }),
+      /deadline/i,
+    );
+    assert.equal(calls, 2);
+    assert.equal(time, 7);
+  });
+}
+
+test('absent verify does not hide missing, duplicate, mismatched or unsuccessful prerequisites', async () => {
+  for (let index = 0; index < 6; index++) {
+    for (const change of [
+      input => input.splice(index, 1),
+      input => input.push({...input[index], id: 100}),
+      input => (input[index].run_id = 43),
+      input => (input[index].run_attempt = 1),
+      input => (input[index].head_sha = 'c'.repeat(40)),
+      input => delete input[index].run_attempt,
+      input => (input[index].status = 'unknown'),
+      input => (input[index].conclusion = 'success'),
+      ...['failure', 'skipped', 'cancelled', 'timed_out', null].map(
+        conclusion => input => {
+          input[index].status = 'completed';
+          input[index].conclusion = conclusion;
+        },
+      ),
+    ]) {
+      const input = earlyJobs();
+      change(input);
+      let calls = 0;
+      await assert.rejects(
+        ci.waitForVerification(identity, {
+          getJobs: async () => {
+            calls++;
+            return input;
+          },
+          sleep: async () =>
+            assert.fail('Invalid evidence must not be retried'),
+        }),
+        /full rerun/i,
+      );
+      assert.equal(calls, 1);
+    }
+  }
+});
 
 test('requires a full rerun immediately when only package was rerun', async () => {
   let calls = 0;

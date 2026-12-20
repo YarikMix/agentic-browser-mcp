@@ -50,6 +50,9 @@ export function verificationState(jobs, identity) {
   let complete = true;
   for (const name of jobNames) {
     const matches = jobs.filter(job => job.name === name);
+    if (name === 'verify' && matches.length === 0) {
+      return false;
+    }
     assert.equal(
       matches.length,
       1,
