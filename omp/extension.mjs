@@ -11,7 +11,7 @@ import {
   createLegacyMCPToolName,
 } from '@oh-my-pi/pi-coding-agent/mcp';
 import {jsx} from '@oh-my-pi/pi-tui';
-import {getMCPConfigPath} from '@oh-my-pi/pi-utils';
+import {getMCPConfigPath, workerHostEntry} from '@oh-my-pi/pi-utils';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -189,10 +189,18 @@ async function ordinaryCliRoot(ctx) {
   ) {
     return true;
   }
+  // CLI сам объявляет точку входа; поиск SDK через Bun может заблокировать TUI.
+  const host = workerHostEntry();
+  if (!host || !entry) {
+    return false;
+  }
   try {
-    const sdk = fileURLToPath(import.meta.resolve('@oh-my-pi/pi-coding-agent'));
-    const cli = path.resolve(path.dirname(sdk), '../dist/cli.js');
-    return (await fs.realpath(entry)) === (await fs.realpath(cli));
+    const cli = await fs.realpath(host);
+    return (
+      (cli.endsWith(path.sep + path.join('src', 'cli.ts')) ||
+        cli.endsWith(path.sep + path.join('dist', 'cli.js'))) &&
+      cli === (await fs.realpath(entry))
+    );
   } catch {
     return false;
   }
