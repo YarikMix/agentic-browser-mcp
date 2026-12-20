@@ -173,7 +173,7 @@ test('late ownership check cannot hand out WS after cancellation or deadline', a
   }
 });
 
-test('cancellation while persisting completion cannot return a late WS', async t => {
+test('cancellation while publishing the launch fence cannot issue kickstart', async t => {
   const f = await startupFixture(t);
   const entered = deferred();
   const gate = deferred();
@@ -185,7 +185,24 @@ test('cancellation while persisting completion cannot return a late WS', async t
   aborted = true;
   gate.resolve();
   await assert.rejects(pending, /AGENT_CHROME_CANCELLED/);
-  assert.equal(f.kicks().length, 1);
+  assert.equal(f.kicks().length, 0);
+});
+
+test('browser becoming ready during launch-fence persistence avoids kickstart', async t => {
+  const f = await startupFixture(t);
+  const write = f.files.write;
+  f.files.write = async (...args) => {await write(...args); await f.start();};
+  assert.match(await f.run(), /\/devtools\/browser\//);
+  assert.equal(f.kicks().length, 0);
+});
+
+test('expiry during launch-fence publication prevents a late kickstart', async t => {
+  const f = await startupFixture(t);
+  let timestamp = 1000000000n;
+  const write = f.files.write;
+  f.files.write = async (...args) => {await write(...args); timestamp += 150000001n;};
+  await assert.rejects(f.run({clock: () => timestamp}), /AGENT_CHROME_TIMEOUT/);
+  assert.equal(f.kicks().length, 0);
 });
 
 test('unsafe coordination record refuses without repairing it', async t => {

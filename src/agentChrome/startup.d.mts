@@ -19,6 +19,7 @@ export interface AgentChromeStartupOptions {
   readinessMs?: number;
   pollMs?: number;
   probeOptions?: {browserUrl?: string};
+  clock?: () => bigint;
 }
 
 export function isNativeAgentChrome(options: NativeAgentChromeOptions): boolean;

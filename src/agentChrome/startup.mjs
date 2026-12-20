@@ -37,12 +37,11 @@ export async function ensureAgentChrome({
   readinessMs = 10000,
   pollMs = 100,
   probeOptions = {},
+  clock = () => process.hrtime.bigint(),
 }) {
-  const startedAt = process.hrtime.bigint();
+  const startedAt = clock();
   let limit = deadline;
   let lease;
-  let location;
-  let recordAttempt = false;
   const fail = code => {
     throw new Error(`AGENT_CHROME_${code}`);
   };
@@ -145,7 +144,10 @@ export async function ensureAgentChrome({
     if (!lease) {
       return await wait();
     }
-    location = path.join(await files.directory(), 'agent-chrome-attempt.json');
+    const location = path.join(
+      await files.directory(),
+      'agent-chrome-attempt.json',
+    );
     active();
     const previous = await files.read(location);
     active();
@@ -153,19 +155,25 @@ export async function ensureAgentChrome({
       previous !== undefined &&
       (previous === null ||
         typeof previous !== 'object' ||
-        Object.keys(previous).join(',') !== 'finishedAt' ||
-        typeof previous.finishedAt !== 'string' ||
-        !/^\d{1,30}$/.test(previous.finishedAt))
+        Object.keys(previous).sort().join(',') !== 'expiresAt,scheduledAt' ||
+        typeof previous.scheduledAt !== 'string' ||
+        !/^\d{1,30}$/.test(previous.scheduledAt) ||
+        typeof previous.expiresAt !== 'string' ||
+        !/^\d{1,30}$/.test(previous.expiresAt))
     ) {
       fail('STATE_UNSAFE');
     }
-    // Монотонные наносекунды различают соседние вызовы; будущее после перезагрузки устарело.
-    const finishedAt =
-      previous === undefined ? -1n : BigInt(previous.finishedAt);
-    if (finishedAt >= startedAt && finishedAt <= process.hrtime.bigint()) {
-      return await wait();
+    if (previous !== undefined) {
+      const scheduledAt = BigInt(previous.scheduledAt);
+      const expiresAt = BigInt(previous.expiresAt);
+      if (expiresAt < scheduledAt || expiresAt - scheduledAt > 10000000000n) {
+        fail('STATE_UNSAFE');
+      }
+      // Сравниваем начало вызова, а не время позднего получения lease; будущее после reboot устарело.
+      if (scheduledAt <= clock() && startedAt <= expiresAt) {
+        return await wait();
+      }
     }
-    recordAttempt = true;
     const rechecked = await probe();
     if (rechecked) {
       return rechecked;
@@ -187,6 +195,28 @@ export async function ensureAgentChrome({
       fail(reason && /^[A-Z_]+$/.test(reason) ? reason : 'RECOVERY_UNSAFE');
     }
     active();
+    const scheduledAt = clock();
+    const expiresAt =
+      scheduledAt +
+      BigInt(
+        Math.ceil(
+          Math.max(0, Math.min(10000, readinessMs, limit - performance.now())) *
+            1000000,
+        ),
+      );
+    // Публикуем фиксированную границу ДО команды: медленные запись и release её не сдвигают.
+    await files.write(location, {
+      scheduledAt: String(scheduledAt),
+      expiresAt: String(expiresAt),
+    });
+    active();
+    const publishedReady = await probe();
+    if (publishedReady) {
+      return publishedReady;
+    }
+    if (clock() >= expiresAt) {
+      fail('TIMEOUT');
+    }
     limit = Math.min(limit, performance.now() + readinessMs);
     const launched = await kickstart(guarded, recovery.target);
     active();
@@ -211,19 +241,9 @@ export async function ensureAgentChrome({
   } finally {
     if (lease) {
       try {
-        if (recordAttempt) {
-          await files.write(location, {
-            finishedAt: String(process.hrtime.bigint()),
-          });
-        }
+        await lease.release();
       } catch {
         fail('STATE_UNSAFE');
-      } finally {
-        try {
-          await lease.release();
-        } catch {
-          fail('STATE_UNSAFE');
-        }
       }
     }
     active();

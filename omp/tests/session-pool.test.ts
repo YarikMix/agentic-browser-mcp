@@ -18,7 +18,7 @@ import {callContext, fixture, native, version} from './fixtures/host.ts';
 
 const text = (value: unknown) => JSON.stringify(value);
 
-async function startupHarness(launch = false) {
+async function startupHarness(launch: boolean | 'timeout' = false) {
   const root = await mkdtemp(path.join(process.env.HOME!, 'startup-'));
   const files = new OwnershipFiles(root);
   const locks = new FileLocks(root);
@@ -75,8 +75,11 @@ async function startupHarness(launch = false) {
         kicks++;
         entered.resolve();
         await release.promise;
-        if (launch) {
+        if (launch === true) {
           await start();
+          return result();
+        }
+        if (launch === 'timeout') {
           return result();
         }
         return result('PRIVATE_FAILURE', 1);
@@ -136,12 +139,18 @@ async function startupHarness(launch = false) {
 
 test('real cold launch lease blocks overlapping follower even after failed leader releases', async () => {
   const f = await startupHarness();
+  let timestamp = 1000000000n;
+  const clock = () => timestamp;
   try {
-    const first = assert.rejects(f.run(), /AGENT_CHROME_KICKSTART_FAILED/);
+    const first = assert.rejects(
+      f.run({clock}),
+      /AGENT_CHROME_KICKSTART_FAILED/,
+    );
     await f.entered.promise;
     const observed = Promise.withResolvers<void>();
     const second = assert.rejects(
       f.run({
+        clock,
         locks: {
           async tryAcquire(key: string) {
             const lease = await new FileLocks(f.root).tryAcquire(key);
@@ -157,7 +166,10 @@ test('real cold launch lease blocks overlapping follower even after failed leade
     f.release.resolve();
     await Promise.all([first, second]);
     assert.equal(f.kicks, 1);
-    await assert.rejects(f.run(), /AGENT_CHROME_KICKSTART_FAILED/);
+    await assert.rejects(f.run({clock}), /AGENT_CHROME_TIMEOUT/);
+    assert.equal(f.kicks, 1);
+    timestamp += 250000001n;
+    await assert.rejects(f.run({clock}), /AGENT_CHROME_KICKSTART_FAILED/);
     assert.equal(f.kicks, 2);
   } finally {
     await f.close();
@@ -219,6 +231,204 @@ test('late overlapping lock acquisition observes failed wave instead of kicking 
   }
 });
 
+for (const delayed of ['write', 'release']) {
+  test(`caller begun during delayed ${delayed} cannot kickstart after late acquisition`, async () => {
+    const f = await startupHarness();
+    const clock = () => 1000000000n;
+    const finalizing = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const atLock = Promise.withResolvers<void>();
+    const acquire = Promise.withResolvers<void>();
+    const files = {
+      directory: f.files.directory.bind(f.files),
+      read: f.files.read.bind(f.files),
+      async write(location: string, value: unknown) {
+        if (delayed === 'write') {
+          finalizing.resolve();
+          await finish.promise;
+        }
+        await f.files.write(location, value);
+      },
+    };
+    const locks = {
+      async tryAcquire(key: string) {
+        const lease = await f.locks.tryAcquire(key);
+        assert.ok(lease);
+        return {
+          async release() {
+            if (delayed === 'release') {
+              finalizing.resolve();
+              await finish.promise;
+            }
+            await lease.release();
+          },
+        };
+      },
+    };
+    try {
+      const first = assert.rejects(
+        f.run({files, locks, clock}),
+        /AGENT_CHROME_KICKSTART_FAILED/,
+      );
+      f.release.resolve();
+      await finalizing.promise;
+      const second = assert.rejects(
+        f.run({
+          clock,
+          locks: {
+            async tryAcquire(key: string) {
+              atLock.resolve();
+              await acquire.promise;
+              return await new FileLocks(f.root).tryAcquire(key);
+            },
+          },
+        }),
+        /AGENT_CHROME_TIMEOUT/,
+      );
+      await atLock.promise;
+      finish.resolve();
+      await first;
+      acquire.resolve();
+      await second;
+      assert.equal(f.kicks, 1);
+    } finally {
+      finish.resolve();
+      acquire.resolve();
+      await f.close();
+    }
+  });
+}
+
+test('pre-boundary caller cannot launch after expiry, but a fresh post-boundary caller can', async () => {
+  const f = await startupHarness();
+  let timestamp = 1000000000n;
+  const clock = () => timestamp;
+  const acquired = Promise.withResolvers<void>();
+  const proceed = Promise.withResolvers<void>();
+  try {
+    const first = assert.rejects(
+      f.run({clock}),
+      /AGENT_CHROME_KICKSTART_FAILED/,
+    );
+    await f.entered.promise;
+    timestamp += 100000000n;
+    const overlapping = assert.rejects(
+      f.run({
+        clock,
+        locks: {
+          async tryAcquire(key: string) {
+            acquired.resolve();
+            await proceed.promise;
+            return await new FileLocks(f.root).tryAcquire(key);
+          },
+        },
+      }),
+      /AGENT_CHROME_TIMEOUT/,
+    );
+    await acquired.promise;
+    f.release.resolve();
+    await first;
+    timestamp += 200000000n;
+    proceed.resolve();
+    await overlapping;
+    assert.equal(f.kicks, 1);
+    await assert.rejects(f.run({clock}), /AGENT_CHROME_KICKSTART_FAILED/);
+    assert.equal(f.kicks, 2);
+  } finally {
+    proceed.resolve();
+    await f.close();
+  }
+});
+
+test('readiness timeout and delayed release preserve pre-expiry fencing without blocking a new wave', async () => {
+  const f = await startupHarness('timeout');
+  let timestamp = 1000000000n;
+  const clock = () => timestamp;
+  const releasing = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const acquiring = Promise.withResolvers<void>();
+  const acquire = Promise.withResolvers<void>();
+  try {
+    const first = assert.rejects(
+      f.run({
+        clock,
+        readinessMs: 5,
+        locks: {
+          async tryAcquire(key: string) {
+            const lease = await f.locks.tryAcquire(key);
+            assert.ok(lease);
+            return {
+              async release() {
+                releasing.resolve();
+                await release.promise;
+                await lease.release();
+              },
+            };
+          },
+        },
+      }),
+      /AGENT_CHROME_TIMEOUT/,
+    );
+    f.release.resolve();
+    await releasing.promise;
+    timestamp += 4000000n;
+    const overlapping = assert.rejects(
+      f.run({
+        clock,
+        locks: {
+          async tryAcquire(key: string) {
+            acquiring.resolve();
+            await acquire.promise;
+            return await new FileLocks(f.root).tryAcquire(key);
+          },
+        },
+      }),
+      /AGENT_CHROME_TIMEOUT/,
+    );
+    await acquiring.promise;
+    timestamp += 2000000n;
+    await assert.rejects(
+      f.run({clock, readinessMs: 5}),
+      /AGENT_CHROME_TIMEOUT/,
+    );
+    assert.equal(f.kicks, 1);
+    release.resolve();
+    await first;
+    acquire.resolve();
+    await overlapping;
+    assert.equal(f.kicks, 1);
+    await assert.rejects(
+      f.run({clock, readinessMs: 5}),
+      /AGENT_CHROME_TIMEOUT/,
+    );
+    assert.equal(f.kicks, 2);
+  } finally {
+    release.resolve();
+    acquire.resolve();
+    await f.close();
+  }
+});
+
+test('slow diagnostics do not consume the scheduled launch wave', async () => {
+  const f = await startupHarness();
+  let timestamp = 1000000000n;
+  const clock = () => timestamp;
+  const originalRun = f.system.run.bind(f.system);
+  f.system.run = async (file: string, args: string[]) => {
+    if (file === '/bin/launchctl' && args[0] === 'print')
+      timestamp += 50000000000n;
+    return await originalRun(file, args);
+  };
+  try {
+    f.release.resolve();
+    await assert.rejects(f.run({clock}), /AGENT_CHROME_KICKSTART_FAILED/);
+    await assert.rejects(f.run({clock}), /AGENT_CHROME_TIMEOUT/);
+    assert.equal(f.kicks, 1);
+  } finally {
+    await f.close();
+  }
+});
+
 test('healthy shared listener bypasses a held real cold-launch lease', async () => {
   const f = await startupHarness();
   const held = await f.locks.tryAcquire('agent-chrome:127.0.0.1:9333');
@@ -242,7 +452,12 @@ test('stale future timestamp from reboot cannot indefinitely block a fresh cold 
   try {
     await f.files.write(
       path.join(await f.files.directory(), 'agent-chrome-attempt.json'),
-      {finishedAt: String(process.hrtime.bigint() + 86400000000000n)},
+      {
+        scheduledAt: String(process.hrtime.bigint() + 86400000000000n),
+        expiresAt: String(
+          process.hrtime.bigint() + 86400000000000n + 250000000n,
+        ),
+      },
     );
     f.release.resolve();
     await assert.rejects(f.run(), /AGENT_CHROME_KICKSTART_FAILED/);
