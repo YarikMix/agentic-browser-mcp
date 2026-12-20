@@ -12,8 +12,8 @@ import {renderBlock} from '@oh-my-pi/pi-tui/term/render';
 import {visibleWidth} from '@oh-my-pi/pi-tui/text/width';
 import {loadThemeSync} from '@oh-my-pi/pi-tui/theme/loader';
 import {currentTheme, setCurrentTheme} from '@oh-my-pi/pi-tui/theme/runtime';
-import {getMCPConfigPath} from '@oh-my-pi/pi-utils';
-import {test} from 'bun:test';
+import * as utils from '@oh-my-pi/pi-utils';
+import {spyOn, test} from 'bun:test';
 import assert from 'node:assert/strict';
 import {cp, mkdir, readFile, rm, symlink, writeFile} from 'node:fs/promises';
 import path from 'node:path';
@@ -94,7 +94,7 @@ async function nativePluginFixture() {
     }),
     {mode: 0o600},
   );
-  const config = getMCPConfigPath('user');
+  const config = utils.getMCPConfigPath('user');
   await mkdir(path.dirname(config), {recursive: true, mode: 0o700});
   await writeFile(
     config,
@@ -450,6 +450,7 @@ test('cold CLI exposes only version and preserves host tools through awaited act
   const f = await nativePluginFixture();
   const host = await agentFixture();
   const argv = process.argv;
+  const hostEntry = spyOn(utils, 'workerHostEntry');
   process.argv = [
     process.execPath,
     fileURLToPath(
@@ -459,6 +460,7 @@ test('cold CLI exposes only version and preserves host tools through awaited act
       ),
     ),
   ];
+  hostEntry.mockReturnValue(process.argv[1]);
   const versionName = native.createMCPToolName(
     'chrome-devtools',
     'get_server_version',
@@ -550,13 +552,14 @@ test('cold CLI exposes only version and preserves host tools through awaited act
       await session.dispose();
     }
   } finally {
+    hostEntry.mockRestore();
     process.argv = argv;
     await host.close();
     await f.close();
   }
 });
 
-test('one human prompt exposes browser tools on the model request immediately following version', async () => {
+test('source CLI exposes browser tools on the model request immediately following version', async () => {
   const f = await nativePluginFixture();
   const versionName = native.createMCPToolName(
     'chrome-devtools',
@@ -610,15 +613,17 @@ test('one human prompt exposes browser tools on the model request immediately fo
     return [{type: 'text', text: 'Fixture complete.'}];
   });
   const argv = process.argv;
+  const hostEntry = spyOn(utils, 'workerHostEntry');
   process.argv = [
     process.execPath,
     fileURLToPath(
       new URL(
-        '../dist/cli.js',
+        '../src/cli.ts',
         import.meta.resolve('@oh-my-pi/pi-coding-agent'),
       ),
     ),
   ];
+  hostEntry.mockReturnValue(process.argv[1]);
   try {
     const {session} = await sdk.createAgentSession({
       ...host.options,
@@ -677,6 +682,7 @@ test('one human prompt exposes browser tools on the model request immediately fo
       await session.dispose();
     }
   } finally {
+    hostEntry.mockRestore();
     process.argv = argv;
     await host.close();
     await f.close();
@@ -691,6 +697,7 @@ test('switch during version does not activate successor and shutdown drains the 
     return [{type: 'text', text: 'Fixture switched.'}];
   });
   const argv = process.argv;
+  const hostEntry = spyOn(utils, 'workerHostEntry');
   process.argv = [
     process.execPath,
     fileURLToPath(
@@ -700,6 +707,7 @@ test('switch during version does not activate successor and shutdown drains the 
       ),
     ),
   ];
+  hostEntry.mockReturnValue(process.argv[1]);
   const versionName = native.createMCPToolName(
     'chrome-devtools',
     'get_server_version',
@@ -745,6 +753,7 @@ test('switch during version does not activate successor and shutdown drains the 
       await session.dispose();
     }
   } finally {
+    hostEntry.mockRestore();
     process.argv = argv;
     await host.close();
     await f.close();
@@ -832,6 +841,7 @@ test('CLI restrictions, no-tools and host-restricted activation never enable nei
   const cli = fileURLToPath(
     new URL('../dist/cli.js', import.meta.resolve('@oh-my-pi/pi-coding-agent')),
   );
+  const hostEntry = spyOn(utils, 'workerHostEntry');
   const listName = native.createMCPToolName('chrome-devtools', 'list_pages');
   const versionName = native.createMCPToolName(
     'chrome-devtools',
@@ -839,12 +849,23 @@ test('CLI restrictions, no-tools and host-restricted activation never enable nei
   );
   const clickName = native.createMCPToolName('chrome-devtools', 'click2');
   try {
+    const foreignCli = path.join(f.root, 'src', 'cli.ts');
+    await mkdir(path.dirname(foreignCli));
+    await writeFile(foreignCli, '');
+    const sourceCli = path.resolve(path.dirname(cli), '../src/cli.ts');
+    const none: string[] = [];
     for (const restriction of [
-      {args: ['--no-tools'], names: []},
-      {args: ['--tools', listName], names: [listName]},
-      {args: ['--tools', versionName], names: [versionName]},
+      {entry: foreignCli, args: [], names: none, host: cli},
+      {entry: sourceCli, args: [], names: none, host: null},
+      {entry: sourceCli, args: ['--no-tools'], names: none},
+      {entry: sourceCli, args: ['--tools', versionName], names: [versionName]},
+      {entry: cli, args: ['--no-tools'], names: none},
+      {entry: cli, args: ['--tools', listName], names: [listName]},
+      {entry: cli, args: ['--tools', versionName], names: [versionName]},
     ]) {
-      process.argv = [process.execPath, cli, ...restriction.args];
+      process.argv = [process.execPath, restriction.entry, ...restriction.args];
+      const {host: declaredEntry = restriction.entry} = restriction;
+      hostEntry.mockReturnValue(declaredEntry);
       const {session} = await sdk.createAgentSession({
         ...host.options,
         sessionManager: sdk.SessionManager.inMemory(host.root),
@@ -883,6 +904,7 @@ test('CLI restrictions, no-tools and host-restricted activation never enable nei
       }
     }
     process.argv = [process.execPath, cli];
+    hostEntry.mockReturnValue(cli);
     for (const namespaces of [false, true]) {
       const {session} = await sdk.createAgentSession({
         ...host.options,
@@ -921,6 +943,7 @@ test('CLI restrictions, no-tools and host-restricted activation never enable nei
       }
     }
   } finally {
+    hostEntry.mockRestore();
     process.argv = argv;
     await host.close();
     await f.close();
