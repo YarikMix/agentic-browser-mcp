@@ -74,6 +74,15 @@ const tools = [
     value: {type: 'string'},
   }),
   tool('click', {pageId: {type: 'integer'}, uid: {type: 'string'}}),
+  ...[
+    'hover',
+    'fill_form',
+    'drag',
+    'upload_file',
+    'click_at',
+    'type_text',
+    'press_key',
+  ].map(name => tool(name, {pageId: {type: 'integer'}})),
   tool(
     'list_network_requests',
     {pageId: {type: 'integer'}, includePreservedRequests: {type: 'boolean'}},

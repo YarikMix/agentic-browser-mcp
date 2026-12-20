@@ -8,7 +8,11 @@ import sinon from 'sinon';
 
 import {McpResponse} from '../../src/McpResponse.js';
 import {TextSnapshot} from '../../src/TextSnapshot.js';
-import {TimeoutError} from '../../src/third_party/browser.js';
+import {
+  CdpKeyboard,
+  TimeoutError,
+  type ElementHandle,
+} from '../../src/third_party/browser.js';
 import {zod} from '../../src/third_party/index.js';
 import {ToolHandler} from '../../src/ToolHandler.js';
 import {
@@ -22,6 +26,10 @@ import {
   clickAt,
   typeText,
 } from '../../src/tools/input.js';
+import {
+  ElementLookupError,
+  type ResponseErrorCode,
+} from '../../src/tools/ToolDefinition.js';
 import {
   createHandlerMocks,
   createMockDialog,
@@ -38,6 +46,516 @@ import {
 
 describe('input', () => {
   const server = serverHooks();
+
+  describe('typed interaction evidence', () => {
+    for (const sample of [
+      {name: 'disabled', change: 'disabled', code: 'INTERACTION_UNAVAILABLE'},
+      {name: 'hidden', change: 'hidden', code: 'INTERACTION_UNAVAILABLE'},
+      {name: 'detached', change: 'detached', code: 'INTERACTION_STALE_UID'},
+      {name: 'overlay', change: 'overlay', code: 'INTERACTION_OBSCURED'},
+      {
+        name: 'overlay after generic failure',
+        change: 'overlay',
+        code: 'INTERACTION_OBSCURED',
+        generic: true,
+      },
+      {
+        name: 'unknown generic failure',
+        change: 'descendant',
+        code: undefined,
+        generic: true,
+      },
+      {
+        name: 'descendant hit',
+        change: 'descendant',
+        code: 'INTERACTION_TIMEOUT',
+      },
+      {name: 'empty hit', change: 'empty', code: 'INTERACTION_TIMEOUT'},
+      {
+        name: 'pointer-events none',
+        change: 'pointer',
+        code: 'INTERACTION_TIMEOUT',
+      },
+      {
+        name: 'ambiguous geometry',
+        change: 'transform',
+        code: 'INTERACTION_TIMEOUT',
+      },
+      {name: 'shadow target', change: 'shadow', code: 'INTERACTION_TIMEOUT'},
+      {name: 'iframe target', change: 'frame', code: 'INTERACTION_TIMEOUT'},
+      {
+        name: 'failed observation',
+        change: 'observation',
+        code: 'INTERACTION_TIMEOUT',
+      },
+    ] satisfies Array<{
+      name: string;
+      change: string;
+      code: ResponseErrorCode | undefined;
+      generic?: boolean;
+    }>) {
+      it(`reports observed ${sample.name} without replay`, async () => {
+        await withMcpContext(async (response, context, args) => {
+          const page = context.getSelectedMcpPage();
+          await page.pptrPage.setContent(
+            '<button style="position:fixed;left:20px;top:20px;width:100px;height:40px"><span style="display:block;width:100%;height:100%">Target</span></button>',
+          );
+          using handle = await page.pptrPage.$('button');
+          assert.ok(handle);
+          await handle.evaluate((node, change) => {
+            if (change === 'disabled') {
+              node.disabled = true;
+            }
+            if (change === 'hidden') {
+              node.hidden = true;
+            }
+            if (change === 'detached') {
+              node.remove();
+            }
+            if (change === 'pointer' || change === 'empty') {
+              node.style.pointerEvents = 'none';
+            }
+            if (change === 'empty') {
+              document.documentElement.style.pointerEvents = 'none';
+            }
+            if (change === 'transform') {
+              node.style.transform = 'rotate(10deg)';
+            }
+            if (
+              ['overlay', 'pointer', 'transform', 'shadow'].includes(change)
+            ) {
+              const overlay = document.createElement('div');
+              overlay.style.cssText = 'position:fixed;inset:0;z-index:10';
+              document.body.append(overlay);
+            }
+            if (change === 'shadow') {
+              const host = document.createElement('div');
+              document.body.append(host);
+              host.attachShadow({mode: 'open'}).append(node);
+            }
+          }, sample.change);
+          let target: ElementHandle<Element> = handle;
+          if (sample.change === 'frame') {
+            await page.pptrPage.setContent(
+              '<iframe srcdoc="<button>Target</button>"></iframe>',
+            );
+            const frame = page.pptrPage
+              .frames()
+              .find(candidate => candidate !== page.pptrPage.mainFrame());
+            assert.ok(frame);
+            const frameHandle = await frame.$('button');
+            assert.ok(frameHandle);
+            await frameHandle.evaluate(node => {
+              node.style.cssText =
+                'position:fixed;left:20px;top:20px;width:100px;height:40px';
+              const overlay = document.createElement('div');
+              overlay.style.cssText = 'position:fixed;inset:0;z-index:10';
+              document.body.append(overlay);
+            });
+            target = frameHandle;
+          }
+          if (['transform', 'frame', 'shadow'].includes(sample.change)) {
+            const geometry = await target.evaluate(node => {
+              const rect = node.getBoundingClientRect();
+              const hit = document.elementFromPoint(
+                rect.x + rect.width / 2,
+                rect.y + rect.height / 2,
+              );
+              return {
+                foreignHit: Boolean(
+                  hit &&
+                  !node.contains(hit) &&
+                  !hit.contains(node) &&
+                  !hit.shadowRoot &&
+                  hit.getRootNode() === document,
+                ),
+                multipleRects: node.getClientRects().length !== 1,
+                inViewport:
+                  rect.left >= 0 &&
+                  rect.top >= 0 &&
+                  rect.right <= innerWidth &&
+                  rect.bottom <= innerHeight,
+                topDocument: window === window.top,
+                documentRoot: node.getRootNode() === document,
+                transformed: getComputedStyle(node).transform !== 'none',
+              };
+            });
+            assert.deepEqual(geometry, {
+              foreignHit: true,
+              multipleRects: false,
+              inViewport: true,
+              topDocument: sample.change !== 'frame',
+              documentRoot: sample.change !== 'shadow',
+              transformed: sample.change === 'transform',
+            });
+          }
+          const {locator} = createMockElementHandle();
+          locator.click.rejects(
+            sample.generic
+              ? new Error('SECRET_NATIVE')
+              : new TimeoutError('SECRET_NATIVE'),
+          );
+          sinon.stub(target, 'asLocator').returns(locator);
+          if (sample.change === 'observation') {
+            sinon
+              .stub(target, 'evaluate')
+              .rejects(new Error('SECRET_OBSERVATION'));
+          }
+          sinon.stub(page, 'getElementByUid').resolves(target);
+          const code = sinon.spy(response, 'setErrorCode');
+          await assert.rejects(
+            click(args).handler(
+              {params: {uid: 'fixture'}, page},
+              response,
+              context,
+            ),
+          );
+          if (sample.code) {
+            sinon.assert.calledOnceWithExactly(code, sample.code);
+          } else {
+            sinon.assert.notCalled(code);
+          }
+          sinon.assert.calledOnce(locator.click);
+        });
+      });
+    }
+
+    it('preserves timeout when the first inline fragment is empty but a later fragment is visible', async () => {
+      await withMcpContext(async (response, context, args) => {
+        const page = context.getSelectedMcpPage();
+        await page.pptrPage.setContent('<a href="#"><br>Visible target</a>');
+        using handle = await page.pptrPage.$('a');
+        assert.ok(handle);
+        const rects = await handle.evaluate(node =>
+          Array.from(node.getClientRects(), rect => ({
+            width: rect.width,
+            height: rect.height,
+          })),
+        );
+        assert.ok(rects.length > 1);
+        assert.equal(rects[0].width, 0);
+        assert.ok(
+          rects.slice(1).some(rect => rect.width > 0 && rect.height > 0),
+        );
+        const {locator} = createMockElementHandle();
+        const target: ElementHandle<Element> = handle;
+        locator.click.rejects(new TimeoutError('SECRET_NATIVE'));
+        sinon.stub(target, 'asLocator').returns(locator);
+        sinon.stub(page, 'getElementByUid').resolves(target);
+        const code = sinon.spy(response, 'setErrorCode');
+        await assert.rejects(
+          click(args).handler(
+            {params: {uid: 'fixture'}, page},
+            response,
+            context,
+          ),
+        );
+        sinon.assert.calledOnceWithExactly(code, 'INTERACTION_TIMEOUT');
+        sinon.assert.calledOnce(locator.click);
+      });
+    });
+
+    it('keeps a partially filled form and classifies only the failing field', async () => {
+      await withMcpContext(async (response, context, args) => {
+        const page = context.getSelectedMcpPage();
+        await page.pptrPage.setContent(
+          '<input id="first"><input id="second" disabled>',
+        );
+        using first = await page.pptrPage.$('input#first');
+        using second: ElementHandle<Element> | null =
+          await page.pptrPage.$('input#second');
+        assert.ok(first);
+        assert.ok(second);
+        const {locator} = createMockElementHandle();
+        locator.fill.rejects(new TimeoutError('SECRET_NATIVE'));
+        sinon.stub(second, 'asLocator').returns(locator);
+        sinon.stub(page, 'getElementByUid').callsFake(async uid => {
+          return uid === 'first' ? first : second;
+        });
+        const code = sinon.spy(response, 'setErrorCode');
+        await assert.rejects(
+          fillForm(args).handler(
+            {
+              params: {
+                elements: [
+                  {uid: 'first', value: 'changed'},
+                  {uid: 'second', value: 'SECRET_VALUE'},
+                ],
+              },
+              page,
+            },
+            response,
+            context,
+          ),
+        );
+        assert.equal(
+          await page.pptrPage.$eval('input#first', node => node.value),
+          'changed',
+        );
+        sinon.assert.calledOnceWithExactly(code, 'INTERACTION_UNAVAILABLE');
+        sinon.assert.calledOnce(locator.fill);
+      });
+    });
+
+    for (const failing of ['from', 'to']) {
+      it(`observes only the failing drag ${failing} handle`, async () => {
+        const {args, page, context, response} = createHandlerMocks();
+        const from = createMockElementHandle().handle;
+        const to = createMockElementHandle().handle;
+        page.getElementByUid.withArgs('from').resolves(from);
+        page.getElementByUid.withArgs('to').resolves(to);
+        from.drag.resolves();
+        to.drop.resolves();
+        const failed = failing === 'from' ? from : to;
+        const other = failing === 'from' ? to : from;
+        if (failing === 'from') {
+          from.drag.rejects(new TimeoutError('SECRET_NATIVE'));
+        } else {
+          to.drop.rejects(new TimeoutError('SECRET_NATIVE'));
+        }
+        failed.evaluate.resolves('INTERACTION_STALE_UID');
+        await assert.rejects(
+          drag(args).handler(
+            {params: {from_uid: 'from', to_uid: 'to'}, page},
+            response,
+            context,
+          ),
+        );
+        sinon.assert.calledOnceWithExactly(
+          response.setErrorCode,
+          'INTERACTION_STALE_UID',
+        );
+        sinon.assert.notCalled(other.evaluate);
+        if (failing === 'from') {
+          sinon.assert.notCalled(to.drop);
+        }
+      });
+    }
+
+    it('checks the destination too when the drag operation uses both handles', async () => {
+      const {args, page, context, response} = createHandlerMocks();
+      const from = createMockElementHandle().handle;
+      const to = createMockElementHandle().handle;
+      page.getElementByUid.withArgs('from').resolves(from);
+      page.getElementByUid.withArgs('to').resolves(to);
+      from.drag.rejects(new TimeoutError('SECRET_NATIVE'));
+      to.evaluate.resolves('INTERACTION_STALE_UID');
+      await assert.rejects(
+        drag(args).handler(
+          {params: {from_uid: 'from', to_uid: 'to'}, page},
+          response,
+          context,
+        ),
+      );
+      sinon.assert.calledOnceWithExactly(
+        response.setErrorCode,
+        'INTERACTION_STALE_UID',
+      );
+      sinon.assert.notCalled(to.drop);
+    });
+
+    for (const failure of ['chooser', 'pointer']) {
+      it(`does not confuse upload ${failure} timeout with the other operation`, async () => {
+        const {args, page, context, response} = createHandlerMocks();
+        const {handle, locator} = createMockElementHandle();
+        page.getElementByUid.resolves(handle);
+        handle.uploadFile.rejects(new Error('SECRET_UPLOAD'));
+        if (failure === 'chooser') {
+          page.pptrPage.waitForFileChooser.rejects(
+            new TimeoutError('SECRET_CHOOSER'),
+          );
+        } else {
+          page.pptrPage.waitForFileChooser.returns(
+            Promise.withResolvers<never>().promise,
+          );
+          locator.click.rejects(new TimeoutError('SECRET_POINTER'));
+        }
+        await assert.rejects(
+          uploadFile(args).handler(
+            {params: {uid: 'proxy', filePaths: ['/tmp/SECRET_FILE']}, page},
+            response,
+            context,
+          ),
+        );
+        if (failure === 'pointer') {
+          sinon.assert.calledOnceWithExactly(
+            response.setErrorCode,
+            'INTERACTION_TIMEOUT',
+          );
+        } else {
+          sinon.assert.notCalled(response.setErrorCode);
+        }
+        sinon.assert.calledOnce(locator.click);
+        sinon.assert.calledOnce(handle.uploadFile);
+      });
+    }
+
+    for (const interruption of ['cancelled', 'dialog', 'deadline']) {
+      it(`keeps ${interruption} observation from replacing the original timeout`, async () => {
+        const {args, page, context, response} = createHandlerMocks();
+        const {handle, locator} = createMockElementHandle();
+        const controller = new AbortController();
+        page.getElementByUid.resolves(handle);
+        const original = new TimeoutError('SECRET_NATIVE');
+        locator.click.rejects(original);
+        handle.evaluate.callsFake(async () => {
+          if (interruption === 'cancelled') {
+            controller.abort();
+          }
+          if (interruption === 'dialog') {
+            page.getDialog.returns(createMockDialog());
+          }
+          if (interruption === 'deadline') {
+            return await Promise.withResolvers<never>().promise;
+          }
+          return 'INTERACTION_OBSCURED';
+        });
+        if (interruption === 'dialog') {
+          await click(args).handler(
+            {params: {uid: 'fixture'}, page, signal: controller.signal},
+            response,
+            context,
+          );
+        } else {
+          await assert.rejects(
+            click(args).handler(
+              {params: {uid: 'fixture'}, page, signal: controller.signal},
+              response,
+              context,
+            ),
+            error => {
+              assert.ok(error instanceof Error);
+              assert.equal(error.cause, original);
+              return true;
+            },
+          );
+        }
+        if (interruption === 'deadline') {
+          sinon.assert.calledOnceWithExactly(
+            response.setErrorCode,
+            'INTERACTION_TIMEOUT',
+          );
+        } else {
+          sinon.assert.notCalled(response.setErrorCode);
+        }
+        sinon.assert.calledOnce(locator.click);
+      });
+    }
+
+    it('never observes element state after successful pointer input', async () => {
+      const {args, page, context, response} = createHandlerMocks();
+      const {handle, locator} = createMockElementHandle();
+      page.getElementByUid.resolves(handle);
+      await click(args).handler(
+        {params: {uid: 'fixture'}, page},
+        response,
+        context,
+      );
+      sinon.assert.calledOnce(locator.click);
+      sinon.assert.notCalled(handle.evaluate);
+      sinon.assert.notCalled(response.setErrorCode);
+    });
+
+    for (const {name, factory} of [
+      {name: 'click', factory: click},
+      {name: 'hover', factory: hover},
+      {name: 'fill', factory: fill},
+      {name: 'fill_form', factory: fillForm},
+      {name: 'drag', factory: drag},
+      {name: 'upload_file', factory: uploadFile},
+    ]) {
+      it(`propagates missing snapshot for ${name} input`, async () => {
+        await withMcpContext(async (response, context, args) => {
+          const page = context.getSelectedMcpPage();
+          page.textSnapshot = null;
+          const code = sinon.spy(response, 'setErrorCode');
+          await assert.rejects(
+            factory(args).handler(
+              {
+                params: {
+                  uid: 'foreign',
+                  from_uid: 'foreign',
+                  to_uid: 'other',
+                  value: 'SECRET_VALUE',
+                  elements: [{uid: 'foreign', value: 'SECRET_VALUE'}],
+                  filePaths: ['/tmp/SECRET_FILE'],
+                },
+                page,
+              },
+              response,
+              context,
+            ),
+          );
+          sinon.assert.calledOnceWithExactly(code, 'INTERACTION_STALE_UID');
+        });
+      });
+    }
+
+    for (const {name, factory} of [
+      {name: 'click_at', factory: clickAt},
+      {name: 'type_text', factory: typeText},
+      {name: 'press_key', factory: pressKey},
+    ]) {
+      for (const failure of [
+        'input',
+        'events',
+        'spoof',
+        'dialog',
+        'cancelled',
+      ]) {
+        it(`marks only own raw ${name} timeout (${failure})`, async () => {
+          const {args, page, context, response} = createHandlerMocks();
+          const controller = new AbortController();
+          const error =
+            failure === 'spoof'
+              ? Object.assign(new Error('INTERACTION_TIMEOUT'), {
+                  code: 'INTERACTION_TIMEOUT',
+                })
+              : new TimeoutError('SECRET_NATIVE');
+          const fail = async () => {
+            if (failure === 'dialog') {
+              page.getDialog.returns(createMockDialog());
+            }
+            if (failure === 'cancelled') {
+              controller.abort();
+            }
+            throw error;
+          };
+          page.pptrPage.mouse.click.callsFake(fail);
+          const keyboard = sinon.createStubInstance(CdpKeyboard);
+          keyboard.type.callsFake(fail);
+          keyboard.press.callsFake(fail);
+          Object.defineProperty(page.pptrPage, 'keyboard', {value: keyboard});
+          if (failure === 'events') {
+            page.waitForEventsAfterAction.rejects(error);
+          }
+          const result = factory(args).handler(
+            {
+              params: {x: 1, y: 1, text: 'SECRET_VALUE', key: ['Enter']},
+              page,
+              signal: controller.signal,
+            },
+            response,
+            context,
+          );
+          if (failure === 'dialog') {
+            await result;
+          } else {
+            await assert.rejects(result);
+          }
+          if (failure === 'input') {
+            sinon.assert.calledOnceWithExactly(
+              response.setErrorCode,
+              'INTERACTION_TIMEOUT',
+            );
+          } else {
+            sinon.assert.notCalled(response.setErrorCode);
+          }
+          sinon.assert.notCalled(page.getElementByUid);
+        });
+      }
+    }
+  });
 
   describe('click', () => {
     describe('backgroundPopupUrl', () => {
@@ -69,6 +587,53 @@ describe('input', () => {
             false,
           );
         }
+      });
+
+      it('preserves only pre-action typed lookup evidence through real popup capture', async () => {
+        await withMcpContext(async (response, context, args) => {
+          const page = context.getSelectedMcpPage();
+          await page.pptrPage.setContent('<button>Preview</button>');
+          const opened = sinon.spy(context, 'openBackgroundPopup');
+          const capture = sinon.spy(page, 'capturePopupClick');
+          const lookup = sinon.spy(page, 'getElementByUid');
+          const code = sinon.spy(response, 'setErrorCode');
+          for (const failure of ['snapshot', 'uid', 'handle']) {
+            let uid = 'foreign';
+            let expectedCode: ResponseErrorCode = 'INTERACTION_STALE_UID';
+            if (failure === 'snapshot') {
+              page.textSnapshot = null;
+            } else {
+              page.textSnapshot = await TextSnapshot.create(page);
+              if (failure === 'handle') {
+                const button = [...page.textSnapshot.idToNode.values()].find(
+                  node => node.role === 'button',
+                );
+                assert.ok(button);
+                sinon.stub(button, 'elementHandle').resolves(null);
+                uid = button.id;
+                expectedCode = 'INTERACTION_UNAVAILABLE';
+              }
+            }
+            await assert.rejects(
+              click(args).handler(
+                {params: {uid, backgroundPopupUrl: expected}, page},
+                response,
+                context,
+              ),
+              error => {
+                assert.ok(error instanceof ElementLookupError);
+                assert.equal(error.code, expectedCode);
+                return true;
+              },
+            );
+            sinon.assert.calledWithExactly(lookup.lastCall, uid);
+            sinon.assert.calledWithExactly(code.lastCall, expectedCode);
+          }
+          sinon.assert.calledThrice(capture);
+          sinon.assert.calledThrice(lookup);
+          sinon.assert.calledThrice(code);
+          sinon.assert.notCalled(opened);
+        });
       });
 
       it('captures once without pointer input, selection or adoption', async () => {

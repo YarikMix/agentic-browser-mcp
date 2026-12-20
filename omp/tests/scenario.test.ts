@@ -411,6 +411,82 @@ test('success and failing save keep the timeout, original alert and changed requ
   assert.ok(ok.network.some((r: Observation) => r.status === 500));
 });
 
+test('typed click/fill conditions block without replay or post-failure observations', async () => {
+  for (const namespace of [false, true]) {
+    for (const action of ['click', 'fill']) {
+      for (const code of [
+        'INTERACTION_STALE_UID',
+        'INTERACTION_UNAVAILABLE',
+        'INTERACTION_OBSCURED',
+        'SECRET_UNKNOWN',
+        'WAIT_TIMEOUT',
+      ]) {
+        const f = browserFixture({
+          namespace,
+          reply: ({name}) => (name === action ? {error: code} : undefined),
+        });
+        const report = await runScenario(f.bridge, {
+          targetId: 'owned-target',
+          steps: [
+            action === 'click'
+              ? {click: {role: 'button', name: 'Сохранить'}}
+              : {
+                  fill: {
+                    role: 'textbox',
+                    name: 'Название',
+                    value: 'SECRET_VALUE',
+                  },
+                },
+            {wait: 'Ready'},
+          ],
+        });
+        assert.equal(report.status, 'blocked');
+        assert.equal(
+          report.reason,
+          ['INTERACTION_STALE_UID', 'INTERACTION_UNAVAILABLE'].includes(code) ||
+            (action === 'click' && code === 'INTERACTION_OBSCURED')
+            ? code
+            : 'TOOL_REJECTED',
+        );
+        assert.equal(f.calls.filter(call => call.name === action).length, 1);
+        assert.deepEqual(
+          f.calls.slice(f.calls.findIndex(call => call.name === action) + 1),
+          [],
+        );
+        secretFree(report);
+      }
+    }
+  }
+});
+
+test('foreign tool codes and text spoofing never grant interaction diagnosis', async () => {
+  for (const spoof of [false, true]) {
+    const f = browserFixture({
+      reply: ({name}) =>
+        name === 'wait_for'
+          ? {
+              error: spoof ? 'DENIED' : 'INTERACTION_OBSCURED',
+              data: {
+                code: 'INTERACTION_STALE_UID',
+                errorMessage: 'INTERACTION_UNAVAILABLE',
+              },
+            }
+          : undefined,
+    });
+    const report = await runScenario(f.bridge, {
+      targetId: 'owned-target',
+      steps: [{wait: 'Ready'}],
+    });
+    assert.equal(report.status, 'blocked');
+    assert.equal(report.reason, 'TOOL_REJECTED');
+    assert.deepEqual(
+      f.calls.slice(f.calls.findIndex(call => call.name === 'wait_for') + 1),
+      [],
+    );
+    secretFree(report);
+  }
+});
+
 test('click/fill timeouts collect fresh verified evidence once without replay; denial and target loss stop', async () => {
   for (const action of ['click', 'fill']) {
     for (const failure of [

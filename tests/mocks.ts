@@ -553,11 +553,13 @@ export function createMockElementHandle(): {
   const handle =
     sinon.createStubInstance<ElementHandle<Element>>(ElementHandle);
   handle.backendNodeId = sinon.stub();
+  handle.uploadFile = sinon.stub().resolves();
   handle.remoteObject.returns({type: 'object', objectId: '<mock-object-id>'});
   handle.dispose.resolves();
   const locator = sinon.createStubInstance<Locator<Element>>(Locator);
   locator.click.resolves();
   locator.fill.resolves();
+  locator.hover.resolves();
   locator.setTimeout.returns(locator);
   handle.asLocator.returns(locator);
   return {handle, locator};

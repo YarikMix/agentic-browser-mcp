@@ -399,6 +399,14 @@ export async function runScenario(tools, input) {
       ) {
         throw new Stop('failed', 'INTERACTION_TIMEOUT', true);
       }
+      if (
+        ['click', 'fill'].includes(name) &&
+        (data.errorCode === 'INTERACTION_STALE_UID' ||
+          data.errorCode === 'INTERACTION_UNAVAILABLE' ||
+          (name === 'click' && data.errorCode === 'INTERACTION_OBSCURED'))
+      ) {
+        blocked(data.errorCode);
+      }
       if (data.errorCode === 'BROWSER_CALL_UNCERTAIN') {
         throw new Stop('uncertain', 'CALL_OUTCOME_UNKNOWN');
       }

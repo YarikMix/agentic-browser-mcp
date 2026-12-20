@@ -23,7 +23,10 @@ import type {JSONSchema7Definition} from '../src/third_party/index.js';
 import {ToolHandler} from '../src/ToolHandler.js';
 import {ToolCategory} from '../src/tools/categories.js';
 import {handleDialog} from '../src/tools/pages.js';
-import {definePageTool} from '../src/tools/ToolDefinition.js';
+import {
+  definePageTool,
+  ElementLookupError,
+} from '../src/tools/ToolDefinition.js';
 import type {TextSnapshotNode} from '../src/types.js';
 
 import {
@@ -295,6 +298,39 @@ describe('replaceHtmlElementsWithUids', () => {
 describe('McpPage', () => {
   describe('capturePopupClick', () => {
     const server = serverHooks();
+
+    it('keeps lookup exceptions and typed errors after lookup under popup uncertainty', async () => {
+      await withMcpContext(async (_response, context) => {
+        const page = context.getSelectedMcpPage();
+        await page.pptrPage.setContent('<button>Preview</button>');
+        using handle = await page.pptrPage.$('button');
+        assert.ok(handle);
+        const lookup = sinon.stub(page, 'getElementByUid');
+        for (const failure of ['lookup', 'after lookup']) {
+          if (failure === 'lookup') {
+            lookup.rejects(
+              Object.assign(new Error('SECRET_LOOKUP'), {
+                code: 'INTERACTION_STALE_UID',
+              }),
+            );
+          } else {
+            lookup.resolves(handle);
+            sinon
+              .stub(handle, 'backendNodeId')
+              .rejects(
+                new ElementLookupError('SECRET_LATE', 'INTERACTION_STALE_UID'),
+              );
+          }
+          await assert.rejects(page.capturePopupClick('fixture'), error => {
+            assert.ok(error instanceof Error);
+            assert.equal(error instanceof ElementLookupError, false);
+            assert.match(error.message, /outcome is uncertain/);
+            assert.doesNotMatch(error.message, /SECRET_/);
+            return true;
+          });
+        }
+      });
+    });
 
     it('captures the main-world submit handler synchronously and restores the exact descriptor', async () => {
       server.addHtmlRoute('/source', '<h1>Source</h1>');
@@ -2387,6 +2423,53 @@ describe('McpPage', () => {
       });
       assert.strictEqual(mcpPage.textSnapshot, verboseSnapshot);
     });
+  });
+
+  describe('typed UID lookup evidence', () => {
+    for (const condition of ['snapshot', 'uid', 'handle', 'exception']) {
+      it(`distinguishes ${condition} without trusting error text`, async () => {
+        const {mcpPage} = await createMcpPage();
+        const original = Object.assign(new Error('INTERACTION_STALE_UID'), {
+          code: 'INTERACTION_STALE_UID',
+        });
+        const node: TextSnapshotNode = {
+          id: '1_1',
+          role: 'button',
+          children: [],
+          elementHandle: async () => {
+            if (condition === 'exception') {
+              throw original;
+            }
+            return null;
+          },
+        };
+        if (condition !== 'snapshot') {
+          mcpPage.textSnapshot = new TextSnapshot({
+            root: node,
+            idToNode: new Map(condition === 'uid' ? [] : [[node.id, node]]),
+            snapshotId: '1',
+            hasSelectedElement: false,
+            verbose: false,
+          });
+        }
+        await assert.rejects(mcpPage.getElementByUid(node.id), error => {
+          assert.ok(error instanceof Error);
+          if (condition === 'exception') {
+            assert.equal(error instanceof ElementLookupError, false);
+            assert.equal(error.cause, original);
+          } else {
+            assert.ok(error instanceof ElementLookupError);
+            assert.equal(
+              error.code,
+              condition === 'handle'
+                ? 'INTERACTION_UNAVAILABLE'
+                : 'INTERACTION_STALE_UID',
+            );
+          }
+          return true;
+        });
+      });
+    }
   });
 
   describe('getCssStylesForUid()', () => {

@@ -955,6 +955,118 @@ test('generation-bound errors keep typed status without leaking native content; 
   }
 });
 
+test('input reasons use only compatible typed evidence and never expose native markers', async () => {
+  const f = await fixture();
+  const pool = await f.pool();
+  try {
+    const listed = await pool.execute(
+      'host-root',
+      'list_pages',
+      {},
+      callContext(),
+    );
+    const generation = listed.details.structuredContent.agentBrowser.generation;
+    for (const tool of [
+      'click',
+      'fill',
+      'hover',
+      'fill_form',
+      'drag',
+      'upload_file',
+      'click_at',
+      'type_text',
+      'press_key',
+    ]) {
+      for (const code of [
+        'INTERACTION_TIMEOUT',
+        'INTERACTION_STALE_UID',
+        'INTERACTION_UNAVAILABLE',
+        'INTERACTION_OBSCURED',
+        'SECRET_UNKNOWN',
+        'WAIT_TIMEOUT',
+        'EVALUATE_SCRIPT_SYNTAX_ERROR',
+        'BROWSER_CALL_UNCERTAIN',
+        'BROWSER_GENERATION_MISMATCH',
+        undefined,
+      ]) {
+        let compatible = false;
+        if (code === 'INTERACTION_TIMEOUT') {
+          compatible = true;
+        } else if (
+          code === 'INTERACTION_STALE_UID' ||
+          code === 'INTERACTION_UNAVAILABLE'
+        ) {
+          compatible = [
+            'click',
+            'fill',
+            'hover',
+            'fill_form',
+            'drag',
+            'upload_file',
+          ].includes(tool);
+        } else if (code === 'INTERACTION_OBSCURED') {
+          compatible = ['click', 'hover', 'drag', 'upload_file'].includes(tool);
+        }
+        await f.control({
+          responseTool: tool,
+          response: {
+            isError: true,
+            content: [
+              {type: 'text', text: 'SECRET_NATIVE INTERACTION_STALE_UID'},
+            ],
+            structuredContent: {
+              errorCode: code,
+              uid: 'SECRET_UID',
+              value: 'SECRET_VALUE',
+              url: 'SECRET_URL',
+              stack: 'SECRET_STACK',
+            },
+          },
+        });
+        const bound = await pool.execute(
+          'host-root',
+          tool,
+          {pageId: 1, browserGeneration: generation},
+          callContext(),
+        );
+        const expectedCode =
+          compatible || code === 'BROWSER_CALL_UNCERTAIN' ? code : undefined;
+        assert.equal(
+          bound.details.structuredContent.errorCode,
+          expectedCode,
+          `${tool}/${code}`,
+        );
+        assert.doesNotMatch(JSON.stringify(bound), /SECRET_/);
+        if (compatible) {
+          assert.ok(
+            bound.content[0].text.startsWith(`${code}: `),
+            `${tool}/${code}`,
+          );
+          assert.doesNotMatch(
+            bound.content[0].text,
+            /caused|did not happen|not filled|retry/i,
+          );
+        } else if (expectedCode === undefined) {
+          assert.equal(
+            bound.content[0].text,
+            'BROWSER_SCENARIO_OPERATION_FAILED',
+          );
+        }
+        const direct = await pool.execute(
+          'host-root',
+          tool,
+          {pageId: 1},
+          callContext(),
+        );
+        assert.match(text(direct), /SECRET_NATIVE/);
+      }
+    }
+  } finally {
+    await pool.close();
+    await f.close();
+  }
+});
+
 test('only failed generation-bound evaluate_script syntax errors receive the safe hint', async () => {
   const f = await fixture();
   const pool = await f.pool();

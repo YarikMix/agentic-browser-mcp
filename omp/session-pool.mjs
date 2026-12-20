@@ -48,19 +48,24 @@ const setupCodes = new Set([
   'BROWSER_PROFILE_UNSUPPORTED',
   'BROWSER_BOOTSTRAP_FAILED',
 ]);
-const failure = code => ({
-  isError: true,
-  details: {structuredContent: {errorCode: code}},
-  content: [
-    {
-      type: 'text',
-      text:
-        code === 'TAB_LIST_REQUIRED'
-          ? 'TAB_LIST_REQUIRED: Call list_pages for a fresh page list before using page references.'
-          : code,
-    },
-  ],
-});
+const poolFailures = new WeakSet();
+const failure = code => {
+  const result = {
+    isError: true,
+    details: {structuredContent: {errorCode: code}},
+    content: [
+      {
+        type: 'text',
+        text:
+          code === 'TAB_LIST_REQUIRED'
+            ? 'TAB_LIST_REQUIRED: Call list_pages for a fresh page list before using page references.'
+            : code,
+      },
+    ],
+  };
+  poolFailures.add(result);
+  return result;
+};
 const fail = code => {
   throw Object.assign(new Error(code), {code});
 };
@@ -493,6 +498,60 @@ export async function readManagedProfile(home) {
   }
 }
 
+const uidInputTools = [
+  'click',
+  'hover',
+  'fill',
+  'fill_form',
+  'drag',
+  'upload_file',
+];
+const pointerInputTools = ['click', 'hover', 'drag', 'upload_file'];
+const rawInputTools = ['click_at', 'type_text', 'press_key'];
+const interactionHints = {
+  INTERACTION_TIMEOUT:
+    'The input operation timed out. Its outcome may be partial or unknown.',
+  INTERACTION_STALE_UID:
+    'The snapshot UID is unavailable or the element was observed detached. Capture a fresh snapshot before deciding what to do next.',
+  INTERACTION_UNAVAILABLE:
+    'The element handle is unavailable, or the element was observed disabled or invisible after failure. The operation may have partially completed.',
+  INTERACTION_OBSCURED:
+    'After the pointer failure, another element was observed at the target point. This does not establish the cause or outcome of the operation.',
+};
+
+function safeFailure(tool, code, trusted) {
+  let allowed = false;
+  if (code === 'INTERACTION_TIMEOUT') {
+    allowed = uidInputTools.includes(tool) || rawInputTools.includes(tool);
+  } else if (
+    code === 'INTERACTION_STALE_UID' ||
+    code === 'INTERACTION_UNAVAILABLE'
+  ) {
+    allowed = uidInputTools.includes(tool);
+  } else if (code === 'INTERACTION_OBSCURED') {
+    allowed = pointerInputTools.includes(tool);
+  }
+  if (allowed) {
+    return {code, text: `${code}: ${interactionHints[code]}`};
+  }
+  if (tool === 'evaluate_script' && code === 'EVALUATE_SCRIPT_SYNTAX_ERROR') {
+    return {
+      code,
+      text: 'EVALUATE_SCRIPT_SYNTAX_ERROR: Check JavaScript syntax and escaping. In JS Eval, use String.raw for regex backslashes.',
+    };
+  }
+  return {
+    code:
+      typeof code === 'string' &&
+      (trusted ||
+        code === 'BROWSER_CALL_UNCERTAIN' ||
+        (!uidInputTools.includes(tool) && !rawInputTools.includes(tool)))
+        ? code
+        : undefined,
+    text: 'BROWSER_SCENARIO_OPERATION_FAILED',
+  };
+}
+
 export class BrowserSessionPool {
   #config;
   #version;
@@ -552,24 +611,24 @@ export class BrowserSessionPool {
       callContext.generationBound &&
       (result.isError === true || result.details?.isError === true)
     ) {
-      // Eval сохраняет текст ошибок в statusEvents; сценарий получает только машинный статус.
-      const errorCode = result.details?.structuredContent?.errorCode;
+      // Eval получает только согласованный код и фиксированный текст, без данных страницы.
+      const failure = safeFailure(
+        toolName,
+        result.details?.structuredContent?.errorCode,
+        poolFailures.has(result),
+      );
       result = {
         isError: true,
         content: [
           {
             type: 'text',
-            text:
-              toolName === 'evaluate_script' &&
-              errorCode === 'EVALUATE_SCRIPT_SYNTAX_ERROR'
-                ? 'EVALUATE_SCRIPT_SYNTAX_ERROR: Check JavaScript syntax and escaping. In JS Eval, use String.raw for regex backslashes.'
-                : 'BROWSER_SCENARIO_OPERATION_FAILED',
+            text: failure.text,
           },
         ],
         details: {
           isError: true,
           structuredContent: {
-            ...(typeof errorCode === 'string' ? {errorCode} : {}),
+            ...(failure.code ? {errorCode: failure.code} : {}),
           },
         },
       };
