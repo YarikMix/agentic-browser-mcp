@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import net from 'node:net';
 import {test} from 'node:test';
 
-import {probeCdp, probePort} from '../cdp.mjs';
+import {probeCdp, probePort} from '../../../src/agentChrome/cdp.mjs';
 
 import {closedPort, httpService, tcpService} from './fixtures.mjs';
 
@@ -27,6 +27,8 @@ for (const host of ['localhost', '127.0.0.1', '[::1]']) {
     const result = await probeCdp({...options, browserUrl});
     assert.equal(result.available, true);
     assert.equal(result.refused, false);
+    assert.equal(result.webSocketUrl, `ws://127.0.0.1:${port}/devtools/browser/private-id`);
+    assert.doesNotMatch(JSON.stringify(result), /private-id/);
     assert.equal(result.check.status, 'ok');
     assert.equal(result.check.stage, 'cdp');
     assert.doesNotMatch(JSON.stringify(result.check), /private-id/);

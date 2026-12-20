@@ -42,7 +42,7 @@ function isChromeEndpoint(body, port) {
   }
   try {
     const websocket = new URL(version.webSocketDebuggerUrl);
-    return (
+    const valid =
       websocket.protocol === 'ws:' &&
       ['localhost', '127.0.0.1', '[::1]'].includes(websocket.hostname) &&
       Number(websocket.port || 80) === port &&
@@ -50,8 +50,12 @@ function isChromeEndpoint(body, port) {
       websocket.password === '' &&
       /^\/devtools\/browser\/[^/]+$/.test(websocket.pathname) &&
       websocket.search === '' &&
-      websocket.hash === ''
-    );
+      websocket.hash === '';
+    if (!valid) {
+      return false;
+    }
+    websocket.hostname = '127.0.0.1';
+    return websocket.href;
   } catch {
     return false;
   }
@@ -67,18 +71,23 @@ export async function probeCdp(options = {}) {
   return await new Promise(resolve => {
     let request;
     let settled = false;
-    const finish = (code, message, available = false) => {
+    const finish = (code, message, webSocketUrl = false) => {
       if (settled) {
         return;
       }
       settled = true;
       clearTimeout(deadline);
       request?.destroy();
-      resolve({
-        check: check('cdp', code, available ? 'ok' : 'failed', message),
-        available,
+      const result = {
+        check: check('cdp', code, webSocketUrl ? 'ok' : 'failed', message),
+        available: Boolean(webSocketUrl),
         refused: code === 'refused',
+      };
+      // Адрес доступен вызывающему коду, но не сериализуется в диагностический отчёт.
+      Object.defineProperty(result, 'webSocketUrl', {
+        value: webSocketUrl || null,
       });
+      resolve(result);
     };
     const deadline = setTimeout(
       () => finish('timeout', 'Истекло время ожидания CDP.'),
@@ -87,7 +96,10 @@ export async function probeCdp(options = {}) {
     try {
       request = http.get(target, {agent: false}, response => {
         if (response.statusCode !== 200) {
-          finish('http_error', 'Порт отвечает HTTP, но endpoint CDP недоступен.');
+          finish(
+            'http_error',
+            'Порт отвечает HTTP, но endpoint CDP недоступен.',
+          );
           response.destroy();
           return;
         }
@@ -102,16 +114,26 @@ export async function probeCdp(options = {}) {
           chunks.push(chunk);
         });
         response.on('error', () => {
-          finish('connection_error', 'Не удалось полностью получить ответ CDP.');
+          finish(
+            'connection_error',
+            'Не удалось полностью получить ответ CDP.',
+          );
         });
         response.on('end', () => {
           if (settled) {
             return;
           }
-          if (isChromeEndpoint(Buffer.concat(chunks).toString('utf8'), port)) {
-            finish('ready', 'CDP Chrome доступен.', true);
+          const webSocketUrl = isChromeEndpoint(
+            Buffer.concat(chunks).toString('utf8'),
+            port,
+          );
+          if (webSocketUrl) {
+            finish('ready', 'CDP Chrome доступен.', webSocketUrl);
           } else {
-            finish('invalid_response', 'Ответ не подтверждает endpoint CDP Chrome.');
+            finish(
+              'invalid_response',
+              'Ответ не подтверждает endpoint CDP Chrome.',
+            );
           }
         });
       });

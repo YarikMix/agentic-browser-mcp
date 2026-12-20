@@ -6,7 +6,7 @@ import {fileURLToPath} from 'node:url';
 
 import {runDoctor} from './doctor/doctor.mjs';
 import {renderJson, renderText} from './doctor/report.mjs';
-import {DoctorSystem} from './doctor/system.mjs';
+import {DoctorSystem} from '../src/agentChrome/system.mjs';
 
 const defaultRoot = fileURLToPath(new URL('../plugins/chrome-devtools', import.meta.url));
 const help = `Browser doctor — проверка CDP и нового диагностического MCP.

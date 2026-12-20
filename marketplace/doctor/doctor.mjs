@@ -1,17 +1,26 @@
 // Copyright 2026 Google LLC
 // SPDX-License-Identifier: Apache-2.0
 
-import {PROBE_DEFAULTS, probeCdp, probePort} from './cdp.mjs';
+import {PROBE_DEFAULTS, probeCdp, probePort} from '../../src/agentChrome/cdp.mjs';
 import {MCP_DEFAULTS, inspectPlugin, probeMcp} from './mcp.mjs';
-import {inspectRecovery, kickstart} from './recovery.mjs';
+import {assertAgentListener, inspectRecovery, kickstart} from '../../src/agentChrome/recovery.mjs';
 
 function repairCheck(code, status, message) {
   return {stage: 'repair', code: `repair_${code}`, status, message};
 }
 
+function needsAgentOwner(system, options) {
+  return system.platform() === 'darwin' && /^http:\/\/127\.0\.0\.1:9333\/?$/.test(options.browserUrl);
+}
+
 async function discovery(system, options) {
   const cdp = await probeCdp(options);
   const checks = [cdp.check];
+  if (cdp.available && needsAgentOwner(system, options)) {
+    const owner = await assertAgentListener(system);
+    checks.push(owner.check);
+    if (!owner.available) {cdp.available = false;}
+  }
   let port;
   let recovery;
   if (!cdp.available) {
@@ -99,6 +108,14 @@ export async function runDoctor({pluginRoot, repair = false}, {
     const cdp = await probeCdp({...probes, httpTimeoutMs: Math.max(1, Math.min(probes.httpTimeoutMs, deadline - performance.now()))});
     after.checks.push(cdp.check);
     if (cdp.available) {
+      if (needsAgentOwner(system, probes)) {
+        const owner = await assertAgentListener(system);
+        after.checks.push(owner.check);
+        if (!owner.available) {
+          report.repair.outcome = 'mcp-failed';
+          return report;
+        }
+      }
       const mcp = await probeMcp(pluginRoot, true, mcpSettings);
       after.checks.push(...mcp.checks);
       report.repair.outcome = mcp.ready ? 'recovered' : 'mcp-failed';

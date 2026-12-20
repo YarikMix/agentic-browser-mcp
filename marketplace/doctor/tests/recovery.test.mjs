@@ -2,13 +2,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from 'node:assert/strict';
-import {chmod, mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
-import {tmpdir} from 'node:os';
+import {chmod, mkdir, mkdtemp, rm, writeFile, symlink, realpath} from 'node:fs/promises';
+import {tmpdir, hostname} from 'node:os';
 import path from 'node:path';
 import {beforeEach, test} from 'node:test';
 
-import {inspectRecovery, kickstart} from '../recovery.mjs';
-import {DoctorSystem} from '../system.mjs';
+import {inspectRecovery, kickstart} from '../../../src/agentChrome/recovery.mjs';
+import {DoctorSystem} from '../../../src/agentChrome/system.mjs';
+
+import {agentSystem} from './fixtures.mjs';
 
 const home = '/Users/doctor test';
 const launcher = `${home}/bin/chrome-agents`;
@@ -43,6 +45,8 @@ let scenario;
 beforeEach(t => {
   system = new DoctorSystem();
   scenario = {};
+  agentSystem(t, system, home);
+  t.mock.method(system, 'processInfo', async () => null);
   t.mock.method(system, 'platform', () => scenario.platform ?? 'darwin');
   t.mock.method(system, 'uid', () => scenario.uid === undefined ? 501 : scenario.uid);
   t.mock.method(system, 'home', () => home);
@@ -62,7 +66,7 @@ test('eligible stopped job requires exact bounded commands and never executes ki
   assert.deepEqual(system.run.mock.calls.map(call => call.arguments), [
     ['/usr/bin/plutil', ['-convert', 'json', '-o', '-', plistPath], {timeoutMs: 2000, maxBytes: 65536}],
     ['/bin/launchctl', ['print', target], {timeoutMs: 2000, maxBytes: 65536}],
-    ['/usr/bin/pgrep', ['-f', '/Applications/Google Chrome Beta\\.app/Contents/MacOS/Google Chrome Beta'], {timeoutMs: 2000, maxBytes: 65536}],
+    ['/usr/bin/pgrep', ['-f', '^/Applications/Google Chrome Beta\\.app/Contents/MacOS/Google Chrome Beta( |$)'], {timeoutMs: 2000, maxBytes: 65536}],
   ]);
   assert.deepEqual(system.isExecutable.mock.calls[0].arguments, [launcher]);
 });
@@ -87,9 +91,12 @@ for (const [name, fixtureScenario, code] of [
   ['extra arguments', {plist: {ProgramArguments: [launcher, '--extra']}}, 'recovery_plist_unsafe'],
   ['different launcher', {plist: {ProgramArguments: ['/tmp/other']}}, 'recovery_plist_unsafe'],
   ['alternative Program', {plist: {Program: launcher}}, 'recovery_plist_unsafe'],
+  ['substituted filesystem root', {plist: {RootDirectory: '/tmp/SECRET'}}, 'recovery_plist_unsafe'],
   ['missing AbandonProcessGroup', {plist: {AbandonProcessGroup: undefined}}, 'recovery_plist_unsafe'],
   ['false AbandonProcessGroup', {plist: {AbandonProcessGroup: false}}, 'recovery_plist_unsafe'],
   ['plist override', {plist: {EnvironmentVariables: {CHROME_AGENTS_PORT: '9334'}}}, 'recovery_plist_unsafe'],
+  ['shell startup override', {plist: {EnvironmentVariables: {BASH_ENV: '/tmp/SECRET'}}}, 'recovery_plist_unsafe'],
+  ['home override', {plist: {EnvironmentVariables: {HOME: '/tmp/SECRET'}}}, 'recovery_plist_unsafe'],
   ['invalid plist environment', {plist: {EnvironmentVariables: []}}, 'recovery_plist_unsafe'],
   ['unloaded job', {launchctl: result('SECRET missing', 113)}, 'recovery_job_unknown'],
   ['print timeout', {launchctl: {...result(), timedOut: true}}, 'recovery_job_unknown'],
@@ -97,6 +104,7 @@ for (const [name, fixtureScenario, code] of [
   ['different target', {job: job.replace(target, 'gui/502/other')}, 'recovery_job_unsafe'],
   ['different loaded plist', {job: job.replace(plistPath, '/tmp/other.plist')}, 'recovery_job_unsafe'],
   ['different loaded program', {job: job.replace(`program = ${launcher}`, 'program = /tmp/other')}, 'recovery_job_unsafe'],
+  ['loaded root override', {job: job.replace('type = LaunchAgent', 'root directory = /tmp/SECRET')}, 'recovery_job_unsafe'],
   ['different loaded argument', {job: job.replace(`  ${launcher}`, '  /tmp/other')}, 'recovery_job_unsafe'],
   ['extra loaded argument', {job: job.replace(`  ${launcher}`, `  ${launcher}\n  --extra`)}, 'recovery_job_unsafe'],
   ['running launcher', {job: job.replace('not running', 'running')}, 'recovery_job_running'],
@@ -124,6 +132,51 @@ for (const [name, fixtureScenario, code] of [
     assert.equal(JSON.stringify(inspected).includes('SECRET'), false);
     assert.equal(JSON.stringify(inspected).includes('12345'), false);
     assert.equal(system.run.mock.calls.some(call => call.arguments[1][0] === 'kickstart'), false);
+  });
+}
+
+for (const [name, directory, expected] of [
+  ['other profile with spaces', `${home}/other profile`, true],
+  ['same profile', `${home}/chrome-agents`, false],
+  ['prefix trick', `${home}/chrome-agents-other`, true],
+]) {
+  test(`recovery distinguishes ${name}`, async t => {
+    scenario.pgrep = result('123\n');
+    const executable = '/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta';
+    t.mock.method(system, 'processInfo', async () => ({uid: 501, executable,
+      command: `${executable} --remote-debugging-port=9333 --user-data-dir=${directory} --enable-features=WebMCP`}));
+    const inspected = await inspectRecovery(system);
+    assert.equal(inspected.eligible, expected);
+    assert.equal(inspected.inProgress, !expected);
+  });
+}
+
+test('a matching live SingletonLock means wait, not forbidden or relaunch', async t => {
+  scenario.pgrep = result('123\n');
+  const executable = '/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta';
+  t.mock.method(system, 'processInfo', async () => ({uid: 501, executable,
+    command: `${executable} --remote-debugging-port=9333 --user-data-dir=${home}/chrome-agents`}));
+  t.mock.method(system, 'profileLock', async () => ({local: true, pid: 123}));
+  const inspected = await inspectRecovery(system);
+  assert.equal(inspected.eligible, false);
+  assert.equal(inspected.inProgress, true);
+});
+
+test('canonical aliases of the agent profile cannot permit relaunch', async t => {
+  scenario.pgrep = result('123\n');
+  const executable = '/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta';
+  t.mock.method(system, 'canonicalPath', async () => `${home}/chrome-agents`);
+  t.mock.method(system, 'processInfo', async () => ({uid: 501, executable,
+    command: `${executable} --user-data-dir=/tmp/alias`}));
+  assert.equal((await inspectRecovery(system)).eligible, false);
+});
+
+for (const lock of [{local: true, pid: 123}, {local: false, pid: 123}, {local: false, pid: null}]) {
+  test('unconfirmed SingletonLock never permits launch', async t => {
+    t.mock.method(system, 'profileLock', async () => lock);
+    const inspected = await inspectRecovery(system);
+    assert.equal(inspected.eligible, false);
+    assert.equal(inspected.inProgress, false);
   });
 }
 
@@ -188,7 +241,7 @@ test('DoctorSystem passes literal arguments without shell and returns no stderr'
 });
 
 test('DoctorSystem checks executable regular files and rejects directories or unavailable paths', async t => {
-  const directory = await mkdtemp(path.join(tmpdir(), 'doctor executable '));
+  const directory = await realpath(await mkdtemp(path.join(tmpdir(), 'doctor executable ')));
   t.after(() => rm(directory, {force: true, recursive: true}));
   const file = path.join(directory, 'launcher');
   const subdirectory = path.join(directory, 'directory');
@@ -200,4 +253,14 @@ test('DoctorSystem checks executable regular files and rejects directories or un
   assert.equal(await actualSystem.isExecutable(file), true);
   assert.equal(await actualSystem.isExecutable(subdirectory), false);
   assert.equal(await actualSystem.isExecutable(path.join(directory, 'missing')), false);
+  assert.equal(await actualSystem.isTrustedFile(file, true), true);
+  const link = path.join(directory, 'link');
+  await symlink(file, link);
+  assert.equal(await actualSystem.isTrustedFile(link, true), false);
+  await chmod(file, 0o722);
+  assert.equal(await actualSystem.isTrustedFile(file, true), false);
+  const profileDirectory = path.join(directory, 'profile');
+  await mkdir(profileDirectory);
+  await symlink(`${hostname()}-123`, path.join(profileDirectory, 'SingletonLock'));
+  assert.deepEqual(await actualSystem.profileLock(profileDirectory), {local: true, pid: 123});
 });

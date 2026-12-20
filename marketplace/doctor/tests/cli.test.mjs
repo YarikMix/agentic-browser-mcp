@@ -9,11 +9,11 @@ import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 
 import {main, parseArgs} from '../../doctor.mjs';
-import {kickstart} from '../recovery.mjs';
+import {kickstart} from '../../../src/agentChrome/recovery.mjs';
 import {renderJson, renderText} from '../report.mjs';
-import {DoctorSystem} from '../system.mjs';
+import {DoctorSystem} from '../../../src/agentChrome/system.mjs';
 
-import {deferredService, httpService, stdioPlugin} from './fixtures.mjs';
+import {agentSystem, listenerOutput, deferredService, httpService, stdioPlugin} from './fixtures.mjs';
 
 const cli = fileURLToPath(new URL('../../doctor.mjs', import.meta.url));
 const defaultRoot = fileURLToPath(new URL('../../../plugins/chrome-devtools', import.meta.url));
@@ -164,7 +164,11 @@ for (const broken of [false, true]) {
     const service = await httpService(t, discovery);
     const plugin = await stdioPlugin(t, broken ? {overflow: 'stderr'} : {callResult: {content: [{type: 'text', text: 'SECRET_TOKEN https://private.example/page'}]}});
     const system = new DoctorSystem();
-    t.mock.method(system, 'run', () => assert.fail('healthy CDP needs no system command'));
+    agentSystem(t, system, '/fixture');
+    t.mock.method(system, 'platform', () => 'darwin');
+    t.mock.method(system, 'uid', () => 501);
+    t.mock.method(system, 'home', () => '/fixture');
+    t.mock.method(system, 'run', async file => {assert.equal(file, '/usr/sbin/lsof'); return listenerOutput;});
     const io = capture();
     const code = await main(['--json', '--plugin-root', plugin.root], {...io, doctorOptions: internalOptions(system, service.browserUrl)});
     const result = JSON.parse(io.stdout.join(''));
@@ -192,9 +196,11 @@ for (const json of [false, true]) {
     t.mock.method(system, 'uid', () => 501);
     t.mock.method(system, 'home', () => home);
     t.mock.method(system, 'isExecutable', async () => true);
+    agentSystem(t, system, home);
     const commands = [];
     t.mock.method(system, 'run', async (file, args) => {
       commands.push([file, args]);
+      if (file === '/usr/sbin/lsof') {return listenerOutput;}
       if (file === '/usr/bin/plutil') {return output(JSON.stringify({Label: 'local.chrome-agents', ProgramArguments: [launcher], AbandonProcessGroup: true}));}
       if (file === '/usr/bin/pgrep') {return output('', 1);}
       if (file === '/bin/launchctl' && args[0] === 'print') {return output(`${target} = {

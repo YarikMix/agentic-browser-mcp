@@ -7,6 +7,17 @@ import net from 'node:net';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 
+export function agentSystem(t, system, home) {
+  const executable = '/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta';
+  t.mock.method(system, 'isTrustedFile', async (file, executable) => !executable || await system.isExecutable(file));
+  t.mock.method(system, 'canonicalPath', async file => file);
+  t.mock.method(system, 'profileLock', async () => null);
+  t.mock.method(system, 'processInfo', async () => ({uid: 501, executable,
+    command: `${executable} --remote-debugging-port=9333 --user-data-dir=${home}/chrome-agents --enable-features=WebMCP`}));
+}
+
+export const listenerOutput = {code: 0, stdout: 'p123\ncGoogle Chrome Beta\nu501\nf59\nn127.0.0.1:9333\n', failed: false, timedOut: false};
+
 async function listen(t, server) {
   const sockets = new Set();
   server.on('connection', socket => {

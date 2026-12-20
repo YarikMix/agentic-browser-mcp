@@ -7,9 +7,9 @@ import path from 'node:path';
 import {beforeEach, test} from 'node:test';
 
 import {runDoctor} from '../doctor.mjs';
-import {DoctorSystem} from '../system.mjs';
+import {DoctorSystem} from '../../../src/agentChrome/system.mjs';
 
-import {closedPort, deferredService, httpService, stdioPlugin} from './fixtures.mjs';
+import {agentSystem, listenerOutput, closedPort, deferredService, httpService, stdioPlugin} from './fixtures.mjs';
 
 const home = '/Users/doctor test';
 const launcher = `${home}/bin/chrome-agents`;
@@ -31,11 +31,13 @@ let scenario;
 beforeEach(t => {
   system = new DoctorSystem();
   scenario = {};
+  agentSystem(t, system, home);
   t.mock.method(system, 'platform', () => 'darwin');
   t.mock.method(system, 'uid', () => 501);
   t.mock.method(system, 'home', () => home);
   t.mock.method(system, 'isExecutable', async () => true);
   t.mock.method(system, 'run', async (file, args) => {
+    if (file === '/usr/sbin/lsof') {return scenario.listener ?? listenerOutput;}
     if (file === '/usr/bin/plutil') {return output(JSON.stringify({Label: 'local.chrome-agents', ProgramArguments: [launcher], AbandonProcessGroup: true}));}
     if (file === '/usr/bin/pgrep') {return scenario.processes?.shift() ?? output('', 1);}
     if (file === '/bin/launchctl' && args[0] === 'print') {return scenario.jobs?.shift() ?? output(stopped);}
@@ -87,7 +89,7 @@ for (const repair of [false, true]) {
     assert.equal(report.target.version, '1.2.3-test');
     assert.equal(report.schemaVersion, 1);
     assert.deepEqual(report.repair, {requested: repair, attempted: false, outcome: repair ? 'not-needed' : 'not-requested'});
-    assert.equal(system.run.mock.calls.length, 0);
+    assert.ok(system.run.mock.calls.every(call => call.arguments[0] === '/usr/sbin/lsof'));
     assert.ok(checks(report).some(check => check.code === 'mcp_call_ok'));
     assert.equal(JSON.stringify(report).includes('SECRET_PAGE'), false);
   });
@@ -106,7 +108,7 @@ test('isolated discovery endpoint also controls MCP without a separate endpoint 
   assert.equal(report.exitCode, 0);
   assert.equal(requests, 1);
   assert.deepEqual((await plugin.read('startup.json')).argv.slice(0, 2), ['--browserUrl', cdp.browserUrl]);
-  assert.equal(system.run.mock.calls.length, 0);
+  assert.ok(system.run.mock.calls.every(call => call.arguments[0] === '/usr/sbin/lsof'));
 });
 
 test('healthy CDP and failed MCP never kickstart', async t => {
@@ -115,7 +117,7 @@ test('healthy CDP and failed MCP never kickstart', async t => {
   const report = await runDoctor({pluginRoot: plugin.root, repair: true}, options(cdp.browserUrl));
   assert.equal(report.exitCode, 1);
   assert.ok(checks(report).some(check => check.code === 'mcp_call_error'));
-  assert.equal(system.run.mock.calls.length, 0);
+  assert.ok(system.run.mock.calls.every(call => call.arguments[0] === '/usr/sbin/lsof'));
 });
 
 test('preserves independent initial CDP and MCP failures without repair', async t => {
