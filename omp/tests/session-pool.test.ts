@@ -352,7 +352,7 @@ test('readiness timeout and delayed release preserve pre-expiry fencing without 
     const first = assert.rejects(
       f.run({
         clock,
-        readinessMs: 5,
+        readinessMs: 100,
         locks: {
           async tryAcquire(key: string) {
             const lease = await f.locks.tryAcquire(key);
@@ -371,7 +371,7 @@ test('readiness timeout and delayed release preserve pre-expiry fencing without 
     );
     f.release.resolve();
     await releasing.promise;
-    timestamp += 4000000n;
+    timestamp += 80000000n;
     const overlapping = assert.rejects(
       f.run({
         clock,
@@ -386,9 +386,9 @@ test('readiness timeout and delayed release preserve pre-expiry fencing without 
       /AGENT_CHROME_TIMEOUT/,
     );
     await acquiring.promise;
-    timestamp += 2000000n;
+    timestamp += 40000000n;
     await assert.rejects(
-      f.run({clock, readinessMs: 5}),
+      f.run({clock, readinessMs: 100}),
       /AGENT_CHROME_TIMEOUT/,
     );
     assert.equal(f.kicks, 1);
@@ -398,7 +398,7 @@ test('readiness timeout and delayed release preserve pre-expiry fencing without 
     await overlapping;
     assert.equal(f.kicks, 1);
     await assert.rejects(
-      f.run({clock, readinessMs: 5}),
+      f.run({clock, readinessMs: 100}),
       /AGENT_CHROME_TIMEOUT/,
     );
     assert.equal(f.kicks, 2);

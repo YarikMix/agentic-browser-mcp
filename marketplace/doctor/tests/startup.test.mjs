@@ -205,6 +205,28 @@ test('expiry during launch-fence publication prevents a late kickstart', async t
   assert.equal(f.kicks().length, 0);
 });
 
+test('publication consumes the fixed wave budget before readiness verification', async t => {
+  let elapsed = 0;
+  let f;
+  f = await startupFixture(t, {
+    kickstart: async () => {
+      assert.equal(elapsed, 9000);
+      await f.start();
+      return result();
+    },
+    onListener: async () => {elapsed = 10001;},
+  });
+  t.mock.method(performance, 'now', () => elapsed);
+  const write = f.files.write;
+  f.files.write = async (...args) => {await write(...args); elapsed = 9000;};
+  await assert.rejects(f.run({
+    deadline: 30000,
+    readinessMs: 10000,
+    clock: () => BigInt(elapsed) * 1000000n,
+  }), /AGENT_CHROME_TIMEOUT/);
+  assert.equal(f.kicks().length, 1);
+});
+
 test('unsafe coordination record refuses without repairing it', async t => {
   const f = await startupFixture(t);
   await f.files.write('', {finishedAt: 'PRIVATE_CORRUPT'});

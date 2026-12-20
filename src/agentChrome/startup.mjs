@@ -195,15 +195,12 @@ export async function ensureAgentChrome({
       fail(reason && /^[A-Z_]+$/.test(reason) ? reason : 'RECOVERY_UNSAFE');
     }
     active();
+    const scheduledTime = performance.now();
+    limit = Math.min(limit, scheduledTime + Math.min(10000, readinessMs));
     const scheduledAt = clock();
     const expiresAt =
       scheduledAt +
-      BigInt(
-        Math.ceil(
-          Math.max(0, Math.min(10000, readinessMs, limit - performance.now())) *
-            1000000,
-        ),
-      );
+      BigInt(Math.ceil(Math.max(0, limit - scheduledTime) * 1000000));
     // Публикуем фиксированную границу ДО команды: медленные запись и release её не сдвигают.
     await files.write(location, {
       scheduledAt: String(scheduledAt),
@@ -217,7 +214,6 @@ export async function ensureAgentChrome({
     if (clock() >= expiresAt) {
       fail('TIMEOUT');
     }
-    limit = Math.min(limit, performance.now() + readinessMs);
     const launched = await kickstart(guarded, recovery.target);
     active();
     if (launched.status !== 'ok') {
