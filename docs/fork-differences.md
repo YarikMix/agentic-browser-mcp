@@ -276,6 +276,18 @@ CrUX «не запрошен» отличается от «нет данных»
   [bootstrap](../src/index.ts), [daemon](../src/daemon/).
   Обвязка: [release modules](../marketplace/lib/),
   [stable launcher](../marketplace/stable-run.sh), [builder](../marketplace/update.sh).
+  При новом native stdio attach на macOS к точному `http://127.0.0.1:9333`
+  отсутствующий агентский Chrome Beta запускается штатным LaunchAgent один раз.
+  Уже готовый общий браузер доступен агентам одновременно; lease защищает только
+  холодный запуск. Проверяются фактический исполняемый файл, UID, профиль/lock и
+  локальный CDP; Puppeteer получает проверенный WS без повторного HTTP discovery.
+  Чужой listener, неизвестный профиль/job, отмена или deadline запрещают запуск.
+  Ожидание готовности ограничено 10 секундами и исходным deadline; перекрывающиеся
+  запросы, начавшиеся до фиксированной границы волны запуска, не повторяют
+  неудачный запуск даже при позднем получении lease. После раннего отказа новый
+  запуск возможен только для запроса, начавшегося после границы; готовый Chrome
+  используется сразу. Старт TUI, discovery, version и browserless
+  tools не проверяют и не запускают Chrome. CLI/daemon и другие endpoints не меняются.
 - `get_server_version` возвращает identity вызванного процесса без Chrome,
   в полном и slim режимах. Development не маскируется под release.
   `server/package.json` сохраняет `version:1.17.0`, `omp/package.json` имеет
@@ -380,7 +392,10 @@ CrUX «не запрошен» отличается от «нет данных»
   собственная автоматическая активация; host-added tools остаются.
   Для исходников (`src/cli.ts`) и npm (`dist/cli.js`) путь запуска должен
   совпасть с объявленным самим CLI через `workerHostEntry()`. Плагин не ищет
-  пакет SDK через Bun при старте. Одного имени файла для активации недостаточно.
+  пакет SDK через Bun при старте. Упакованный standalone сохраняет пару `omp` +
+  `omp-{darwin|linux|windows}-{arm64|x64}` (с необязательным `.exe` у точки входа)
+  и принимает dev-пару только `omp-dev` + `omp`; обе требуют `$bunfs` в пути
+  точки входа. Одного имени файла для активации недостаточно.
   Проверки: [CLI и ограничения](../omp/tests/extension.test.ts).
   Явно выданный одиночный tool не требует version grant. Матрица SDK/standalone —
   **19.5.0**, не version gate. Private client-sessions и ключи сохраняются.

@@ -50,7 +50,9 @@ if (requireVersion) {
       fs.readdirSync(directory).sort().join(',') === OMP_RUNTIME_FILES.join(','),
     ]);
     staticChecks.push(['production session-state helper',
-      regular(path.join(PLUGIN, 'server/out/Default/gen/src/ownership/session-state.mjs')),
+      regular(path.join(PLUGIN, 'server/out/Default/gen/src/ownership/session-state.mjs')) &&
+      ['startup', 'cdp', 'recovery', 'system'].every(name =>
+        regular(path.join(PLUGIN, `server/out/Default/gen/src/agentChrome/${name}.mjs`))),
     ]);
   } catch {
     staticChecks.push(['OMP host assets and production session-state helper', false]);

@@ -82,6 +82,17 @@ async function snapshot(root: string): Promise<Record<string, string>> {
   return entries;
 }
 
+async function startupModules(plugin: string) {
+  const directory = path.join(plugin, 'server/out/Default/gen/src/agentChrome');
+  await fs.mkdir(directory, {recursive: true});
+  for (const module of ['startup', 'cdp', 'recovery', 'system']) {
+    await fs.cp(
+      path.join(workspace, `src/agentChrome/${module}.mjs`),
+      path.join(directory, `${module}.mjs`),
+    );
+  }
+}
+
 async function installerFixture(
   timeout?: number,
   version = '1.16.0-y.1234567',
@@ -102,6 +113,9 @@ async function installerFixture(
       ? 'server/out/Default/gen/skills/agent-browser/scripts'
       : 'server/out/Default/gen/src/ownership',
   );
+  if (!legacy) {
+    await startupModules(f.plugin);
+  }
   await fs.mkdir(ownership, {recursive: true});
   await fs.cp(
     path.join(workspace, 'src/ownership/session-state.mjs'),
@@ -221,6 +235,7 @@ async function retentionFixture(webMcpProfile = true) {
         candidate.plugin,
         'server/out/Default/gen/src/ownership',
       );
+      await startupModules(candidate.plugin);
       await fs.mkdir(ownership, {recursive: true});
       await fs.cp(
         path.join(workspace, 'src/ownership/session-state.mjs'),
@@ -993,6 +1008,42 @@ test('catalog public projection validates private capabilities and rejects unser
   );
 });
 
+for (const module of ['startup', 'cdp', 'recovery', 'system']) {
+  test(`candidate missing ${module} startup module cannot activate`, async () => {
+    const f = await installerFixture();
+    const next = await installation('release', '1.17.0-y.1234567');
+    try {
+      await startupModules(next.plugin);
+      const ownership = path.join(
+        next.plugin,
+        'server/out/Default/gen/src/ownership',
+      );
+      await fs.mkdir(ownership, {recursive: true});
+      await fs.cp(
+        path.join(workspace, 'src/ownership/session-state.mjs'),
+        path.join(ownership, 'session-state.mjs'),
+      );
+      await fs.rm(
+        path.join(
+          next.plugin,
+          `server/out/Default/gen/src/agentChrome/${module}.mjs`,
+        ),
+      );
+      const {installOmpBrowser} = await f.installer();
+      await assert.rejects(
+        installOmpBrowser(
+          {pluginDir: next.plugin, apply: true},
+          f.dependencies,
+        ),
+      );
+      assert.equal(f.links.length, 0);
+    } finally {
+      await next.cleanup();
+      await f.cleanup();
+    }
+  });
+}
+
 test('interrupted catalog publication preserves current and explicit apply recovers', async () => {
   const f = await installerFixture();
   const next = await installation('release', '1.17.0-y.1234567');
@@ -1001,6 +1052,7 @@ test('interrupted catalog publication preserves current and explicit apply recov
       next.plugin,
       'server/out/Default/gen/src/ownership',
     );
+    await startupModules(next.plugin);
     await fs.mkdir(ownership, {recursive: true});
     await fs.cp(
       path.join(workspace, 'src/ownership/session-state.mjs'),
@@ -1062,6 +1114,7 @@ for (const mode of [
         next.plugin,
         'server/out/Default/gen/src/ownership',
       );
+      await startupModules(next.plugin);
       await fs.mkdir(ownership, {recursive: true});
       await fs.cp(
         path.join(workspace, 'src/ownership/session-state.mjs'),
@@ -1450,6 +1503,15 @@ async function upgradeAndRollback(
   try {
     const previous = f.prior;
     await assert.rejects(
+      fs.lstat(
+        path.join(
+          previous.directory,
+          'server/out/Default/gen/src/agentChrome/startup.mjs',
+        ),
+      ),
+      {code: 'ENOENT'},
+    );
+    await assert.rejects(
       fs.lstat(path.join(previous.directory, 'omp/catalog.mjs')),
       {code: 'ENOENT'},
     );
@@ -1497,6 +1559,7 @@ async function upgradeAndRollback(
       next.plugin,
       'server/out/Default/gen/src/ownership',
     );
+    await startupModules(next.plugin);
     await fs.mkdir(ownership, {recursive: true});
     await fs.cp(
       path.join(workspace, 'src/ownership/session-state.mjs'),
@@ -1622,6 +1685,7 @@ for (const damage of [
         path.join(workspace, 'src/ownership/session-state.mjs'),
         helper,
       );
+      await startupModules(next.plugin);
       const {installOmpBrowser} = await f.installer();
       assert.equal(
         (await installOmpBrowser({pluginDir: next.plugin}, f.dependencies))

@@ -57,10 +57,15 @@ export {sdk};
 export interface Trace {
   pid: number;
   event?: string;
+  marker?: string;
   name?: string;
   method?: string;
   conversationId?: string;
   params?: {name?: string; arguments?: Record<string, unknown>};
+}
+
+export async function fixtureDirectory(prefix: string) {
+  return await mkdtemp(path.join(testRoot, prefix));
 }
 
 export async function fixture() {

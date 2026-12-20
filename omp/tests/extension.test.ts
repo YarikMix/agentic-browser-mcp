@@ -559,135 +559,147 @@ test('cold CLI exposes only version and preserves host tools through awaited act
   }
 });
 
-test('source CLI exposes browser tools on the model request immediately following version', async () => {
-  const f = await nativePluginFixture();
-  const versionName = native.createMCPToolName(
-    'chrome-devtools',
-    'get_server_version',
-  );
-  const listName = native.createMCPToolName('chrome-devtools', 'list_pages');
-  const clickName = native.createMCPToolName('chrome-devtools', 'click2');
-  const requests: Array<{
-    tools: string[];
-    ended: number;
-    errors: string[];
-    versionCompleted: boolean;
-  }> = [];
-  let ended = 0;
-  const host = await agentFixture(context => {
-    requests.push({
-      tools: (context.tools ?? []).map(tool => tool.name),
-      ended,
-      versionCompleted: context.messages.some(
-        message =>
-          message.role === 'toolResult' &&
-          message.toolName === versionName &&
-          !message.isError,
-      ),
-      errors: context.messages.flatMap(message =>
-        message.role === 'toolResult' && message.isError
-          ? [JSON.stringify(message.content)]
-          : [],
-      ),
-    });
-    if (requests.length === 1) {
-      return [
-        {
-          type: 'toolCall',
-          id: 'loop-version',
-          name: versionName,
-          arguments: {},
-        },
-      ];
-    }
-    if (requests.length === 2) {
-      return [
-        {
-          type: 'toolCall',
-          id: 'loop-list',
-          name: listName,
-          arguments: {ownership: 'mine'},
-        },
-      ];
-    }
-    return [{type: 'text', text: 'Fixture complete.'}];
-  });
-  const argv = process.argv;
-  const hostEntry = spyOn(utils, 'workerHostEntry');
-  process.argv = [
-    process.execPath,
-    fileURLToPath(
-      new URL(
-        '../src/cli.ts',
-        import.meta.resolve('@oh-my-pi/pi-coding-agent'),
-      ),
-    ),
-  ];
-  hostEntry.mockReturnValue(process.argv[1]);
-  try {
-    const {session} = await sdk.createAgentSession({
-      ...host.options,
-      additionalExtensionPaths: [f.entry],
-    });
-    const unsubscribe = session.subscribe(event => {
-      if (event.type === 'agent_end') {
-        ended++;
-      }
-    });
-    try {
-      await startHost(session, 'tui');
-      assert.deepEqual(await f.trace(), []);
-      await session.prompt('Check the isolated agent browser.');
-      assert.equal(requests.length, 3);
-      assert.deepEqual(
-        requests[0].tools.filter(name =>
-          name.startsWith('mcp__chrome_devtools_'),
+for (const packedHost of [
+  undefined,
+  {exe: '/fixture/bin/omp', entry: '/$bunfs/root/omp-darwin-arm64'},
+  {exe: '/fixture/bin/omp-dev', entry: '/$bunfs/root/omp'},
+]) {
+  test(`${packedHost?.exe ?? 'source CLI'} exposes browser tools on the model request immediately following version`, async () => {
+    const f = await nativePluginFixture();
+    const versionName = native.createMCPToolName(
+      'chrome-devtools',
+      'get_server_version',
+    );
+    const listName = native.createMCPToolName('chrome-devtools', 'list_pages');
+    const clickName = native.createMCPToolName('chrome-devtools', 'click2');
+    const requests: Array<{
+      tools: string[];
+      ended: number;
+      errors: string[];
+      versionCompleted: boolean;
+    }> = [];
+    let ended = 0;
+    const host = await agentFixture(context => {
+      requests.push({
+        tools: (context.tools ?? []).map(tool => tool.name),
+        ended,
+        versionCompleted: context.messages.some(
+          message =>
+            message.role === 'toolResult' &&
+            message.toolName === versionName &&
+            !message.isError,
         ),
-        [versionName],
-      );
-      assert.equal(requests[1].ended, 0);
-      assert.deepEqual(requests[1].errors, []);
-      assert.equal(requests[1].versionCompleted, true);
-      assert.ok(requests[1].tools.includes(listName));
-      assert.ok(requests[1].tools.includes(clickName));
-      assert.equal(requests[2].ended, 0);
-      assert.deepEqual(requests[2].errors, []);
-      const trace = await f.trace();
-      assert.equal(
-        trace.filter(entry => entry.params?.name === 'get_server_version')
-          .length,
-        2,
-      );
-      assert.equal(
-        trace.filter(entry => entry.params?.arguments?.action === 'bootstrap')
-          .length,
-        1,
-      );
-      assert.equal(
-        trace.filter(
-          entry => entry.event === 'effect' && entry.name === 'list_pages',
-        ).length,
-        1,
-      );
-      assert.equal(
-        new Set(
-          trace
-            .filter(entry => entry.method === 'tools/call')
-            .map(entry => entry.pid),
-        ).size,
-        1,
-      );
-    } finally {
-      unsubscribe();
-      await session.dispose();
+        errors: context.messages.flatMap(message =>
+          message.role === 'toolResult' && message.isError
+            ? [JSON.stringify(message.content)]
+            : [],
+        ),
+      });
+      if (requests.length === 1) {
+        return [
+          {
+            type: 'toolCall',
+            id: 'loop-version',
+            name: versionName,
+            arguments: {},
+          },
+        ];
+      }
+      if (requests.length === 2) {
+        return [
+          {
+            type: 'toolCall',
+            id: 'loop-list',
+            name: listName,
+            arguments: {ownership: 'mine'},
+          },
+        ];
+      }
+      return [{type: 'text', text: 'Fixture complete.'}];
+    });
+    const argv = process.argv;
+    const hostEntry = spyOn(utils, 'workerHostEntry');
+    process.argv = [
+      process.execPath,
+      fileURLToPath(
+        new URL(
+          '../src/cli.ts',
+          import.meta.resolve('@oh-my-pi/pi-coding-agent'),
+        ),
+      ),
+    ];
+    const execPath = process.execPath;
+    if (packedHost) {
+      process.execPath = packedHost.exe;
+      process.argv = [packedHost.exe, packedHost.entry];
     }
-  } finally {
-    hostEntry.mockRestore();
-    process.argv = argv;
-    await host.close();
-    await f.close();
-  }
-});
+    hostEntry.mockReturnValue(process.argv[1]);
+    try {
+      const {session} = await sdk.createAgentSession({
+        ...host.options,
+        additionalExtensionPaths: [f.entry],
+      });
+      const unsubscribe = session.subscribe(event => {
+        if (event.type === 'agent_end') {
+          ended++;
+        }
+      });
+      try {
+        await startHost(session, 'tui');
+        assert.deepEqual(await f.trace(), []);
+        await session.prompt('Check the isolated agent browser.');
+        assert.equal(requests.length, 3);
+        assert.deepEqual(
+          requests[0].tools.filter(name =>
+            name.startsWith('mcp__chrome_devtools_'),
+          ),
+          [versionName],
+        );
+        assert.equal(requests[1].ended, 0);
+        assert.deepEqual(requests[1].errors, []);
+        assert.equal(requests[1].versionCompleted, true);
+        assert.ok(requests[1].tools.includes(listName));
+        assert.ok(requests[1].tools.includes(clickName));
+        assert.equal(requests[2].ended, 0);
+        assert.deepEqual(requests[2].errors, []);
+        const trace = await f.trace();
+        assert.equal(
+          trace.filter(entry => entry.params?.name === 'get_server_version')
+            .length,
+          2,
+        );
+        assert.equal(
+          trace.filter(entry => entry.params?.arguments?.action === 'bootstrap')
+            .length,
+          1,
+        );
+        assert.equal(
+          trace.filter(
+            entry => entry.event === 'effect' && entry.name === 'list_pages',
+          ).length,
+          1,
+        );
+        assert.equal(
+          new Set(
+            trace
+              .filter(entry => entry.method === 'tools/call')
+              .map(entry => entry.pid),
+          ).size,
+          1,
+        );
+      } finally {
+        unsubscribe();
+        await session.dispose();
+      }
+    } finally {
+      hostEntry.mockRestore();
+      process.argv = argv;
+      process.execPath = execPath;
+      await host.close();
+      await f.close();
+    }
+  });
+}
 
 test('switch during version does not activate successor and shutdown drains the old actor', async () => {
   const f = await nativePluginFixture();
@@ -848,6 +860,9 @@ test('CLI restrictions, no-tools and host-restricted activation never enable nei
     'get_server_version',
   );
   const clickName = native.createMCPToolName('chrome-devtools', 'click2');
+  const execPath = process.execPath;
+  const dev = '/fixture/bin/omp-dev';
+  const packed = '/$bunfs/root/omp';
   try {
     const foreignCli = path.join(f.root, 'src', 'cli.ts');
     await mkdir(path.dirname(foreignCli));
@@ -862,7 +877,25 @@ test('CLI restrictions, no-tools and host-restricted activation never enable nei
       {entry: cli, args: ['--no-tools'], names: none},
       {entry: cli, args: ['--tools', listName], names: [listName]},
       {entry: cli, args: ['--tools', versionName], names: [versionName]},
+      {exe: dev, entry: packed, args: ['--no-tools'], names: none},
+      {exe: dev, entry: packed, args: ['--tools', listName], names: [listName]},
+      {
+        exe: dev,
+        entry: packed,
+        args: ['--tools', versionName],
+        names: [versionName],
+      },
+      {exe: dev, entry: packed, args: ['--mode', 'json'], names: none},
+      {exe: dev, entry: packed, args: [], names: none, print: true},
+      {exe: dev, entry: packed, args: [], names: none, sdk: true},
+      {exe: dev, entry: packed, args: [], names: none, task: true},
+      {exe: dev, entry: '/fixture/omp', args: [], names: none},
+      {exe: dev, entry: '/$bunfs/root/omp-darwin-arm64', args: [], names: none},
+      {exe: '/fixture/bin/omp', entry: packed, args: [], names: none},
+      {exe: '/fixture/bin/not-omp-dev', entry: packed, args: [], names: none},
+      {exe: dev, entry: '/$bunfs/root/omp-other', args: [], names: none},
     ]) {
+      process.execPath = restriction.exe ?? execPath;
       process.argv = [process.execPath, restriction.entry, ...restriction.args];
       const {host: declaredEntry = restriction.entry} = restriction;
       hostEntry.mockReturnValue(declaredEntry);
@@ -870,15 +903,21 @@ test('CLI restrictions, no-tools and host-restricted activation never enable nei
         ...host.options,
         sessionManager: sdk.SessionManager.inMemory(host.root),
         toolNames: restriction.names,
+        ...(restriction.task
+          ? {parentTaskPrefix: 'dev-child', taskDepth: 1}
+          : {}),
         additionalExtensionPaths: [f.entry],
       });
       try {
-        await startHost(session, 'tui');
+        if (!restriction.sdk) {
+          await startHost(session, restriction.print ? 'print' : 'tui');
+        }
         assert.deepEqual(
           session
             .getEnabledToolNames()
             .filter(name => name.startsWith('mcp__chrome_devtools_')),
           restriction.names,
+          JSON.stringify(restriction),
         );
         if (restriction.names.includes(versionName)) {
           const tool = session.getToolByName(versionName);
@@ -903,6 +942,7 @@ test('CLI restrictions, no-tools and host-restricted activation never enable nei
         await session.dispose();
       }
     }
+    process.execPath = execPath;
     process.argv = [process.execPath, cli];
     hostEntry.mockReturnValue(cli);
     for (const namespaces of [false, true]) {
@@ -945,6 +985,7 @@ test('CLI restrictions, no-tools and host-restricted activation never enable nei
   } finally {
     hostEntry.mockRestore();
     process.argv = argv;
+    process.execPath = execPath;
     await host.close();
     await f.close();
   }

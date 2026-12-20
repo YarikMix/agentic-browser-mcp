@@ -180,12 +180,13 @@ async function ordinaryCliRoot(ctx) {
     return false;
   }
   const entry = process.argv[1] ?? '';
+  const executable = path.basename(process.execPath);
+  const entryName = path.basename(entry);
   if (
-    path.basename(process.execPath) === 'omp' &&
     entry.includes('$bunfs') &&
-    /^omp-(darwin|linux|windows)-(arm64|x64)(?:\.exe)?$/.test(
-      path.basename(entry),
-    )
+    ((executable === 'omp' &&
+      /^omp-(darwin|linux|windows)-(arm64|x64)(?:\.exe)?$/.test(entryName)) ||
+      (executable === 'omp-dev' && entryName === 'omp'))
   ) {
     return true;
   }
