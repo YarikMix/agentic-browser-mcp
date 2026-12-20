@@ -4,22 +4,29 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {test, spyOn} from 'bun:test';
+import {spyOn, test} from 'bun:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
-import {mkdtemp, readFile, rm} from 'node:fs/promises';
+import {readFile, rm} from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import {setImmediate} from 'node:timers/promises';
 
 import {ensureAgentChrome} from '../../src/agentChrome/startup.mjs';
 import {FileLocks, OwnershipFiles} from '../../src/ownership/FileLocks.ts';
-import {callContext, fixture, native, version} from './fixtures/host.ts';
+
+import {
+  callContext,
+  fixture,
+  fixtureDirectory,
+  native,
+  version,
+} from './fixtures/host.ts';
 
 const text = (value: unknown) => JSON.stringify(value);
 
 async function startupHarness(launch: boolean | 'timeout' = false) {
-  const root = await mkdtemp(path.join(process.env.HOME!, 'startup-'));
+  const root = await fixtureDirectory('startup-');
   const files = new OwnershipFiles(root);
   const locks = new FileLocks(root);
   const server = http.createServer((_req, res) =>
@@ -84,9 +91,10 @@ async function startupHarness(launch: boolean | 'timeout' = false) {
         }
         return result('PRIVATE_FAILURE', 1);
       }
-      if (file === '/usr/sbin/lsof')
+      if (file === '/usr/sbin/lsof') {
         return result('p123\nu501\nn127.0.0.1:9333\n');
-      if (file === '/usr/bin/plutil')
+      }
+      if (file === '/usr/bin/plutil') {
         return result(
           JSON.stringify({
             Label: 'local.chrome-agents',
@@ -94,11 +102,15 @@ async function startupHarness(launch: boolean | 'timeout' = false) {
             AbandonProcessGroup: true,
           }),
         );
-      if (file === '/bin/launchctl')
+      }
+      if (file === '/bin/launchctl') {
         return result(
           `gui/501/local.chrome-agents = {\n path = ${home}/Library/LaunchAgents/local.chrome-agents.plist\n program = ${launcher}\n arguments = {\n ${launcher}\n }\n state = not running\n}`,
         );
-      if (file === '/usr/bin/pgrep') return result('', 1);
+      }
+      if (file === '/usr/bin/pgrep') {
+        return result('', 1);
+      }
       throw new Error('Unexpected fixture command');
     },
   };

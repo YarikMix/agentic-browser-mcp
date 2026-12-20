@@ -64,6 +64,10 @@ export interface Trace {
   params?: {name?: string; arguments?: Record<string, unknown>};
 }
 
+export async function fixtureDirectory(prefix: string) {
+  return await mkdtemp(path.join(testRoot, prefix));
+}
+
 export async function fixture() {
   const root = await mkdtemp(path.join(testRoot, 'native-'));
   const controlPath = path.join(root, 'control.json');

@@ -6,8 +6,8 @@ import {stat} from 'node:fs/promises';
 import path from 'node:path';
 import {beforeEach, test} from 'node:test';
 
-import {runDoctor} from '../doctor.mjs';
 import {DoctorSystem} from '../../../src/agentChrome/system.mjs';
+import {runDoctor} from '../doctor.mjs';
 
 import {agentSystem, listenerOutput, closedPort, deferredService, httpService, stdioPlugin} from './fixtures.mjs';
 

@@ -191,9 +191,15 @@ describe('browser', () => {
         );
         await entered.promise;
         let closing;
-        if (cancel === 'client') controller.abort();
-        if (cancel === 'abandon') manager.abandonPendingAttempt();
-        if (cancel === 'shutdown') closing = manager.close();
+        if (cancel === 'client') {
+          controller.abort();
+        }
+        if (cancel === 'abandon') {
+          manager.abandonPendingAttempt();
+        }
+        if (cancel === 'shutdown') {
+          closing = manager.close();
+        }
         assert.equal(startup.firstCall.args[0].isAborted(), true);
         gate.resolve('ws://127.0.0.1:9333/devtools/browser/PRIVATE_LATE_WS');
         await pending;

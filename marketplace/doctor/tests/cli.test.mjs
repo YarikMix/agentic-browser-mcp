@@ -8,10 +8,10 @@ import path from 'node:path';
 import {test} from 'node:test';
 import {fileURLToPath} from 'node:url';
 
-import {main, parseArgs} from '../../doctor.mjs';
 import {kickstart} from '../../../src/agentChrome/recovery.mjs';
-import {renderJson, renderText} from '../report.mjs';
 import {DoctorSystem} from '../../../src/agentChrome/system.mjs';
+import {main, parseArgs} from '../../doctor.mjs';
+import {renderJson, renderText} from '../report.mjs';
 
 import {agentSystem, listenerOutput, deferredService, httpService, stdioPlugin} from './fixtures.mjs';
 

@@ -174,11 +174,12 @@ if (process.env.CDM_FFMPEG_DIRS === '') {
       );
       await mkdir(startup, {recursive: true});
       for (const name of ['startup', 'cdp', 'recovery', 'system']) {
-        if (damage !== name)
+        if (damage !== name) {
           await cp(
             `src/agentChrome/${name}.mjs`,
             path.join(startup, `${name}.mjs`),
           );
+        }
       }
       if (damage === 'host') {
         await rm(path.join(omp, 'session-pool.mjs'));

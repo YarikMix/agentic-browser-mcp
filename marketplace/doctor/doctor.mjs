@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import {PROBE_DEFAULTS, probeCdp, probePort} from '../../src/agentChrome/cdp.mjs';
-import {MCP_DEFAULTS, inspectPlugin, probeMcp} from './mcp.mjs';
 import {assertAgentListener, inspectRecovery, kickstart} from '../../src/agentChrome/recovery.mjs';
+
+import {MCP_DEFAULTS, inspectPlugin, probeMcp} from './mcp.mjs';
 
 function repairCheck(code, status, message) {
   return {stage: 'repair', code: `repair_${code}`, status, message};

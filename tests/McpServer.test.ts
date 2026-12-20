@@ -332,7 +332,9 @@ describe('McpServer', () => {
               inspected.resolve();
               await resume.promise;
             }
-            if (isAborted?.()) throw new Error('AGENT_CHROME_CANCELLED');
+            if (isAborted?.()) {
+              throw new Error('AGENT_CHROME_CANCELLED');
+            }
             commands++;
           }
           return 'ws://127.0.0.1:9333/devtools/browser/PRIVATE_VERIFIED_WS';
@@ -374,8 +376,9 @@ describe('McpServer', () => {
         assert.equal((await pending).isError, true);
         assert.equal(commands, phase === 'inspection' ? 0 : 1);
         assert.equal(connect.callCount, phase === 'inspection' ? 1 : 2);
-        if (phase === 'handshake')
+        if (phase === 'handshake') {
           sinon.assert.calledOnce(lateBrowser.disconnect);
+        }
       } finally {
         resume.resolve();
         finishCleanup.resolve();

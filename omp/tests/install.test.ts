@@ -113,7 +113,9 @@ async function installerFixture(
       ? 'server/out/Default/gen/skills/agent-browser/scripts'
       : 'server/out/Default/gen/src/ownership',
   );
-  if (!legacy) await startupModules(f.plugin);
+  if (!legacy) {
+    await startupModules(f.plugin);
+  }
   await fs.mkdir(ownership, {recursive: true});
   await fs.cp(
     path.join(workspace, 'src/ownership/session-state.mjs'),

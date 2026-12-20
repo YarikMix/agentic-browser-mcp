@@ -3,6 +3,7 @@
 
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+
 import * as recovery from '../../../src/agentChrome/recovery.mjs';
 import {DoctorSystem} from '../../../src/agentChrome/system.mjs';
 

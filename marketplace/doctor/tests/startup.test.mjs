@@ -2,8 +2,10 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
+
 import {ensureAgentChrome, isNativeAgentChrome} from '../../../src/agentChrome/startup.mjs';
 import {DoctorSystem} from '../../../src/agentChrome/system.mjs';
+
 import {agentSystem, listenerOutput, deferredService, httpService} from './fixtures.mjs';
 
 const wsPath = '/devtools/browser/12345678-1234-4123-8123-123456789abc';
@@ -15,7 +17,7 @@ async function startupFixture(t, options = {}) {
   const service = await deferredService(t, (_req, res) => res.end(JSON.stringify({
     Browser: 'Chrome/159.0', webSocketDebuggerUrl: `ws://127.0.0.1:${new URL(service.browserUrl).port}${wsPath}`,
   })));
-  if (ready) await service.start();
+  if (ready) {await service.start();}
   const system = new DoctorSystem();
   const home = '/Users/isolated fixture';
   agentSystem(t, system, home);
@@ -30,7 +32,7 @@ async function startupFixture(t, options = {}) {
   t.mock.method(system, 'run', async (file, args) => {
     commands.push([file, args]);
     if (args[0] === 'kickstart') {
-      if (options.kickstart) return await options.kickstart();
+      if (options.kickstart) {return await options.kickstart();}
       ready = true;
       await service.start();
       return result();
@@ -39,12 +41,12 @@ async function startupFixture(t, options = {}) {
       await options.onListener?.();
       return options.foreign ? result('', 1) : listenerOutput;
     }
-    if (file === '/usr/bin/plutil') return result(JSON.stringify({Label: 'local.chrome-agents', ProgramArguments: [launcher], AbandonProcessGroup: true}));
+    if (file === '/usr/bin/plutil') {return result(JSON.stringify({Label: 'local.chrome-agents', ProgramArguments: [launcher], AbandonProcessGroup: true}));}
     if (file === '/bin/launchctl') {
       await options.onInspect?.();
       return result(`${target} = {\n path = ${home}/Library/LaunchAgents/local.chrome-agents.plist\n program = ${options.foreignJob ? '/tmp/foreign' : launcher}\n arguments = {\n ${launcher}\n }\n state = ${options.running ? 'running' : 'not running'}\n}`);
     }
-    if (file === '/usr/bin/pgrep') return result('', 1);
+    if (file === '/usr/bin/pgrep') {return result('', 1);}
     throw new Error('PRIVATE_UNEXPECTED_COMMAND');
   });
   let held = false;
@@ -52,7 +54,7 @@ async function startupFixture(t, options = {}) {
   let acquired = 0;
   const locks = {async tryAcquire() {
     acquired++;
-    if (held) return;
+    if (held) {return;}
     held = true;
     return {async release() {held = false;}};
   }};
@@ -92,8 +94,7 @@ test('cold refusal rechecks under lease and kicks exactly once', async t => {
 });
 
 test('browser appearing during recovery is used without kickstart', async t => {
-  let f;
-  f = await startupFixture(t, {onInspect: async () => {await f.start();}});
+  const f = await startupFixture(t, {onInspect: async () => {await f.start();}});
   assert.match(await f.run(), /\/devtools\/browser\//);
   assert.equal(f.kicks().length, 0);
 });
@@ -147,8 +148,7 @@ test('failed overlapping leader never causes waiter to kickstart', async t => {
 test('overlapping success waits for verified readiness without second launch', async t => {
   const gate = deferred();
   const entered = deferred();
-  let f;
-  f = await startupFixture(t, {kickstart: async () => {entered.resolve(); await gate.promise; await f.start(); return result();}});
+  const f = await startupFixture(t, {kickstart: async () => {entered.resolve(); await gate.promise; await f.start(); return result();}});
   const first = f.run();
   await entered.promise;
   const second = f.run();
@@ -165,8 +165,8 @@ test('late ownership check cannot hand out WS after cancellation or deadline', a
     const f = await startupFixture(t, {ready: true, onListener: async () => {entered.resolve(); await gate.promise;}});
     const pending = f.run({isAborted: () => aborted, deadline: performance.now() + 30});
     await entered.promise;
-    if (cancelled) aborted = true;
-    else await delay(35);
+    if (cancelled) {aborted = true;}
+    else {await delay(35);}
     gate.resolve();
     await assert.rejects(pending, cancelled ? /AGENT_CHROME_CANCELLED/ : /AGENT_CHROME_TIMEOUT/);
     assert.equal(f.kicks().length, 0);
@@ -207,8 +207,7 @@ test('expiry during launch-fence publication prevents a late kickstart', async t
 
 test('publication consumes the fixed wave budget before readiness verification', async t => {
   let elapsed = 0;
-  let f;
-  f = await startupFixture(t, {
+  const f = await startupFixture(t, {
     kickstart: async () => {
       assert.equal(elapsed, 9000);
       await f.start();
@@ -232,8 +231,8 @@ for (const [startedAt, launches] of [[999999999n, false], [1000000000n, true], [
     const f = await startupFixture(t);
     await f.files.write('', {scheduledAt: '900000000', expiresAt: '1000000000'});
     const pending = f.run({clock: () => startedAt});
-    if (launches) assert.match(await pending, /\/devtools\/browser\//);
-    else await assert.rejects(pending, /AGENT_CHROME_TIMEOUT/);
+    if (launches) {assert.match(await pending, /\/devtools\/browser\//);}
+    else {await assert.rejects(pending, /AGENT_CHROME_TIMEOUT/);}
     assert.equal(f.kicks().length, launches ? 1 : 0);
   });
 }
