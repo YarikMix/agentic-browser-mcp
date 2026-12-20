@@ -368,8 +368,9 @@ CrUX «не запрошен» отличается от «нет данных»
   fallback. Старые aliases на удалённый skill могут перестать разрешаться.
 - Установка повторно использует валидированный managed профиль; initial native
   route/явный profile не расширяет endpoint/FS/URL/focus/env/timeout policy.
-  Старый `--categoryExperimentalThirdParty=true` принимается без включения
-  категории по умолчанию. Unknown/foreign/lossy config отклоняется до записи.
+  Независимые `--categoryExperimentalThirdParty` и `--categoryExperimentalWebmcp`
+  принимаются как boolean в argv и `CDM_EXTRA_ARGS` без включения по умолчанию.
+  Unknown/foreign/lossy config отклоняется до записи.
 - Preview без записи/процессов; apply под lock выполняет stage/probe и отключает
   только generic route перед native link. Foreign plugin entries сохраняются.
   Interrupted cutover fail-closed и завершается повторным явным apply.

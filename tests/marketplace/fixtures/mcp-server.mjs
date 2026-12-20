@@ -251,6 +251,9 @@ if (effective.get('categoryExtensions') === 'false') {
 if (effective.get('categoryExperimentalThirdParty') === 'true') {
   tools.push(tool('list_third_party'));
 }
+if (effective.get('categoryExperimentalWebmcp') === 'true') {
+  tools.push(tool('list_webmcp_tools'), tool('execute_webmcp_tool'));
+}
 if (
   mode === 'catalog-private-missing' &&
   effective.get('javascriptEvaluation') === 'false'

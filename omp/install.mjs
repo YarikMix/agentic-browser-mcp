@@ -123,6 +123,7 @@ async function hostAssets(root, version, retained = false) {
   ) {
     refuse();
   }
+  return manifest;
 }
 
 function terminalJournal(journal, stateDir, id) {
@@ -388,7 +389,7 @@ async function preflight(options, store, files) {
       }
     : await inspectPlugin(options.pluginDir);
   const releaseId = `${candidate.version}-${candidate.contentHash}`;
-  await hostAssets(
+  const manifest = await hostAssets(
     candidate.directory,
     candidate.version,
     retained?.kind === 'release',
@@ -436,6 +437,36 @@ async function preflight(options, store, files) {
     : undefined;
   if (!profile) {
     refuse('OMP_BROWSER_PROFILE_UNSUPPORTED');
+  }
+  const webMcp = '--categoryExperimentalWebmcp';
+  const enabled = `${webMcp}=true`;
+  const withWebMcp = {...profile, args: [enabled, ...profile.args]};
+  // Отключённый generic route может содержать профиль до явного включения WebMCP.
+  if (
+    !options.profile &&
+    config.disabledServers?.includes('chrome-devtools') &&
+    isDeepStrictEqual(storedProfile, withWebMcp)
+  ) {
+    profile = storedProfile;
+  }
+  const extra = profile.env.CDM_EXTRA_ARGS?.trim().split(/\s+/) ?? [];
+  const argv = [...profile.args, ...extra];
+  const flag = argv.findLastIndex(
+    arg => arg === webMcp || arg.startsWith(`${webMcp}=`),
+  );
+  if (flag !== -1 && manifest.webMcpProfile !== true) {
+    refuse('OMP_BROWSER_PROFILE_UNSUPPORTED');
+  }
+  if (options.enableWebMcp) {
+    // Не перекрываем явный запрет из argv или CDM_EXTRA_ARGS.
+    if (
+      manifest.webMcpProfile !== true ||
+      argv[flag] === `${webMcp}=false` ||
+      (argv[flag] === webMcp && argv[flag + 1] === 'false')
+    ) {
+      refuse('OMP_BROWSER_PROFILE_UNSUPPORTED');
+    }
+    if (flag === -1) profile = withWebMcp;
   }
   const target = path.join(files.stateDir, 'current/omp');
   const plugin = await pluginState(target, storedProfile);
@@ -528,10 +559,12 @@ export async function installOmpBrowser(options, dependencies = {}) {
     if (
       !object(options) ||
       Object.keys(options).some(
-        key => !['pluginDir', 'profile', 'apply'].includes(key),
+        key => !['pluginDir', 'profile', 'apply', 'enableWebMcp'].includes(key),
       ) ||
       !path.isAbsolute(options.pluginDir ?? '') ||
       (options.profile !== undefined && !path.isAbsolute(options.profile)) ||
+      (options.enableWebMcp !== undefined &&
+        typeof options.enableWebMcp !== 'boolean') ||
       (options.apply !== undefined && typeof options.apply !== 'boolean')
     ) {
       refuse('OMP_BROWSER_ARGUMENTS_INVALID');
@@ -660,7 +693,7 @@ export async function installOmpBrowser(options, dependencies = {}) {
 export async function runInstallerCli(argv) {
   if (argv.length === 1 && argv[0] === '--help') {
     process.stdout.write(
-      'npm run omp:install -- --plugin-dir <absolute-built-plugin> [--profile <absolute-native-OMP-profile>] [--apply]\nWithout --apply: no-write, no-process preview. Requires native OMP loader, SessionManager and grants APIs. Restart OMP once after installation.\n',
+      'npm run omp:install -- --plugin-dir <absolute-built-plugin> [--profile <absolute-native-OMP-profile>] [--enable-webmcp] [--apply]\nWithout --apply: no-write, no-process preview. Requires native OMP loader, SessionManager and grants APIs. Restart OMP once after installation.\n',
     );
     return;
   }
@@ -674,6 +707,8 @@ export async function runInstallerCli(argv) {
     seen.add(flag);
     if (flag === '--apply') {
       options.apply = true;
+    } else if (flag === '--enable-webmcp') {
+      options.enableWebMcp = true;
     } else if (flag === '--plugin-dir' || flag === '--profile') {
       const value = argv[++index];
       if (!value || !path.isAbsolute(value)) {

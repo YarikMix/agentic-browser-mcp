@@ -3,6 +3,7 @@
   "version": "1.13.0",
   "type": "module",
   "browserApi": 1,
+  "webMcpProfile": true,
   "omp": {
     "extensions": [
       "./extension.mjs"

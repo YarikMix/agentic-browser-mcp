@@ -267,6 +267,7 @@ const booleans = new Set([
   'usageStatistics',
   'categoryExtensions',
   'categoryExperimentalThirdParty',
+  'categoryExperimentalWebmcp',
   'javascriptEvaluation',
   'fileNavigations',
   'allowUnrestrictedPaths',

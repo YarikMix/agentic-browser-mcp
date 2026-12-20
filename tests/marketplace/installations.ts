@@ -86,6 +86,7 @@ export async function installation(
       version: pluginVersion,
       type: 'module',
       browserApi: 1,
+      webMcpProfile: true,
       omp: {extensions: ['./extension.mjs']},
     }),
   );
