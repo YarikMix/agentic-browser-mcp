@@ -117,7 +117,7 @@ async function getInputHandle(
   page: ContextPage,
   response: Response,
   signal?: AbortSignal,
-) {
+): Promise<ElementHandle<Element>> {
   return await page
     .getElementByUid(uid)
     .catch(error => handleInputLookupError(error, page, response, signal));
