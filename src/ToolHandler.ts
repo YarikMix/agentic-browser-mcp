@@ -424,12 +424,15 @@ export class ToolHandler {
     // The manager uses the same deadline for the opening WebSocket handshake.
     // If other initialization work outlives it, discard the abandoned attempt.
     const deadline = performance.now() + TOOL_CALL_TIMEOUT_MS;
-    const browser = await raceWithTimeout(context.ensureBrowser(deadline), {
-      timeoutMs: Math.ceil(deadline - performance.now()),
-      createError: () => this.#connectionTimeoutError(),
-      signal,
-      onTimeout: () => this.abandonPendingBrowserAttemptOnTimeout(),
-    });
+    const browser = await raceWithTimeout(
+      context.ensureBrowser(deadline, signal),
+      {
+        timeoutMs: Math.ceil(deadline - performance.now()),
+        createError: () => this.#connectionTimeoutError(),
+        signal,
+        onTimeout: () => this.abandonPendingBrowserAttemptOnTimeout(),
+      },
+    );
     logger?.(`${tool.name} browser: resolved`);
     if (context.consumeReconnectNotice()) {
       response.setReconnectNotice();

@@ -6,11 +6,277 @@
 
 import {test, spyOn} from 'bun:test';
 import assert from 'node:assert/strict';
+import {once} from 'node:events';
+import {mkdtemp, readFile, rm} from 'node:fs/promises';
+import http from 'node:http';
+import path from 'node:path';
 import {setImmediate} from 'node:timers/promises';
 
+import {ensureAgentChrome} from '../../src/agentChrome/startup.mjs';
+import {FileLocks, OwnershipFiles} from '../../src/ownership/FileLocks.ts';
 import {callContext, fixture, native, version} from './fixtures/host.ts';
 
 const text = (value: unknown) => JSON.stringify(value);
+
+async function startupHarness(launch = false) {
+  const root = await mkdtemp(path.join(process.env.HOME!, 'startup-'));
+  const files = new OwnershipFiles(root);
+  const locks = new FileLocks(root);
+  const server = http.createServer((_req, res) =>
+    res.end(
+      JSON.stringify({
+        Browser: 'Chrome/159.0',
+        webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/browser/12345678-1234-4123-8123-123456789abc`,
+      }),
+    ),
+  );
+  const listening = Promise.withResolvers<void>();
+  server.listen(0, '127.0.0.1', listening.resolve);
+  await listening.promise;
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const port = address.port;
+  const closed = Promise.withResolvers<void>();
+  server.close(() => closed.resolve());
+  await closed.promise;
+  let ready = false;
+  let kicks = 0;
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const executable =
+    '/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta';
+  const home = '/Users/isolated fixture';
+  const launcher = home + '/bin/chrome-agents';
+  async function start() {
+    ready = true;
+    server.listen(port, '127.0.0.1');
+    await once(server, 'listening');
+  }
+  const system = {
+    platform: () => 'darwin',
+    uid: () => 501,
+    home: () => home,
+    isTrustedFile: async () => true,
+    canonicalPath: async (value: string) => value,
+    profileLock: async () => (ready ? {local: true, pid: 123} : null),
+    processInfo: async () => ({
+      uid: 501,
+      executable,
+      command: `${executable} --remote-debugging-port=9333 --user-data-dir=${home}/chrome-agents`,
+    }),
+    async run(file: string, args: string[]) {
+      const result = (stdout = '', code = 0) => ({
+        stdout,
+        code,
+        timedOut: false,
+        failed: false,
+      });
+      if (args[0] === 'kickstart') {
+        kicks++;
+        entered.resolve();
+        await release.promise;
+        if (launch) {
+          await start();
+          return result();
+        }
+        return result('PRIVATE_FAILURE', 1);
+      }
+      if (file === '/usr/sbin/lsof')
+        return result('p123\nu501\nn127.0.0.1:9333\n');
+      if (file === '/usr/bin/plutil')
+        return result(
+          JSON.stringify({
+            Label: 'local.chrome-agents',
+            ProgramArguments: [launcher],
+            AbandonProcessGroup: true,
+          }),
+        );
+      if (file === '/bin/launchctl')
+        return result(
+          `gui/501/local.chrome-agents = {\n path = ${home}/Library/LaunchAgents/local.chrome-agents.plist\n program = ${launcher}\n arguments = {\n ${launcher}\n }\n state = not running\n}`,
+        );
+      if (file === '/usr/bin/pgrep') return result('', 1);
+      throw new Error('Unexpected fixture command');
+    },
+  };
+  const run = (overrides = {}) =>
+    ensureAgentChrome({
+      system,
+      locks,
+      files,
+      deadline: performance.now() + 1500,
+      readinessMs: 250,
+      pollMs: 5,
+      probeOptions: {browserUrl: `http://127.0.0.1:${port}`},
+      ...overrides,
+    });
+  return {
+    root,
+    files,
+    locks,
+    system,
+    run,
+    entered,
+    release,
+    get kicks() {
+      return kicks;
+    },
+    start,
+    async close() {
+      release.resolve();
+      server.closeAllConnections();
+      if (server.listening) {
+        server.close();
+        await once(server, 'close');
+      }
+      await rm(root, {recursive: true, force: true});
+    },
+  };
+}
+
+test('real cold launch lease blocks overlapping follower even after failed leader releases', async () => {
+  const f = await startupHarness();
+  try {
+    const first = assert.rejects(f.run(), /AGENT_CHROME_KICKSTART_FAILED/);
+    await f.entered.promise;
+    const observed = Promise.withResolvers<void>();
+    const second = assert.rejects(
+      f.run({
+        locks: {
+          async tryAcquire(key: string) {
+            const lease = await new FileLocks(f.root).tryAcquire(key);
+            assert.equal(lease, undefined);
+            observed.resolve();
+            return lease;
+          },
+        },
+      }),
+      /AGENT_CHROME_TIMEOUT/,
+    );
+    await observed.promise;
+    f.release.resolve();
+    await Promise.all([first, second]);
+    assert.equal(f.kicks, 1);
+    await assert.rejects(f.run(), /AGENT_CHROME_KICKSTART_FAILED/);
+    assert.equal(f.kicks, 2);
+  } finally {
+    await f.close();
+  }
+});
+
+test('real overlapping cold callers share one successful launch then attach concurrently', async () => {
+  const f = await startupHarness(true);
+  try {
+    const first = f.run();
+    await f.entered.promise;
+    const observed = Promise.withResolvers<void>();
+    const second = f.run({
+      locks: {
+        async tryAcquire(key: string) {
+          const lease = await new FileLocks(f.root).tryAcquire(key);
+          assert.equal(lease, undefined);
+          observed.resolve();
+          return lease;
+        },
+      },
+    });
+    await observed.promise;
+    f.release.resolve();
+    assert.equal(await first, await second);
+    assert.equal(f.kicks, 1);
+  } finally {
+    await f.close();
+  }
+});
+
+test('late overlapping lock acquisition observes failed wave instead of kicking twice', async () => {
+  const f = await startupHarness();
+  try {
+    const first = assert.rejects(f.run(), /AGENT_CHROME_KICKSTART_FAILED/);
+    await f.entered.promise;
+    const atLock = Promise.withResolvers<void>();
+    const unlock = Promise.withResolvers<void>();
+    const second = assert.rejects(
+      f.run({
+        locks: {
+          async tryAcquire(key: string) {
+            atLock.resolve();
+            await unlock.promise;
+            return await new FileLocks(f.root).tryAcquire(key);
+          },
+        },
+      }),
+      /AGENT_CHROME_TIMEOUT/,
+    );
+    await atLock.promise;
+    f.release.resolve();
+    await first;
+    unlock.resolve();
+    await second;
+    assert.equal(f.kicks, 1);
+  } finally {
+    await f.close();
+  }
+});
+
+test('healthy shared listener bypasses a held real cold-launch lease', async () => {
+  const f = await startupHarness();
+  const held = await f.locks.tryAcquire('agent-chrome:127.0.0.1:9333');
+  try {
+    await f.start();
+    const results = await Promise.all([
+      f.run(),
+      f.run({locks: new FileLocks(f.root)}),
+    ]);
+    assert.equal(results[0], results[1]);
+    assert.match(results[0], /^ws:/);
+    assert.equal(f.kicks, 0);
+  } finally {
+    await held?.release();
+    await f.close();
+  }
+});
+
+test('stale future timestamp from reboot cannot indefinitely block a fresh cold call', async () => {
+  const f = await startupHarness();
+  try {
+    await f.files.write(
+      path.join(await f.files.directory(), 'agent-chrome-attempt.json'),
+      {finishedAt: String(process.hrtime.bigint() + 86400000000000n)},
+    );
+    f.release.resolve();
+    await assert.rejects(f.run(), /AGENT_CHROME_KICKSTART_FAILED/);
+    assert.equal(f.kicks, 1);
+  } finally {
+    await f.close();
+  }
+});
+
+test('native pool marks only its actual lazy child and leaves saved profile unchanged', async () => {
+  const f = await fixture();
+  const config = {
+    ...f.config,
+    env: {CDM_EXTRA_ARGS: ''},
+    envPolicy: 'literal',
+    envLiteralKeys: ['CDM_EXTRA_ARGS'],
+  };
+  const saved = JSON.stringify(config);
+  const pool = await f.pool(config);
+  try {
+    assert.deepEqual(await f.trace(), []);
+    await pool.execute('host-root', 'get_server_version', {}, callContext());
+    const startup = (await f.trace()).find(
+      entry => entry.event === 'native-startup',
+    );
+    assert.equal(startup?.marker, 'omp-stdio');
+    assert.equal(JSON.stringify(config), saved);
+    const install = await readFile(f.root + '/install.jsonl', 'utf8');
+    assert.ok(!install.includes('omp-stdio'));
+  } finally {
+    await pool.close();
+    await f.close();
+  }
+});
 
 // Намеренно слабая схема fixture: локальный барьер не доверяет форме all.
 const cookieTools = ['list_cookies', 'delete_cookies'].map(name => ({

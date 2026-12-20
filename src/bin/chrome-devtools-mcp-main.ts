@@ -36,6 +36,7 @@ setupUnhandledRejectionHandler(() => {
 logger?.(`Starting Chrome DevTools MCP Server v${VERSION}`);
 const browserManager = new BrowserManager(serverConfig, {
   logFile,
+  nativeTransport: process.env['CHROME_DEVTOOLS_MCP_NATIVE_TRANSPORT'],
 });
 const serverPromise = McpServer.from(serverConfig, {
   browserManager,

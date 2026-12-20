@@ -44,6 +44,10 @@ function packageFixture(root: string): void {
     'third_party/THIRD_PARTY_NOTICES',
     'third_party/issue-descriptions/example.md',
     'ownership/session-state.mjs',
+    'agentChrome/startup.mjs',
+    'agentChrome/cdp.mjs',
+    'agentChrome/recovery.mjs',
+    'agentChrome/system.mjs',
     'tools/cookies.js',
     'tools/networkOverrides.js',
     'utils/backgroundPopup.js',
@@ -81,6 +85,22 @@ describe('npm package verification', () => {
     const result = verify(directory.path);
     assert.equal(result.status, 0, result.stderr);
   });
+
+  for (const module of ['startup', 'cdp', 'recovery', 'system']) {
+    it(`rejects a package missing the ${module} startup module`, () => {
+      using directory = createTempDir('verify-package-');
+      packageFixture(directory.path);
+      fs.unlinkSync(
+        path.join(
+          directory.path,
+          `out/Default/gen/src/agentChrome/${module}.mjs`,
+        ),
+      );
+      const result = verify(directory.path);
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stderr, new RegExp(`agentChrome/${module}`));
+    });
+  }
 
   it('rejects malformed JavaScript that is included in the package', () => {
     using directory = createTempDir('verify-package-');

@@ -57,6 +57,7 @@ export {sdk};
 export interface Trace {
   pid: number;
   event?: string;
+  marker?: string;
   name?: string;
   method?: string;
   conversationId?: string;

@@ -123,6 +123,22 @@ async function hostAssets(root, version, retained = false) {
   ) {
     refuse();
   }
+  if (!retained) {
+    for (const name of ['startup', 'cdp', 'recovery', 'system']) {
+      const module = path.join(
+        root,
+        `server/out/Default/gen/src/agentChrome/${name}.mjs`,
+      );
+      const info = await stat(module);
+      if (
+        !info?.isFile() ||
+        info.isSymbolicLink() ||
+        (await fs.realpath(module)) !== module
+      ) {
+        refuse();
+      }
+    }
+  }
   return manifest;
 }
 

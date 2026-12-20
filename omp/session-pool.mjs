@@ -510,7 +510,17 @@ export class BrowserSessionPool {
 
   constructor({serverConfig, expectedVersion, tools, sdk = native}) {
     this.#options = actorOptions(serverConfig);
-    this.#config = this.#options.config;
+    this.#config = {
+      ...this.#options.config,
+      env: {
+        ...this.#options.config.env,
+        CHROME_DEVTOOLS_MCP_NATIVE_TRANSPORT: 'omp-stdio',
+      },
+      envLiteralKeys: [
+        ...(this.#options.config.envLiteralKeys ?? []),
+        'CHROME_DEVTOOLS_MCP_NATIVE_TRANSPORT',
+      ],
+    };
     this.#version = expectedVersion;
     this.#sdk = sdk;
     this.#catalog = tools;

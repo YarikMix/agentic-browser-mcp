@@ -111,7 +111,7 @@ export interface McpContextOptions {
   taskRunner: TaskRunner;
   // Returns the browser to use. Called by ensureBrowser(), so the browser
   // connection is only established once a tool needs it.
-  getBrowser: (deadline?: number) => Promise<Browser>;
+  getBrowser: (deadline?: number, signal?: AbortSignal) => Promise<Browser>;
 }
 
 interface OptionGate {
@@ -444,14 +444,18 @@ export class McpContext implements Context, BrowserlessContext {
    * changed since the last call (e.g. after a reconnect), all
    * browser-dependent state is rebuilt for the new browser.
    */
-  async ensureBrowser(deadline?: number): Promise<Browser> {
+  async ensureBrowser(
+    deadline?: number,
+    signal?: AbortSignal,
+  ): Promise<Browser> {
     if (this.#disposed) {
       throw new Error('MCP context is disposed');
     }
     if (this.#browser && !this.#browser.connected) {
       await this.disposeNetworkOverrides();
     }
-    const browser = await this.#options.getBrowser(deadline);
+    const browser = await this.#options.getBrowser(deadline, signal);
+    signal?.throwIfAborted();
     if (this.#disposed) {
       throw new Error('MCP context is disposed');
     }

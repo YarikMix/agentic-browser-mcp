@@ -3788,6 +3788,7 @@ describe('ToolHandler', () => {
       sinon.assert.calledOnceWithExactly(
         mockContext.ensureBrowser,
         1_000 + TOOL_CALL_TIMEOUT_MS,
+        sinon.match.instanceOf(AbortSignal),
       );
       sinon.assert.calledOnce(abandonPendingBrowserAttemptSpy);
     } finally {

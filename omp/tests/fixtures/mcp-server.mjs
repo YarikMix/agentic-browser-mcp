@@ -17,6 +17,10 @@ let conversationId;
 let lease;
 const record = event =>
   fs.appendFileSync(trace, JSON.stringify({pid: process.pid, ...event}) + '\n');
+record({
+  event: 'native-startup',
+  marker: process.env.CHROME_DEVTOOLS_MCP_NATIVE_TRANSPORT,
+});
 const reply = (id, result) =>
   process.stdout.write(JSON.stringify({jsonrpc: '2.0', id, result}) + '\n');
 const result = value => ({

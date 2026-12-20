@@ -11,6 +11,16 @@ copy_to_gen("omp_session_state") {
   ]
 }
 
+copy_to_gen("agent_chrome_startup") {
+  sources = [
+    "src/agentChrome/startup.mjs",
+    "src/agentChrome/startup.d.mts",
+    "src/agentChrome/cdp.mjs",
+    "src/agentChrome/recovery.mjs",
+    "src/agentChrome/system.mjs",
+  ]
+}
+
 copy_to_gen("fork_test_modules") {
   testonly = true
   sources = [

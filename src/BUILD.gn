@@ -5,6 +5,9 @@
 import("../for_agents.gni")
 
 for_agents_module("core") {
+  public_inputs = [ "agentChrome/startup.d.mts" ]
+  public_deps = [ "..:agent_chrome_startup" ]
+
   sources = [
     "BrowserManager.ts",
     "BrowserTargetSnapshot.ts",

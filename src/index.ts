@@ -504,7 +504,8 @@ export class McpServer {
           ),
           heapSnapshotManager: this.#heapSnapshotManager,
           taskRunner: this.#taskRunner,
-          getBrowser: deadline => this.#browserManager.ensureBrowser(deadline),
+          getBrowser: (deadline, signal) =>
+            this.#browserManager.ensureBrowser(deadline, signal),
         });
         if (this.#closing) {
           try {

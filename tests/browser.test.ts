@@ -111,6 +111,119 @@ describe('browser', () => {
   });
 
   describe('BrowserManager', () => {
+    it('lazily verifies each native attach and gives Puppeteer only its verified WS', async () => {
+      sinon.stub(os, 'platform').returns('darwin');
+      const browser = createMockPuppeteerBrowser();
+      const connect = sinon.stub(puppeteer, 'connect').resolves(browser);
+      const startup = sinon
+        .stub()
+        .resolves('ws://127.0.0.1:9333/devtools/browser/PRIVATE_VERIFIED_WS');
+      const manager = new BrowserManager(
+        createMockServerConfig({browserUrl: 'http://127.0.0.1:9333'}),
+        {nativeTransport: 'omp-stdio', ensureAgentChrome: startup},
+      );
+      sinon.assert.notCalled(startup);
+      await manager.ensureBrowser();
+      assert.equal(connect.firstCall.args[0].browserURL, undefined);
+      assert.equal(
+        connect.firstCall.args[0].browserWSEndpoint,
+        'ws://127.0.0.1:9333/devtools/browser/PRIVATE_VERIFIED_WS',
+      );
+      assert.equal(connect.firstCall.args[0].logger, undefined);
+      await manager.ensureBrowser();
+      sinon.assert.calledOnce(startup);
+      browser.emit('disconnected', undefined);
+      await manager.ensureBrowser();
+      sinon.assert.calledTwice(startup);
+      await manager.close();
+      sinon.assert.notCalled(browser.close);
+    });
+
+    it('does not expose the verified WS in connect logs or nested errors and never retries it', async () => {
+      sinon.stub(os, 'platform').returns('darwin');
+      using dir = createTempDir('native-log-');
+      const logPath = path.join(dir.path, 'connect.log');
+      const log = saveLogsToFile(logPath);
+      const endpoint =
+        'ws://127.0.0.1:9333/devtools/browser/PRIVATE_VERIFIED_WS';
+      const connect = sinon
+        .stub(puppeteer, 'connect')
+        .rejects(Object.assign(new Error(endpoint), {code: 'ECONNREFUSED'}));
+      const startup = sinon.stub().resolves(endpoint);
+      const manager = new BrowserManager(
+        createMockServerConfig({browserUrl: 'http://127.0.0.1:9333'}),
+        {nativeTransport: 'omp-stdio', ensureAgentChrome: startup},
+      );
+      try {
+        await assert.rejects(
+          manager.ensureBrowser(),
+          error =>
+            error instanceof Error &&
+            error.message === 'AGENT_CHROME_CONNECT_FAILED' &&
+            error.cause === undefined,
+        );
+        sinon.assert.calledOnce(connect);
+      } finally {
+        await flushLogs(log);
+      }
+      assert.ok(
+        !fs.readFileSync(logPath, 'utf8').includes('PRIVATE_VERIFIED_WS'),
+      );
+    });
+
+    for (const cancel of ['client', 'abandon', 'shutdown']) {
+      it(`cannot connect a native attempt cancelled by ${cancel} during inspection`, async () => {
+        sinon.stub(os, 'platform').returns('darwin');
+        const gate = Promise.withResolvers<string>();
+        const entered = Promise.withResolvers<void>();
+        const startup = sinon.stub().callsFake(async () => {
+          entered.resolve();
+          return await gate.promise;
+        });
+        const connect = sinon.stub(puppeteer, 'connect');
+        const manager = new BrowserManager(
+          createMockServerConfig({browserUrl: 'http://127.0.0.1:9333'}),
+          {nativeTransport: 'omp-stdio', ensureAgentChrome: startup},
+        );
+        const controller = new AbortController();
+        const pending = assert.rejects(
+          manager.ensureBrowser(performance.now() + 1000, controller.signal),
+        );
+        await entered.promise;
+        let closing;
+        if (cancel === 'client') controller.abort();
+        if (cancel === 'abandon') manager.abandonPendingAttempt();
+        if (cancel === 'shutdown') closing = manager.close();
+        assert.equal(startup.firstCall.args[0].isAborted(), true);
+        gate.resolve('ws://127.0.0.1:9333/devtools/browser/PRIVATE_LATE_WS');
+        await pending;
+        await closing;
+        sinon.assert.notCalled(connect);
+      });
+    }
+
+    for (const route of [
+      {browserUrl: 'http://127.0.0.1:9334'},
+      {browserUrl: 'http://localhost:9333'},
+      {browserUrl: 'http://127.0.0.1:9333', viaCli: true},
+      {wsEndpoint: 'ws://127.0.0.1:9333/devtools/browser/explicit'},
+    ]) {
+      it(`preserves third-party connection route ${JSON.stringify(route)}`, async () => {
+        sinon.stub(os, 'platform').returns('darwin');
+        const startup = sinon
+          .stub()
+          .rejects(new Error('Unexpected native startup'));
+        sinon.stub(puppeteer, 'connect').resolves(createMockPuppeteerBrowser());
+        const manager = new BrowserManager(createMockServerConfig(route), {
+          nativeTransport: 'omp-stdio',
+          ensureAgentChrome: startup,
+        });
+        await manager.ensureBrowser();
+        sinon.assert.notCalled(startup);
+        await manager.close();
+      });
+    }
+
     it('preserves WebSocket connection credentials for Puppeteer while redacting logs', async () => {
       using dir = createTempDir('browser-log-redaction-');
       const logPath = path.join(dir.path, 'connect.log');

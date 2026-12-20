@@ -27,6 +27,10 @@ async function checker(
   damage?:
     | 'host'
     | 'helper'
+    | 'startup'
+    | 'cdp'
+    | 'recovery'
+    | 'system'
     | 'version'
     | 'catalog'
     | 'scenario'
@@ -164,6 +168,18 @@ if (process.env.CDM_FFMPEG_DIRS === '') {
       );
       await mkdir(path.dirname(helper), {recursive: true});
       await cp('src/ownership/session-state.mjs', helper);
+      const startup = path.join(
+        plugin,
+        'server/out/Default/gen/src/agentChrome',
+      );
+      await mkdir(startup, {recursive: true});
+      for (const name of ['startup', 'cdp', 'recovery', 'system']) {
+        if (damage !== name)
+          await cp(
+            `src/agentChrome/${name}.mjs`,
+            path.join(startup, `${name}.mjs`),
+          );
+      }
       if (damage === 'host') {
         await rm(path.join(omp, 'session-pool.mjs'));
       }
@@ -459,9 +475,15 @@ describe('packaged checker CLI', () => {
     assert.equal(result.output.includes('ffmpeg не найден'), false);
   });
 
-  for (const damage of ['host', 'helper']) {
+  for (const damage of [
+    'host',
+    'helper',
+    'startup',
+    'cdp',
+    'recovery',
+    'system',
+  ] as const) {
     it(`strictly refuses missing ${damage} assets`, async () => {
-      assert.ok(damage === 'host' || damage === 'helper');
       const result = await checker(
         'release',
         true,

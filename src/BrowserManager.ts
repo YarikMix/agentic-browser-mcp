@@ -8,8 +8,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import {
+  ensureAgentChrome,
+  isNativeAgentChrome,
+} from './agentChrome/startup.mjs';
 import {BROWSER_CONNECTION_TIMEOUT_MS} from './config/browser-options.js';
+import {DEFAULT_TAB_OWNERSHIP_DIR} from './config/mcp-options.js';
 import type {ReadonlyServerConfig} from './config/ServerConfig.js';
+import {FileLocks, OwnershipFiles} from './ownership/FileLocks.js';
 import type {
   Browser,
   ChromeReleaseChannel,
@@ -93,6 +99,8 @@ function extractTransientConnectCode(
 
 export interface BrowserManagerOptions {
   logFile?: fs.WriteStream;
+  nativeTransport?: string;
+  ensureAgentChrome?: typeof ensureAgentChrome;
 }
 
 /**
@@ -247,11 +255,13 @@ export class BrowserManager {
   /** Uses the caller's monotonic deadline for a new WebSocket handshake. */
   async ensureBrowser(
     deadline: number = performance.now() + BROWSER_CONNECTION_TIMEOUT_MS,
+    signal?: AbortSignal,
   ): Promise<Browser> {
+    signal?.throwIfAborted();
     if (this.#initPromise) {
       return await this.#initPromise;
     }
-    const initPromise = this.#ensureBrowserLocked(deadline);
+    const initPromise = this.#ensureBrowserLocked(deadline, signal);
     this.#initPromise = initPromise;
     try {
       return await initPromise;
@@ -262,7 +272,10 @@ export class BrowserManager {
     }
   }
 
-  async #ensureBrowserLocked(deadline: number): Promise<Browser> {
+  async #ensureBrowserLocked(
+    deadline: number,
+    signal?: AbortSignal,
+  ): Promise<Browser> {
     if (this.#closingCount > 0) {
       throw new Error('Browser was closed while initializing.');
     }
@@ -284,13 +297,17 @@ export class BrowserManager {
     }
     if (!this.#browser?.connected) {
       await this.#initBrowser(
-        () => this.#closingCount > 0 || this.#browserAttempt !== attempt,
+        () =>
+          this.#closingCount > 0 ||
+          this.#browserAttempt !== attempt ||
+          signal?.aborted === true,
         deadline,
       );
     }
     if (
       this.#closingCount > 0 ||
       this.#browserAttempt !== attempt ||
+      signal?.aborted ||
       !this.#browser
     ) {
       const reason =
@@ -494,6 +511,11 @@ export class BrowserManager {
     } = this.#config.resolved;
     // Important: only pass channel, if autoConnect is true.
     const channel = isAutoConnect ? this.#config.resolved.channel : undefined;
+    const nativeAgent = isNativeAgentChrome({
+      platform: os.platform(),
+      marker: this.#options.nativeTransport,
+      ...this.#config.resolved,
+    });
 
     const connectOptions: ConnectOptions = {
       targetFilter: BrowserManager.makeTargetFilter(enableExtensions),
@@ -501,7 +523,7 @@ export class BrowserManager {
       handleDevToolsAsPage: true,
       blocklist,
       allowlist,
-      logger: puppeteerLogger,
+      logger: nativeAgent ? undefined : puppeteerLogger,
       // Detects a transport that died without a close frame (e.g. an adb
       // port-forward torn down mid-call). Puppeteer pings the socket
       // periodically and terminates it on a missed pong, which rejects the
@@ -515,7 +537,16 @@ export class BrowserManager {
     };
 
     let autoConnect = false;
-    if (wsEndpoint) {
+    if (nativeAgent) {
+      connectOptions.browserWSEndpoint = await (
+        this.#options.ensureAgentChrome ?? ensureAgentChrome
+      )({
+        locks: new FileLocks(DEFAULT_TAB_OWNERSHIP_DIR),
+        files: new OwnershipFiles(DEFAULT_TAB_OWNERSHIP_DIR),
+        deadline,
+        isAborted,
+      });
+    } else if (wsEndpoint) {
       connectOptions.browserWSEndpoint = wsEndpoint;
     } else if (browserURL) {
       connectOptions.browserURL = browserURL;
@@ -575,10 +606,15 @@ export class BrowserManager {
 
     logger?.(
       'Connecting Puppeteer to ',
-      JSON.stringify(redactConnectOptionsForLogging(connectOptions)),
+      nativeAgent
+        ? '[verified agent Chrome]'
+        : JSON.stringify(redactConnectOptionsForLogging(connectOptions)),
     );
     const puppeteer = await loadPuppeteer();
     try {
+      if (nativeAgent && (isAborted() || performance.now() >= deadline)) {
+        throw new Error('AGENT_CHROME_CANCELLED');
+      }
       const connected = await this.#connectWithRetry(
         puppeteer,
         {
@@ -599,6 +635,7 @@ export class BrowserManager {
         },
         isAborted,
         deadline,
+        nativeAgent,
       );
       logger?.('Connected Puppeteer');
       this.#browserMode = 'connected';
@@ -606,6 +643,9 @@ export class BrowserManager {
       connected.once('disconnected', () => this.#evictIfCurrent(connected));
       return connected;
     } catch (err) {
+      if (nativeAgent) {
+        throw new Error('AGENT_CHROME_CONNECT_FAILED');
+      }
       const permissionError = devToolsActivePortPermissionError(err);
       if (permissionError) {
         throw permissionError;
@@ -628,13 +668,19 @@ export class BrowserManager {
     connectOptions: ConnectOptions,
     isAborted: () => boolean,
     deadline: number,
+    nativeAgent = false,
   ): Promise<Browser> {
     for (let attempt = 1; ; attempt++) {
       try {
         return await puppeteer.connect(connectOptions);
       } catch (error) {
         const code = extractTransientConnectCode(error);
-        if (!code || attempt >= CONNECT_RETRY_ATTEMPTS || isAborted()) {
+        if (
+          nativeAgent ||
+          !code ||
+          attempt >= CONNECT_RETRY_ATTEMPTS ||
+          isAborted()
+        ) {
           throw error;
         }
         const delay = CONNECT_RETRY_BASE_DELAY_MS * 2 ** (attempt - 1);
