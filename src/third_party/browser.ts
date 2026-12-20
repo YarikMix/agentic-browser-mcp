@@ -45,7 +45,7 @@ export {CdpCDPSession} from 'puppeteer-core/internal/cdp/CdpSession.js';
 export {CDPSessionEvent} from 'puppeteer-core/internal/api/CDPSession.js';
 export {CdpScreenRecording} from 'puppeteer-core/internal/cdp/ScreenRecording.js';
 export {CdpExtension} from 'puppeteer-core/internal/cdp/Extension.js';
-export {CdpMouse} from 'puppeteer-core/internal/cdp/Input.js';
+export {CdpKeyboard, CdpMouse} from 'puppeteer-core/internal/cdp/Input.js';
 export type {CdpWebWorker} from 'puppeteer-core/internal/cdp/WebWorker.js';
 export type {Realm} from 'puppeteer-core/internal/api/Realm.js';
 export type {JSHandle as RealmJSHandle} from 'puppeteer-core/internal/api/JSHandle.js';

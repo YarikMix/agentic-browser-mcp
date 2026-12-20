@@ -9,6 +9,7 @@ import sinon from 'sinon';
 import {McpResponse} from '../../src/McpResponse.js';
 import {TextSnapshot} from '../../src/TextSnapshot.js';
 import {
+  CdpKeyboard,
   TimeoutError,
   type ElementHandle,
 } from '../../src/third_party/browser.js';
@@ -25,7 +26,10 @@ import {
   clickAt,
   typeText,
 } from '../../src/tools/input.js';
-import {ElementLookupError} from '../../src/tools/ToolDefinition.js';
+import {
+  ElementLookupError,
+  type ResponseErrorCode,
+} from '../../src/tools/ToolDefinition.js';
 import {
   createHandlerMocks,
   createMockDialog,
@@ -84,7 +88,12 @@ describe('input', () => {
         change: 'observation',
         code: 'INTERACTION_TIMEOUT',
       },
-    ]) {
+    ] satisfies Array<{
+      name: string;
+      change: string;
+      code: ResponseErrorCode | undefined;
+      generic?: boolean;
+    }>) {
       it(`reports observed ${sample.name} without replay`, async () => {
         await withMcpContext(async (response, context, args) => {
           const page = context.getSelectedMcpPage();
@@ -458,7 +467,7 @@ describe('input', () => {
       it(`propagates missing snapshot for ${name} input`, async () => {
         await withMcpContext(async (response, context, args) => {
           const page = context.getSelectedMcpPage();
-          page.textSnapshot = undefined;
+          page.textSnapshot = null;
           const code = sinon.spy(response, 'setErrorCode');
           await assert.rejects(
             factory(args).handler(
@@ -513,8 +522,10 @@ describe('input', () => {
             throw error;
           };
           page.pptrPage.mouse.click.callsFake(fail);
-          page.pptrPage.keyboard.type.callsFake(fail);
-          page.pptrPage.keyboard.press.callsFake(fail);
+          const keyboard = sinon.createStubInstance(CdpKeyboard);
+          keyboard.type.callsFake(fail);
+          keyboard.press.callsFake(fail);
+          Object.defineProperty(page.pptrPage, 'keyboard', {value: keyboard});
           if (failure === 'events') {
             page.waitForEventsAfterAction.rejects(error);
           }
@@ -588,9 +599,9 @@ describe('input', () => {
           const code = sinon.spy(response, 'setErrorCode');
           for (const failure of ['snapshot', 'uid', 'handle']) {
             let uid = 'foreign';
-            let expectedCode = 'INTERACTION_STALE_UID';
+            let expectedCode: ResponseErrorCode = 'INTERACTION_STALE_UID';
             if (failure === 'snapshot') {
-              page.textSnapshot = undefined;
+              page.textSnapshot = null;
             } else {
               page.textSnapshot = await TextSnapshot.create(page);
               if (failure === 'handle') {
