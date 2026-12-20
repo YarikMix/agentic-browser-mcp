@@ -23,7 +23,10 @@ import type {JSONSchema7Definition} from '../src/third_party/index.js';
 import {ToolHandler} from '../src/ToolHandler.js';
 import {ToolCategory} from '../src/tools/categories.js';
 import {handleDialog} from '../src/tools/pages.js';
-import {definePageTool} from '../src/tools/ToolDefinition.js';
+import {
+  definePageTool,
+  ElementLookupError,
+} from '../src/tools/ToolDefinition.js';
 import type {TextSnapshotNode} from '../src/types.js';
 
 import {
@@ -2387,6 +2390,53 @@ describe('McpPage', () => {
       });
       assert.strictEqual(mcpPage.textSnapshot, verboseSnapshot);
     });
+  });
+
+  describe('typed UID lookup evidence', () => {
+    for (const condition of ['snapshot', 'uid', 'handle', 'exception']) {
+      it(`distinguishes ${condition} without trusting error text`, async () => {
+        const {mcpPage} = await createMcpPage();
+        const original = Object.assign(new Error('INTERACTION_STALE_UID'), {
+          code: 'INTERACTION_STALE_UID',
+        });
+        const node: TextSnapshotNode = {
+          id: '1_1',
+          role: 'button',
+          children: [],
+          elementHandle: async () => {
+            if (condition === 'exception') {
+              throw original;
+            }
+            return null;
+          },
+        };
+        if (condition !== 'snapshot') {
+          mcpPage.textSnapshot = new TextSnapshot({
+            root: node,
+            idToNode: new Map(condition === 'uid' ? [] : [[node.id, node]]),
+            snapshotId: '1',
+            hasSelectedElement: false,
+            verbose: false,
+          });
+        }
+        await assert.rejects(mcpPage.getElementByUid(node.id), error => {
+          assert.ok(error instanceof Error);
+          if (condition === 'exception') {
+            assert.equal(error instanceof ElementLookupError, false);
+            assert.equal(error.cause, original);
+          } else {
+            assert.ok(error instanceof ElementLookupError);
+            assert.equal(
+              error.code,
+              condition === 'handle'
+                ? 'INTERACTION_UNAVAILABLE'
+                : 'INTERACTION_STALE_UID',
+            );
+          }
+          return true;
+        });
+      });
+    }
   });
 
   describe('getCssStylesForUid()', () => {

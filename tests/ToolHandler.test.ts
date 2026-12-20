@@ -47,6 +47,7 @@ import {screenshot} from '../src/tools/screenshot.js';
 import {evaluateScript} from '../src/tools/script.js';
 import {takeSnapshot, waitFor} from '../src/tools/snapshot.js';
 import {
+  ElementLookupError,
   defineBrowserlessTool,
   definePageTool,
   defineTool,
@@ -318,20 +319,19 @@ describe('ToolHandler', () => {
     ['fill_form', fillForm],
   ] as const) {
     for (const structured of [false, true]) {
-      const failures =
-        structured && ['click', 'fill'].includes(name)
-          ? [
-              'locator',
-              'lookup',
-              'events',
-              'spoof',
-              'dialog',
-              'denied',
-              'cancelled',
-            ]
-          : ['locator'];
+      const failures = structured
+        ? [
+            'locator',
+            'lookup',
+            'events',
+            'spoof',
+            'dialog',
+            'denied',
+            'cancelled',
+          ]
+        : ['locator'];
       for (const failure of failures) {
-        it(`classifies only click/fill locator timeouts (${name}, structured=${structured}, ${failure})`, async () => {
+        it(`classifies only own input timeouts (${name}, structured=${structured}, ${failure})`, async () => {
           const args = createMockParsedArguments({
             experimentalStructuredContent: structured,
           });
@@ -404,9 +404,7 @@ describe('ToolHandler', () => {
           assert.equal(
             result.structuredContent &&
               Reflect.get(result.structuredContent, 'errorCode'),
-            structured &&
-              failure === 'locator' &&
-              ['click', 'fill'].includes(definition.name)
+            structured && failure === 'locator'
               ? 'INTERACTION_TIMEOUT'
               : undefined,
           );
@@ -420,6 +418,36 @@ describe('ToolHandler', () => {
       }
     }
   }
+
+  it('routes snapshot UID failures to the requested page, not the selected page', async () => {
+    const args = createMockParsedArguments({
+      pageIdRouting: true,
+      experimentalStructuredContent: true,
+    });
+    const selected = createMockMcpPage({id: 1});
+    const target = createMockMcpPage({id: 2});
+    const context = createMockMcpContext({selectedPage: selected});
+    context.ensureBrowser.resolves(createMockPuppeteerBrowser());
+    context.getPageById.withArgs(2).returns(target);
+    target.getElementByUid.rejects(
+      new ElementLookupError('SECRET_UID', 'INTERACTION_STALE_UID'),
+    );
+    const result = await new ToolHandler(
+      click(args),
+      createMockServerConfig(args),
+      async () => context,
+      () => {},
+    ).handle({pageId: 2, uid: 'foreign'});
+    assert.equal(result.isError, true);
+    assert.ok(result.structuredContent);
+    assert.equal(
+      Reflect.get(result.structuredContent, 'errorCode'),
+      'INTERACTION_STALE_UID',
+    );
+    sinon.assert.calledOnceWithExactly(target.getElementByUid, 'foreign');
+    sinon.assert.notCalled(selected.getElementByUid);
+    sinon.assert.notCalled(target.waitForEventsAfterAction);
+  });
 
   /** Runs `fn` as a task on `queue`. */
   async function runOn(queue: TaskQueue, fn: () => Promise<void>) {

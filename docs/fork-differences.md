@@ -414,6 +414,27 @@ CrUX «не запрошен» отличается от «нет данных»
   Namespace SDK 19.5 теряет error details: untyped throw прекращает вызовы без
   fallback/диагностики. Opt-in sensitivity/unknown frames/origin loss запрещают снимок.
   Недостающий выданный observation tool помечается missing; deny прекращает всё.
+- Ввод передаёт типизированные `INTERACTION_STALE_UID` (нет снимка/UID или
+  подтверждено отсоединение), `INTERACTION_UNAVAILABLE` (нет handle либо после
+  отказа узел отключён/невидим) и `INTERACTION_OBSCURED` (после отказа указателя
+  посторонний элемент в подтверждённой точке цели). Это наблюдения, не причины
+  и не гарантия отсутствия частичного ввода. Неоднозначная геометрия, iframe,
+  shadow, потомок, пустой hit и `pointer-events:none` не доказывают перекрытие.
+  Проверка ограничена временем, выполняется только после отказа на том же
+  handle, без событий/изменений/повтора. При dialog/abort/недоступном наблюдении
+  сохраняется исходный результат; таймаут ожидания событий/chooser не становится
+  `INTERACTION_TIMEOUT`. С `browserGeneration` разрешены только пары ввода:
+  timeout для всех команд ввода, stale/unavailable для UID-команд, obscured
+  для click/hover/drag/upload. Текст — фиксированная подсказка без сырых данных.
+  Неизвестные коды ввода удаляются, uncertain и не-input контракты сохранены.
+  В scenario click/fill новые допустимые коды дают blocked с точной причиной,
+  без дальнейших вызовов, replay и новых прав на screenshot; прежние timeout
+  сохраняют диагностику. Прямой вызов сохраняет нативное сообщение.
+  Проверки: [UID](../tests/McpPage.test.ts),
+  [матрица обработчика](../tests/ToolHandler.test.ts),
+  [синтетический DOM и пути ввода](../tests/tools/input.test.ts),
+  [очистка OMP](../omp/tests/session-pool.test.ts),
+  [сценарии](../omp/tests/scenario.test.ts).
 - `evaluate_script` помечает подтверждённый синтаксический отказ подготовки кодом
   `EVALUATE_SCRIPT_SYNTAX_ERROR`: только `Runtime.compileScript` без сохранения
   и запуска в исходном CDP-контексте подтверждает диагноз. Грамматика Node не

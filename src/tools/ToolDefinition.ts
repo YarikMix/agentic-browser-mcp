@@ -283,7 +283,21 @@ export interface DevToolsData {
 }
 
 export type ResponseErrorCode =
-  'WAIT_TIMEOUT' | 'INTERACTION_TIMEOUT' | 'EVALUATE_SCRIPT_SYNTAX_ERROR';
+  | 'WAIT_TIMEOUT'
+  | 'INTERACTION_TIMEOUT'
+  | 'INTERACTION_STALE_UID'
+  | 'INTERACTION_UNAVAILABLE'
+  | 'INTERACTION_OBSCURED'
+  | 'EVALUATE_SCRIPT_SYNTAX_ERROR';
+
+export class ElementLookupError extends Error {
+  constructor(
+    message: string,
+    readonly code: 'INTERACTION_STALE_UID' | 'INTERACTION_UNAVAILABLE',
+  ) {
+    super(message);
+  }
+}
 
 export interface Response {
   setCreatedPage(page: ContextPage): void;

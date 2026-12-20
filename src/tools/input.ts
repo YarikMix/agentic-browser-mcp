@@ -5,6 +5,7 @@
 import type {ParsedArguments} from '../config/mcp-options.js';
 import type {
   ElementHandle,
+  JSHandle,
   KeyInput,
   MouseClickOptions,
 } from '../third_party/browser.js';
@@ -14,15 +15,18 @@ import {validateBackgroundPopupUrl} from '../utils/backgroundPopup.js';
 import {parseKey, throwIfInvalidKey} from '../utils/keyboard.js';
 import {logger} from '../utils/logger.js';
 import {raceWithSignal} from '../utils/raceWithSignal.js';
+import {raceWithTimeout} from '../utils/raceWithTimeout.js';
 import type {WaitForEventsResult} from '../utils/WaitForHelper.js';
 import {zodTransform} from '../utils/zod.js';
 
 import {ToolCategory} from './categories.js';
 import {
   definePageTool,
+  ElementLookupError,
   type ContextPage,
   type PageToolFactory,
   type Response,
+  type ResponseErrorCode,
 } from './ToolDefinition.js';
 
 const dblClickSchema = zod
@@ -92,15 +96,149 @@ async function handleActionError(
   );
 }
 
-// Только таймаут самого локатора разрешает собрать диагностику действия.
-async function handleLocatorError(
+async function getInputHandle(
+  uid: string,
+  page: ContextPage,
+  response: Response,
+  signal?: AbortSignal,
+) {
+  try {
+    return await page.getElementByUid(uid);
+  } catch (error) {
+    if (
+      error instanceof ElementLookupError &&
+      !page.getDialog() &&
+      !signal?.aborted
+    ) {
+      response.setErrorCode(error.code);
+    }
+    throw error;
+  }
+}
+
+// Состояние после отказа — наблюдение, а не доказательство его причины.
+async function handleInputError(
   error: unknown,
   page: ContextPage,
-  response?: Response,
+  response: Response,
+  options: {
+    handle?: ElementHandle<Element>;
+    otherHandle?: ElementHandle<Element>;
+    pointer?: boolean;
+    signal?: AbortSignal;
+    cancelSignal?: AbortSignal;
+  } = {},
 ): Promise<never> {
+  const signal =
+    options.cancelSignal && options.signal
+      ? AbortSignal.any([options.cancelSignal, options.signal])
+      : (options.cancelSignal ?? options.signal);
+  if (
+    page.getDialog() ||
+    signal?.aborted ||
+    (error instanceof Error &&
+      ['AbortError', 'ProtocolError', 'TargetCloseError'].includes(error.name))
+  ) {
+    throw error;
+  }
   const {TimeoutError} = await loadBrowser();
-  if (response && !page.getDialog() && error instanceof TimeoutError) {
-    response.setErrorCode('INTERACTION_TIMEOUT');
+  let code: ResponseErrorCode | undefined;
+  if (error instanceof TimeoutError) {
+    code = 'INTERACTION_TIMEOUT';
+  }
+  for (const handle of [options.handle, options.otherHandle]) {
+    if (!handle) {
+      continue;
+    }
+    try {
+      const observed = await raceWithTimeout(
+        handle.evaluate((node, pointer) => {
+          if (!node.isConnected) {
+            return 'INTERACTION_STALE_UID';
+          }
+          const style = getComputedStyle(node);
+          const rects = node.getClientRects();
+          if (
+            node.matches(':disabled') ||
+            style.visibility === 'hidden' ||
+            style.visibility === 'collapse' ||
+            rects.length === 0
+          ) {
+            return 'INTERACTION_UNAVAILABLE';
+          }
+          const rect = rects[0];
+          if (rect.width === 0 || rect.height === 0) {
+            return 'INTERACTION_UNAVAILABLE';
+          }
+          if (
+            !pointer ||
+            !(node instanceof HTMLElement) ||
+            window !== window.top ||
+            node.getRootNode() !== document ||
+            rects.length !== 1 ||
+            rect.left < 0 ||
+            rect.top < 0 ||
+            rect.right > innerWidth ||
+            rect.bottom > innerHeight
+          ) {
+            return undefined;
+          }
+          for (
+            let current: Element | null = node;
+            current;
+            current = current.parentElement
+          ) {
+            const css = getComputedStyle(current);
+            if (
+              css.pointerEvents === 'none' ||
+              css.transform !== 'none' ||
+              css.rotate !== 'none' ||
+              css.scale !== 'none' ||
+              css.translate !== 'none' ||
+              css.perspective !== 'none' ||
+              css.clipPath !== 'none' ||
+              css.clip !== 'auto' ||
+              css.maskImage !== 'none' ||
+              css.zoom !== '1' ||
+              (current !== document.body &&
+                current !== document.documentElement &&
+                (css.overflowX !== 'visible' || css.overflowY !== 'visible'))
+            ) {
+              return undefined;
+            }
+          }
+          const hit = document.elementFromPoint(
+            rect.x + rect.width / 2,
+            rect.y + rect.height / 2,
+          );
+          if (
+            hit &&
+            !hit.shadowRoot &&
+            hit.getRootNode() === document &&
+            !node.contains(hit) &&
+            !hit.contains(node)
+          ) {
+            return 'INTERACTION_OBSCURED';
+          }
+          return undefined;
+        }, options.pointer === true),
+        {
+          timeoutMs: 200,
+          signal,
+          createError: () => new Error('Interaction observation unavailable.'),
+        },
+      );
+      if (observed) {
+        code = observed;
+        break;
+      }
+    } catch {
+      // Недоступное наблюдение не меняет исходный отказ.
+      break;
+    }
+  }
+  if (code && !page.getDialog() && !signal?.aborted) {
+    response.setErrorCode(code);
   }
   throw error;
 }
@@ -113,11 +251,28 @@ async function handleLocatorError(
  */
 async function waitForEventsAfterRawInput(
   page: ContextPage,
-  action: () => Promise<void>,
+  response: Response,
+  action: (signal: AbortSignal) => Promise<void>,
+  options: {
+    target?: () => ElementHandle<Element>;
+    otherTarget?: () => ElementHandle<Element> | undefined;
+    cancelSignal?: AbortSignal;
+  } = {},
 ): Promise<WaitForEventsResult | undefined> {
   try {
     return await page.waitForEventsAfterAction(signal =>
-      raceWithSignal(action(), signal),
+      raceWithSignal(
+        action(signal).catch(error =>
+          handleInputError(error, page, response, {
+            signal,
+            cancelSignal: options.cancelSignal,
+            handle: options.target?.(),
+            otherHandle: options.otherTarget?.(),
+            pointer: true,
+          }),
+        ),
+        signal,
+      ),
     );
   } catch (error) {
     if (!page.getDialog()) {
@@ -128,13 +283,20 @@ async function waitForEventsAfterRawInput(
   }
 }
 
+function isNativeSelectHandle(
+  handle: JSHandle<HTMLSelectElement | null>,
+): handle is ElementHandle<HTMLSelectElement> {
+  return handle.asElement() !== null;
+}
+
 async function selectNativeSelectOption(
   handle: ElementHandle<Element>,
   signal: AbortSignal,
   page: ContextPage,
   response: Response,
+  cancelSignal?: AbortSignal,
 ): Promise<boolean> {
-  using selectHandle = await handle.evaluateHandle(node => {
+  using select = await handle.evaluateHandle(node => {
     if (!(node instanceof HTMLOptionElement)) {
       return null;
     }
@@ -155,8 +317,7 @@ async function selectNativeSelectOption(
     return select;
   });
 
-  using select = selectHandle.asElement() as ElementHandle<Element> | null;
-  if (!select) {
+  if (!isNativeSelectHandle(select)) {
     return false;
   }
 
@@ -169,7 +330,13 @@ async function selectNativeSelectOption(
   await select
     .asLocator()
     .fill(value, {signal})
-    .catch(error => handleLocatorError(error, page, response));
+    .catch(error =>
+      handleInputError(error, page, response, {
+        handle: select,
+        signal,
+        cancelSignal,
+      }),
+    );
 
   return true;
 }
@@ -220,9 +387,18 @@ export const click: PageToolFactory = definePageTool<typeof clickSchema>(
         const expected = validateBackgroundPopupUrl(
           request.params.backgroundPopupUrl,
         ).href;
-        const captured = await request.page.capturePopupClick(
-          request.params.uid,
-        );
+        const captured = await request.page
+          .capturePopupClick(request.params.uid)
+          .catch(error => {
+            if (
+              error instanceof ElementLookupError &&
+              !request.signal?.aborted &&
+              !request.page.getDialog()
+            ) {
+              response.setErrorCode(error.code);
+            }
+            throw error;
+          });
         const pageId = await context.openBackgroundPopup(
           request.page.id,
           captured,
@@ -237,7 +413,12 @@ export const click: PageToolFactory = definePageTool<typeof clickSchema>(
         return;
       }
       const uid = request.params.uid;
-      using handle = await request.page.getElementByUid(uid);
+      using handle = await getInputHandle(
+        uid,
+        request.page,
+        response,
+        request.signal,
+      );
       const aXNode = request.page.getAXNodeByUid(uid);
       const verb = clickVerb(request.params.dblClick, request.params.button);
       const shouldSelectNativeOption =
@@ -254,6 +435,7 @@ export const click: PageToolFactory = definePageTool<typeof clickSchema>(
                 signal,
                 request.page,
                 response,
+                request.signal,
               ))
             ) {
               return;
@@ -267,7 +449,12 @@ export const click: PageToolFactory = definePageTool<typeof clickSchema>(
                 signal,
               })
               .catch(error =>
-                handleLocatorError(error, request.page, response),
+                handleInputError(error, request.page, response, {
+                  handle,
+                  pointer: true,
+                  signal,
+                  cancelSignal: request.signal,
+                }),
               );
           },
         );
@@ -307,19 +494,24 @@ export const clickAt: PageToolFactory = definePageTool(() => ({
   verifyFilesSchema: {},
   handler: async (request, response) => {
     const page = request.page;
-    const result = await waitForEventsAfterRawInput(page, async () => {
-      const options: MouseClickOptions = {
-        count: request.params.dblClick ? 2 : 1,
-      };
-      if (request.params.button !== undefined) {
-        options.button = request.params.button;
-      }
-      await page.pptrPage.mouse.click(
-        request.params.x,
-        request.params.y,
-        options,
-      );
-    });
+    const result = await waitForEventsAfterRawInput(
+      page,
+      response,
+      async () => {
+        const options: MouseClickOptions = {
+          count: request.params.dblClick ? 2 : 1,
+        };
+        if (request.params.button !== undefined) {
+          options.button = request.params.button;
+        }
+        await page.pptrPage.mouse.click(
+          request.params.x,
+          request.params.y,
+          options,
+        );
+      },
+      {cancelSignal: request.signal},
+    );
     if (!result) {
       response.appendResponseLine(
         request.params.dblClick
@@ -359,11 +551,26 @@ export const hover: PageToolFactory = definePageTool(() => ({
   verifyFilesSchema: {},
   handler: async (request, response) => {
     const uid = request.params.uid;
-    using handle = await request.page.getElementByUid(uid);
+    using handle = await getInputHandle(
+      uid,
+      request.page,
+      response,
+      request.signal,
+    );
     try {
       const result = await request.page.waitForEventsAfterAction(
         async signal => {
-          await handle.asLocator().hover({signal});
+          await handle
+            .asLocator()
+            .hover({signal})
+            .catch(error =>
+              handleInputError(error, request.page, response, {
+                handle,
+                pointer: true,
+                signal,
+                cancelSignal: request.signal,
+              }),
+            );
         },
       );
       response.appendResponseLine(`Successfully hovered over the element`);
@@ -390,7 +597,8 @@ async function selectOption(
   value: string,
   signal: AbortSignal,
   page: ContextPage,
-  response?: Response,
+  response: Response,
+  cancelSignal?: AbortSignal,
 ): Promise<void> {
   let optionFound = false;
   for (const child of aXNode.children) {
@@ -411,7 +619,13 @@ async function selectOption(
           await handle
             .asLocator()
             .fill(childValue, {signal})
-            .catch(error => handleLocatorError(error, page, response));
+            .catch(error =>
+              handleInputError(error, page, response, {
+                handle,
+                signal,
+                cancelSignal,
+              }),
+            );
         }
 
         break;
@@ -436,7 +650,8 @@ function hasOptionChildren(aXNode: TextSnapshotNode): boolean {
 async function fillFormElements(
   elements: Array<{uid: string; value: string}>,
   page: ContextPage,
-  response?: Response,
+  response: Response,
+  cancelSignal?: AbortSignal,
 ): Promise<{result?: WaitForEventsResult; interruptedUid?: string}> {
   let currentUid: string | undefined;
   try {
@@ -445,7 +660,7 @@ async function fillFormElements(
         const previousUid = currentUid;
         currentUid = undefined;
         using handle = await raceWithSignal(
-          page.getElementByUid(uid),
+          getInputHandle(uid, page, response, cancelSignal),
           signal,
         ).catch(error => {
           if (signal.aborted && previousUid) {
@@ -459,7 +674,15 @@ async function fillFormElements(
         // role='combobox' and option children.
         if (aXNode && aXNode.role === 'combobox' && hasOptionChildren(aXNode)) {
           await raceWithSignal(
-            selectOption(handle, aXNode, value, signal, page, response),
+            selectOption(
+              handle,
+              aXNode,
+              value,
+              signal,
+              page,
+              response,
+              cancelSignal,
+            ),
             signal,
           );
         } else {
@@ -481,7 +704,13 @@ async function fillFormElements(
               await handle
                 .asLocator()
                 .fill(value === 'true', {signal})
-                .catch(error => handleLocatorError(error, page, response));
+                .catch(error =>
+                  handleInputError(error, page, response, {
+                    handle,
+                    signal,
+                    cancelSignal,
+                  }),
+                );
             } else {
               throw new Error(
                 `Checkboxes, radio boxes and toggles require "true" or "false" value, but ${value} was used`,
@@ -496,7 +725,13 @@ async function fillFormElements(
               .asLocator()
               .setTimeout(fillTimeout)
               .fill(value, {signal})
-              .catch(error => handleLocatorError(error, page, response));
+              .catch(error =>
+                handleInputError(error, page, response, {
+                  handle,
+                  signal,
+                  cancelSignal,
+                }),
+              );
           }
         }
         signal.throwIfAborted();
@@ -541,6 +776,7 @@ export const fill: PageToolFactory = definePageTool(() => ({
       [{uid: request.params.uid, value: request.params.value}],
       request.page,
       response,
+      request.signal,
     );
     if (!result) {
       response.appendResponseLine(
@@ -574,12 +810,17 @@ export const typeText: PageToolFactory = definePageTool(() => ({
   handler: async (request, response) => {
     const page = request.page;
     const submitKey = request.params.submitKey;
-    const result = await waitForEventsAfterRawInput(page, async () => {
-      await page.pptrPage.keyboard.type(request.params.text);
-      if (submitKey) {
-        await page.pptrPage.keyboard.press(submitKey);
-      }
-    });
+    const result = await waitForEventsAfterRawInput(
+      page,
+      response,
+      async () => {
+        await page.pptrPage.keyboard.type(request.params.text);
+        if (submitKey) {
+          await page.pptrPage.keyboard.press(submitKey);
+        }
+      },
+      {cancelSignal: request.signal},
+    );
     const typed = `"${request.params.text}${submitKey ? ` + ${submitKey}` : ''}"`;
     if (!result) {
       response.appendResponseLine(`Typing text ${typed} opened a dialog.`);
@@ -607,16 +848,37 @@ export const drag: PageToolFactory = definePageTool(() => ({
   concurrency: 'page',
   verifyFilesSchema: {},
   handler: async (request, response) => {
-    using fromHandle = await request.page.getElementByUid(
+    using fromHandle = await getInputHandle(
       request.params.from_uid,
+      request.page,
+      response,
+      request.signal,
     );
-    using toHandle = await request.page.getElementByUid(request.params.to_uid);
+    using toHandle = await getInputHandle(
+      request.params.to_uid,
+      request.page,
+      response,
+      request.signal,
+    );
 
-    const result = await waitForEventsAfterRawInput(request.page, async () => {
-      await fromHandle.drag(toHandle);
-      await new Promise(resolve => setTimeout(resolve, 50));
-      await toHandle.drop(fromHandle);
-    });
+    let target = fromHandle;
+    const result = await waitForEventsAfterRawInput(
+      request.page,
+      response,
+      async () => {
+        await fromHandle.drag(toHandle);
+        const {promise, resolve} = Promise.withResolvers<void>();
+        setTimeout(resolve, 50);
+        await promise;
+        target = toHandle;
+        await toHandle.drop(fromHandle);
+      },
+      {
+        target: () => target,
+        otherTarget: () => (target === fromHandle ? toHandle : undefined),
+        cancelSignal: request.signal,
+      },
+    );
     if (!result) {
       response.appendResponseLine(
         `The element was dragged and it opened a dialog.`,
@@ -665,6 +927,8 @@ export const fillForm: PageToolFactory = definePageTool(() => ({
     const {result, interruptedUid} = await fillFormElements(
       request.params.elements,
       request.page,
+      response,
+      request.signal,
     );
     if (!result) {
       // The page is blocked by a dialog, so the remaining elements cannot be
@@ -722,12 +986,16 @@ export const uploadFile: PageToolFactory = definePageTool(() => ({
   },
   handler: async (request, response) => {
     const {uid, filePaths} = request.params;
-    using handle = (await request.page.getElementByUid(
+    using handle = await getInputHandle(
       uid,
-    )) as ElementHandle<HTMLInputElement>;
+      request.page,
+      response,
+      request.signal,
+    );
 
     try {
-      await handle.uploadFile(...filePaths);
+      // Прокси тоже проходит прежнюю попытку uploadFile до открытия chooser.
+      await Reflect.apply(handle.uploadFile, handle, filePaths);
     } catch (err) {
       // Puppeteer rejects multiple files for any element without the
       // `multiple` property, including chooser-opening proxy elements. Only
@@ -740,23 +1008,43 @@ export const uploadFile: PageToolFactory = definePageTool(() => ({
           el => el instanceof HTMLInputElement && el.type === 'file',
         ))
       ) {
-        throw err;
+        await handleInputError(err, request.page, response, {
+          handle,
+          cancelSignal: request.signal,
+        });
       }
       // Some sites use a proxy element to trigger file upload instead of
       // a type=file element. In this case, we want to default to
       // Page.waitForFileChooser() and upload the file this way.
       let fileChooser;
+      const observation = new AbortController();
       try {
         [fileChooser] = await Promise.all([
           request.page.pptrPage.waitForFileChooser({timeout: 3000}),
-          handle.asLocator().click(),
+          handle
+            .asLocator()
+            .click()
+            .catch(error =>
+              handleInputError(error, request.page, response, {
+                handle,
+                pointer: true,
+                signal: observation.signal,
+                cancelSignal: request.signal,
+              }),
+            ),
         ]);
       } catch {
         throw new Error(
           `Failed to upload file. The element could not accept the file directly, and clicking it did not trigger a file chooser.`,
         );
+      } finally {
+        observation.abort();
       }
-      await fileChooser.accept(filePaths);
+      await fileChooser.accept(filePaths).catch(error =>
+        handleInputError(error, request.page, response, {
+          cancelSignal: request.signal,
+        }),
+      );
     }
     if (request.params.includeSnapshot) {
       response.includeSnapshot();
@@ -789,23 +1077,26 @@ export const pressKey: PageToolFactory = definePageTool(() => ({
     const page = request.page;
     const [key, ...modifiers] = request.params.key;
 
-    const result = await waitForEventsAfterRawInput(page, async () => {
-      const heldModifiers: KeyInput[] = [];
-      try {
-        for (const modifier of modifiers) {
-          await page.pptrPage.keyboard.down(modifier);
-          heldModifiers.push(modifier);
+    const result = await waitForEventsAfterRawInput(
+      page,
+      response,
+      async () => {
+        const heldModifiers: KeyInput[] = [];
+        try {
+          for (const modifier of modifiers) {
+            await page.pptrPage.keyboard.down(modifier);
+            heldModifiers.push(modifier);
+          }
+          await page.pptrPage.keyboard.press(key);
+        } finally {
+          // Отпускаем все нажатые модификаторы и при отказе следующих событий.
+          for (const modifier of heldModifiers.toReversed()) {
+            await page.pptrPage.keyboard.up(modifier);
+          }
         }
-        await page.pptrPage.keyboard.press(key);
-      } finally {
-        // Release every modifier that was successfully pressed, even if a
-        // later key event throws. Otherwise a failed press leaves modifiers
-        // logically held down in the browser (see #2309).
-        for (const modifier of heldModifiers.toReversed()) {
-          await page.pptrPage.keyboard.up(modifier);
-        }
-      }
-    });
+      },
+      {cancelSignal: request.signal},
+    );
 
     const keys = [...modifiers, key].join('+');
     if (!result) {

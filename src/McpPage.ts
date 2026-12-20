@@ -48,13 +48,14 @@ import {
   type RunnerResult,
 } from './third_party/index.js';
 import type {ToolGroups} from './tools/thirdPartyDeveloper.js';
-import type {
-  ContextPage,
-  DevToolsData,
-  Response,
-  ScreenRecorderData,
-  WebAuthnAuthenticatorConfig,
-  WebAuthnAuthenticatorState,
+import {
+  ElementLookupError,
+  type ContextPage,
+  type DevToolsData,
+  type Response,
+  type ScreenRecorderData,
+  type WebAuthnAuthenticatorConfig,
+  type WebAuthnAuthenticatorState,
 } from './tools/ToolDefinition.js';
 import type {
   EmulationSettings,
@@ -1523,13 +1524,17 @@ export class McpPage implements ContextPage {
 
   async getElementByUid(uid: string): Promise<ElementHandle<Element>> {
     if (!this.textSnapshot) {
-      throw new Error(
+      throw new ElementLookupError(
         `No snapshot found for page ${this.id ?? '?'}. Use take_snapshot to capture one.`,
+        'INTERACTION_STALE_UID',
       );
     }
     const node = this.textSnapshot.idToNode.get(uid);
     if (!node) {
-      throw new Error(`Element uid "${uid}" not found on page ${this.id}.`);
+      throw new ElementLookupError(
+        `Element uid "${uid}" not found on page ${this.id}.`,
+        'INTERACTION_STALE_UID',
+      );
     }
     return await this.#resolveElementHandle(node, uid);
   }
@@ -1539,17 +1544,16 @@ export class McpPage implements ContextPage {
     uid: string,
   ): Promise<ElementHandle<Element>> {
     const message = `Element with uid ${uid} no longer exists on the page.`;
+    let handle: ElementHandle<Element> | null;
     try {
-      const handle = await node.elementHandle();
-      if (!handle) {
-        throw new Error(message);
-      }
-      return handle;
+      handle = await node.elementHandle();
     } catch (error) {
-      throw new Error(message, {
-        cause: error,
-      });
+      throw new Error(message, {cause: error});
     }
+    if (!handle) {
+      throw new ElementLookupError(message, 'INTERACTION_UNAVAILABLE');
+    }
+    return handle;
   }
 
   getAXNodeByUid(uid: string): TextSnapshotNode | undefined {
