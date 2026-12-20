@@ -12,6 +12,7 @@ import sinon from 'sinon';
 
 import {McpResponse} from '../../src/McpResponse.js';
 import {TextSnapshot} from '../../src/TextSnapshot.js';
+import {CdpFrame, type Protocol} from '../../src/third_party/browser.js';
 import {zod} from '../../src/third_party/index.js';
 import {ToolHandler} from '../../src/ToolHandler.js';
 import {installExtension} from '../../src/tools/extensions.js';
@@ -54,6 +55,201 @@ describe('script', () => {
         );
         const lineEvaluation = response.responseLines[2];
         assert.strictEqual(JSON.parse(lineEvaluation), 10);
+      });
+    });
+    for (const [index, sample] of [
+      {
+        source: `() => /\n/.test('SECRET_SOURCE')`,
+        format: 'function',
+        syntax: true,
+      },
+      {source: 'const SECRET_SOURCE = ;', format: 'script', syntax: true},
+      {
+        source: '() => { throw new SyntaxError("SECRET_RUNTIME"); }',
+        format: 'function',
+        syntax: false,
+      },
+      {
+        source: 'throw new SyntaxError("SECRET_RUNTIME")',
+        format: 'script',
+        syntax: false,
+      },
+      {
+        source:
+          '{ using resource = null; throw new SyntaxError("SECRET_RUNTIME"); }',
+        format: 'script',
+        syntax: false,
+      },
+      {
+        source: '(() => { throw new SyntaxError("SECRET_PREPARATION"); })()',
+        format: 'function',
+        syntax: false,
+      },
+      {
+        source: '() => { throw new Error("SECRET_RUNTIME"); }',
+        format: 'function',
+        syntax: false,
+      },
+    ].entries()) {
+      it(`classifies ${sample.format} failure without confusing runtime errors: case ${index}`, async () => {
+        await withMcpContext(async (_response, context, args) => {
+          const result = await new ToolHandler(
+            evaluateScript(args),
+            createMockServerConfig({
+              ...args,
+              experimentalStructuredContent: true,
+            }),
+            async () => context,
+            () => {},
+          ).handle({
+            pageId: context.getSelectedMcpPage().id,
+            function: sample.source,
+            format: sample.format,
+          });
+          assert.strictEqual(result.isError, true);
+          assert.ok(result.structuredContent);
+          assert.strictEqual(
+            Reflect.get(result.structuredContent, 'errorCode'),
+            sample.syntax ? 'EVALUATE_SCRIPT_SYNTAX_ERROR' : undefined,
+          );
+          if (!sample.syntax) {
+            assert.match(JSON.stringify(result), /SECRET_/);
+          }
+        });
+      });
+    }
+    for (const proof of [
+      'unavailable',
+      'not-syntax',
+      'context-lost',
+      'aborted',
+    ]) {
+      it(`preserves the preparation error without syntax diagnosis when browser proof is ${proof}`, async () => {
+        await withMcpContext(async (response, context, args) => {
+          const page = context.getSelectedMcpPage().pptrPage;
+          const frame = page.mainFrame();
+          assert.ok(frame instanceof CdpFrame);
+          const realm = frame.mainRealm();
+          const executionContext = realm.context;
+          assert.ok(executionContext);
+          const source = `() => /\n/.test('SECRET_SOURCE')`;
+          const original = new Error('SECRET_PREPARATION');
+          const sandbox = sinon.createSandbox();
+          const preparation = sandbox
+            .stub(page, 'evaluateHandle')
+            .rejects(original);
+          const setErrorCode = sandbox.spy(response, 'setErrorCode');
+          const controller = new AbortController();
+          const send = sandbox.stub(realm.client, 'send').callThrough();
+          send
+            .withArgs('Runtime.releaseObject', {objectId: 'compile-error'})
+            .resolves({});
+          send
+            .withArgs('Runtime.compileScript')
+            .callsFake(
+              async (): Promise<Protocol.Runtime.CompileScriptResponse> => {
+                if (proof === 'unavailable') {
+                  throw new Error('SECRET_TRANSPORT');
+                }
+                if (proof === 'context-lost') {
+                  sandbox.stub(realm, 'context').get(() => undefined);
+                }
+                if (proof === 'aborted') {
+                  controller.abort();
+                }
+                return {
+                  exceptionDetails: {
+                    exceptionId: 1,
+                    text: 'SECRET_COMPILER',
+                    lineNumber: 0,
+                    columnNumber: 0,
+                    exception: {
+                      type: 'object',
+                      subtype: 'error',
+                      className:
+                        proof === 'not-syntax' ? 'EvalError' : 'SyntaxError',
+                      objectId: 'compile-error',
+                    },
+                  },
+                };
+              },
+            );
+          try {
+            await assert.rejects(
+              evaluateScript(args).handler(
+                {
+                  params: {function: source},
+                  signal: controller.signal,
+                },
+                response,
+                context,
+              ),
+              error => error === original,
+            );
+            sinon.assert.notCalled(setErrorCode);
+            sinon.assert.calledOnceWithExactly(preparation, `(\n${source}\n)`);
+            sinon.assert.calledOnceWithExactly(
+              send.withArgs('Runtime.compileScript'),
+              'Runtime.compileScript',
+              {
+                expression: `(\n${source}\n)`,
+                sourceURL: '',
+                persistScript: false,
+                executionContextId: executionContext.id,
+              },
+            );
+            if (proof !== 'unavailable') {
+              sinon.assert.calledOnceWithExactly(
+                send.withArgs('Runtime.releaseObject'),
+                'Runtime.releaseObject',
+                {objectId: 'compile-error'},
+              );
+            }
+          } finally {
+            sandbox.restore();
+          }
+        });
+      });
+    }
+    it('leaves an unconfirmed worker syntax failure generic', async () => {
+      const {response, context, args} = createHandlerMocks({
+        categoryExtensions: true,
+        pageIdRouting: false,
+      });
+      const worker = createMockWebWorker();
+      const original = new Error('SECRET_WORKER_PREPARATION');
+      worker.evaluateHandle.rejects(original);
+      context.getWorkerById.returns(createMockMcpWorker({worker}));
+      await assert.rejects(
+        evaluateScript(args).handler(
+          {params: {function: '() => /\n/', serviceWorkerId: 'sw-1'}},
+          response,
+          context,
+        ),
+        error => error === original,
+      );
+      sinon.assert.notCalled(response.setErrorCode);
+    });
+    it('preserves regex escapes supplied through String.raw without compiling again', async () => {
+      await withMcpContext(async (response, context, args) => {
+        const frame = context.getSelectedMcpPage().pptrPage.mainFrame();
+        assert.ok(frame instanceof CdpFrame);
+        const send = sinon.spy(frame.client, 'send');
+        try {
+          await evaluateScript(args).handler(
+            {
+              params: {
+                function: String.raw`() => 'row\n42'.split(/\n/)[1].match(/\d+/)[0]`,
+              },
+            },
+            response,
+            context,
+          );
+          assert.strictEqual(JSON.parse(response.responseLines[2]), '42');
+          sinon.assert.neverCalledWith(send, 'Runtime.compileScript');
+        } finally {
+          send.restore();
+        }
       });
     });
     it('evaluates an inline classic script', async () => {

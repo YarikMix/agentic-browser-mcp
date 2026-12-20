@@ -282,11 +282,14 @@ export interface DevToolsData {
   cdpBackendNodeId?: number;
 }
 
+export type ResponseErrorCode =
+  'WAIT_TIMEOUT' | 'INTERACTION_TIMEOUT' | 'EVALUATE_SCRIPT_SYNTAX_ERROR';
+
 export interface Response {
   setCreatedPage(page: ContextPage): void;
   setScreenshotFilePath(path: string): void;
   setHasSensitiveFields(value: boolean | undefined): void;
-  setErrorCode(code: 'WAIT_TIMEOUT' | 'INTERACTION_TIMEOUT'): void;
+  setErrorCode(code: ResponseErrorCode): void;
   setPagesOwnershipFilter(filter: 'all' | 'mine'): void;
   appendResponseLine(value: string): void;
   setHeapSnapshotAggregates(
