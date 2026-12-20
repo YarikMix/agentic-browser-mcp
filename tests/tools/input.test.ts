@@ -619,6 +619,34 @@ describe('input', () => {
       });
     }
 
+    it('keeps a pending native click guarded past the preparation deadline', async () => {
+      const {page, context, response, args} = createHandlerMocks();
+      const {handle} = createMockElementHandle();
+      const clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout'],
+      });
+      const finish = Promise.withResolvers<void>();
+      page.pptrPage.getDefaultTimeout.returns(100);
+      page.getElementByUid.resolves(handle);
+      handle.click.returns(finish.promise);
+      const settled = sinon.spy();
+      const action = click(args)
+        .handler({params: {uid: 'fixture'}, page}, response, context)
+        .then(settled, settled);
+      await clock.tickAsync(101);
+      sinon.assert.calledOnceWithExactly(handle.click, {
+        count: 1,
+        button: undefined,
+      });
+      sinon.assert.notCalled(settled);
+      finish.resolve();
+      await action;
+      sinon.assert.calledOnceWithExactly(
+        response.appendResponseLine,
+        'Successfully clicked on the element',
+      );
+    });
+
     it('does not replay or disclose a rejected native click', async () => {
       const {page, context, response, args} = createHandlerMocks();
       const {handle} = createMockElementHandle();

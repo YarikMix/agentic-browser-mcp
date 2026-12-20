@@ -389,23 +389,29 @@ export const click: PageToolFactory = definePageTool<typeof clickSchema>(
                 ? [signal, deadline.signal, request.signal]
                 : [signal, deadline.signal],
             );
-            // Повторять можно только наблюдения, но не сам ввод.
-            const sendOnce = async (): Promise<void> => {
-              await waitForClickTarget(handle, inputSignal);
+            try {
+              const timeoutMs = request.page.pptrPage.getDefaultTimeout();
+              const ready = waitForClickTarget(handle, inputSignal);
+              if (timeoutMs === 0) {
+                await raceWithSignal(ready, inputSignal);
+              } else {
+                await raceWithTimeout(ready, {
+                  timeoutMs,
+                  createError: () => new TimeoutError('Click timed out.'),
+                  onTimeout: () => deadline.abort(),
+                  signal: inputSignal,
+                });
+              }
               inputSignal.throwIfAborted();
               pointerPhase = 'sending';
-              await handle.click({
-                count: request.params.dblClick ? 2 : 1,
-                button: request.params.button,
-              });
-            };
-            try {
-              await raceWithTimeout(sendOnce(), {
-                timeoutMs: request.page.pptrPage.getDefaultTimeout(),
-                createError: () => new TimeoutError('Click timed out.'),
-                onTimeout: () => deadline.abort(),
-                signal: inputSignal,
-              });
+              // Отмена клиента не освобождает вкладку во время нативного ввода.
+              await raceWithSignal(
+                handle.click({
+                  count: request.params.dblClick ? 2 : 1,
+                  button: request.params.button,
+                }),
+                signal,
+              );
               pointerPhase = undefined;
             } catch (error) {
               await handleInputError(error, request.page, response, {
