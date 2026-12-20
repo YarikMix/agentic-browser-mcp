@@ -87,8 +87,15 @@ async function installerFixture(
   version = '1.16.0-y.1234567',
   sourceCommit = '1234567890abcdef1234567890abcdef12345678',
   legacy = false,
+  webMcpProfile = true,
 ) {
   const f = await installation('release', version, 'build/src', sourceCommit);
+  if (!webMcpProfile) {
+    const file = path.join(f.plugin, 'omp/package.json');
+    const manifest = JSON.parse(await fs.readFile(file, 'utf8'));
+    delete manifest.webMcpProfile;
+    await fs.writeFile(file, JSON.stringify(manifest));
+  }
   const ownership = path.join(
     f.plugin,
     legacy
@@ -197,8 +204,14 @@ async function installerFixture(
   };
 }
 
-async function retentionFixture() {
-  const f = await installerFixture();
+async function retentionFixture(webMcpProfile = true) {
+  const f = await installerFixture(
+    undefined,
+    undefined,
+    undefined,
+    false,
+    webMcpProfile,
+  );
   const candidates = [];
   try {
     for (const version of ['1.17.0-y.1234567', '1.18.0-y.1234567']) {
@@ -293,6 +306,7 @@ test('release packager stamps one server identity and SDK names without shipping
       await fs.readFile(path.join(staged, 'package.json'), 'utf8'),
     );
     assert.equal(manifest.browserApi, 1);
+    assert.equal(manifest.webMcpProfile, true);
     assert.equal(manifest.version, info.pluginVersion);
     assert.equal(manifest.dependencies, undefined);
     assert.equal(manifest.devDependencies, undefined);
@@ -593,6 +607,10 @@ test('catalog keys bind complete release identity and canonical launch profile',
     await installOmpBrowser({...f.options, apply: true}, f.dependencies);
     const files = {stateDir: state};
     const profile = await readManagedProfile();
+    const initial = await readCatalog(files, f.prior.releaseId, profile);
+    assert.ok(
+      !initial.some(({name}: {name: string}) => name.includes('webmcp')),
+    );
     const keyA = catalogKey(f.prior.releaseId, profile);
     const keyB = catalogKey(f.prior.releaseId, {
       ...profile,
@@ -1940,6 +1958,88 @@ test('apply preserves native route policy, disables generic first, links current
   }
 });
 
+test('WebMCP opt-in survives managed reapply and rejects an incompatible rollback before activation', async () => {
+  const f = await retentionFixture(false);
+  try {
+    const {installOmpBrowser} = f;
+    const opts = {pluginDir: f.b.directory, enableWebMcp: true};
+    assert.equal(
+      (await installOmpBrowser(opts, f.dependencies)).status,
+      'planned',
+    );
+    assert.deepEqual((await readManagedProfile()).args, f.route.args);
+    await installOmpBrowser({...opts, apply: true}, f.dependencies);
+    const profile = await readManagedProfile();
+    assert.deepEqual(profile.args, [
+      f.route.args[0],
+      '--categoryExperimentalWebmcp=true',
+      ...f.route.args.slice(1),
+    ]);
+    assert.deepEqual(profile.env, f.route.env);
+    assert.equal(
+      (
+        await installOmpBrowser(
+          {pluginDir: f.b.directory, apply: true},
+          f.dependencies,
+        )
+      ).status,
+      'unchanged',
+    );
+    for (const apply of [false, true]) {
+      await assert.rejects(
+        installOmpBrowser({pluginDir: f.a.directory, apply}, f.dependencies),
+        {code: 'OMP_BROWSER_PROFILE_UNSUPPORTED'},
+      );
+      assert.equal((await f.store.readCurrent())?.releaseId, f.b.releaseId);
+    }
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('WebMCP opt-in preserves an option split between argv and extra args', async () => {
+  const f = await installerFixture();
+  try {
+    f.route.args.push(
+      '--experimentalStructuredContent=true',
+      '--javascriptEvaluation',
+    );
+    f.route.env.CDM_EXTRA_ARGS = 'false';
+    await fs.writeFile(
+      nativeConfig,
+      JSON.stringify({mcpServers: {'chrome-devtools': f.route}}),
+    );
+    const {installOmpBrowser} = await f.installer();
+    await installOmpBrowser(
+      {...f.options, apply: true, enableWebMcp: true},
+      f.dependencies,
+    );
+    const managed = await readManagedProfile();
+    assert.equal(managed.args.at(-1), '--javascriptEvaluation');
+    assert.equal(managed.env.CDM_EXTRA_ARGS, 'false');
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('installer opt-in cannot override a WebMCP opt-out in extra arguments', async () => {
+  const f = await installerFixture();
+  try {
+    f.route.env.CDM_EXTRA_ARGS += ' --categoryExperimentalWebmcp false';
+    await fs.writeFile(
+      nativeConfig,
+      JSON.stringify({mcpServers: {'chrome-devtools': f.route}}),
+    );
+    const {installOmpBrowser} = await f.installer();
+    await assert.rejects(
+      installOmpBrowser({...f.options, enableWebMcp: true}, f.dependencies),
+      {code: 'OMP_BROWSER_PROFILE_UNSUPPORTED'},
+    );
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test('apply does not add experimental third-party category without an explicit flag', async () => {
   const f = await installerFixture();
   try {
@@ -2025,10 +2125,14 @@ test('OMP runtime preview does not require legacy skills', async () => {
 });
 
 for (const viaEnv of [false, true]) {
-  test(`installer and managed profile preserve explicit comments and idle controls (${viaEnv ? 'env' : 'argv'})`, async () => {
+  test(`installer and managed profile preserve explicit WebMCP, comments and idle controls (${viaEnv ? 'env' : 'argv'})`, async () => {
     const f = await installerFixture();
     try {
-      const controls = ['--devtoolsComments=false', '--idleTimeout=30m'];
+      const controls = [
+        '--categoryExperimentalWebmcp=true',
+        '--devtoolsComments=false',
+        '--idleTimeout=30m',
+      ];
       if (viaEnv) {
         f.route.env.CDM_EXTRA_ARGS += ` ${controls.join(' ')}`;
       } else {
@@ -2048,8 +2152,17 @@ for (const viaEnv of [false, true]) {
       assert.deepEqual(managed.args, f.route.args);
       assert.deepEqual(managed.env, f.route.env);
       const profileFile = path.join(state, 'omp-browser.json');
+      const catalog = await readCatalog(
+        {stateDir: state},
+        f.prior.releaseId,
+        managed,
+      );
+      for (const name of ['list_webmcp_tools', 'execute_webmcp_tool']) {
+        assert.ok(catalog.some((t: {name: string}) => t.name === name));
+      }
       const profile = JSON.parse(await fs.readFile(profileFile, 'utf8'));
       for (const controls of [
+        ['--categoryExperimentalWebmcp', 'false'],
         ['--devtoolsComments=true', '--idleTimeout=1s'],
         ['--devtoolsComments', 'false', '--idleTimeout', '596h'],
         ['--idleTimeout=2147483s'],
@@ -2073,6 +2186,7 @@ for (const viaEnv of [false, true]) {
         assert.deepEqual(managed.env, changed.env);
       }
       for (const invalid of [
+        '--categoryExperimentalWebmcp=maybe',
         '--devtoolsComments=maybe',
         '--idleTimeout=0s',
         '--idleTimeout=1ms',

@@ -67,8 +67,15 @@ loopback HTTP endpoint и известные full-mode аргументы; `--co
 Optional native `timeout` — целое неотрицательное безопасное число миллисекунд,
 0 отключает timeout; отсутствие не добавляет default. `CDM_FILESYSTEM_ROOT` и
 `CDM_EXTRA_ARGS` сохраняют значение и порядок применения launcher. Старый профиль
-с `--categoryExperimentalThirdParty=true` принимается; без явного включения эта
-категория выключена. Явные `--devtoolsComments=false` и `--idleTimeout=30m`
+с `--categoryExperimentalThirdParty=true` принимается. Независимая категория
+`--categoryExperimentalWebmcp=true` добавляет `list_webmcp_tools` и
+`execute_webmcp_tool` для обычных инструментов WebMCP. Обе категории выключены
+по умолчанию. Для WebMCP в подключённом Chrome нужен браузерный флаг
+`--enable-features=WebMCP`, а не дополнительный аргумент MCP. Чтобы добавить
+категорию в существующий профиль, передайте `--enable-webmcp` при preview и apply.
+Установщик не переопределяет явное `false`. При наличии флага несовместимый
+пакет без `webMcpProfile: true` отклоняется до активации, в том числе при откате.
+Явные `--devtoolsComments=false` и `--idleTimeout=30m`
 принимаются как в argv, так и в `CDM_EXTRA_ARGS`, без добавления defaults.
 `devtoolsComments` принимает boolean; `idleTimeout` — положительное целое с
 суффиксом `s`, `m` или `h`, не более 2147483647 мс. Полный argv/env/profile
