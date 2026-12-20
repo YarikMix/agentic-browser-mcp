@@ -25,6 +25,7 @@ import {
   clickAt,
   typeText,
 } from '../../src/tools/input.js';
+import {ElementLookupError} from '../../src/tools/ToolDefinition.js';
 import {
   createHandlerMocks,
   createMockDialog,
@@ -111,7 +112,9 @@ describe('input', () => {
             if (change === 'transform') {
               node.style.transform = 'rotate(10deg)';
             }
-            if (change === 'overlay' || change === 'pointer') {
+            if (
+              ['overlay', 'pointer', 'transform', 'shadow'].includes(change)
+            ) {
               const overlay = document.createElement('div');
               overlay.style.cssText = 'position:fixed;inset:0;z-index:10';
               document.body.append(overlay);
@@ -133,7 +136,49 @@ describe('input', () => {
             assert.ok(frame);
             const frameHandle = await frame.$('button');
             assert.ok(frameHandle);
+            await frameHandle.evaluate(node => {
+              node.style.cssText =
+                'position:fixed;left:20px;top:20px;width:100px;height:40px';
+              const overlay = document.createElement('div');
+              overlay.style.cssText = 'position:fixed;inset:0;z-index:10';
+              document.body.append(overlay);
+            });
             target = frameHandle;
+          }
+          if (['transform', 'frame', 'shadow'].includes(sample.change)) {
+            const geometry = await target.evaluate(node => {
+              const rect = node.getBoundingClientRect();
+              const hit = document.elementFromPoint(
+                rect.x + rect.width / 2,
+                rect.y + rect.height / 2,
+              );
+              return {
+                foreignHit: Boolean(
+                  hit &&
+                  !node.contains(hit) &&
+                  !hit.contains(node) &&
+                  !hit.shadowRoot &&
+                  hit.getRootNode() === document,
+                ),
+                multipleRects: node.getClientRects().length !== 1,
+                inViewport:
+                  rect.left >= 0 &&
+                  rect.top >= 0 &&
+                  rect.right <= innerWidth &&
+                  rect.bottom <= innerHeight,
+                topDocument: window === window.top,
+                documentRoot: node.getRootNode() === document,
+                transformed: getComputedStyle(node).transform !== 'none',
+              };
+            });
+            assert.deepEqual(geometry, {
+              foreignHit: true,
+              multipleRects: false,
+              inViewport: true,
+              topDocument: sample.change !== 'frame',
+              documentRoot: sample.change !== 'shadow',
+              transformed: sample.change === 'transform',
+            });
           }
           const {locator} = createMockElementHandle();
           locator.click.rejects(
@@ -165,6 +210,41 @@ describe('input', () => {
         });
       });
     }
+
+    it('preserves timeout when the first inline fragment is empty but a later fragment is visible', async () => {
+      await withMcpContext(async (response, context, args) => {
+        const page = context.getSelectedMcpPage();
+        await page.pptrPage.setContent('<a href="#"><br>Visible target</a>');
+        using handle = await page.pptrPage.$('a');
+        assert.ok(handle);
+        const rects = await handle.evaluate(node =>
+          Array.from(node.getClientRects(), rect => ({
+            width: rect.width,
+            height: rect.height,
+          })),
+        );
+        assert.ok(rects.length > 1);
+        assert.equal(rects[0].width, 0);
+        assert.ok(
+          rects.slice(1).some(rect => rect.width > 0 && rect.height > 0),
+        );
+        const {locator} = createMockElementHandle();
+        const target: ElementHandle<Element> = handle;
+        locator.click.rejects(new TimeoutError('SECRET_NATIVE'));
+        sinon.stub(target, 'asLocator').returns(locator);
+        sinon.stub(page, 'getElementByUid').resolves(target);
+        const code = sinon.spy(response, 'setErrorCode');
+        await assert.rejects(
+          click(args).handler(
+            {params: {uid: 'fixture'}, page},
+            response,
+            context,
+          ),
+        );
+        sinon.assert.calledOnceWithExactly(code, 'INTERACTION_TIMEOUT');
+        sinon.assert.calledOnce(locator.click);
+      });
+    });
 
     it('keeps a partially filled form and classifies only the failing field', async () => {
       await withMcpContext(async (response, context, args) => {
@@ -496,6 +576,53 @@ describe('input', () => {
             false,
           );
         }
+      });
+
+      it('preserves only pre-action typed lookup evidence through real popup capture', async () => {
+        await withMcpContext(async (response, context, args) => {
+          const page = context.getSelectedMcpPage();
+          await page.pptrPage.setContent('<button>Preview</button>');
+          const opened = sinon.spy(context, 'openBackgroundPopup');
+          const capture = sinon.spy(page, 'capturePopupClick');
+          const lookup = sinon.spy(page, 'getElementByUid');
+          const code = sinon.spy(response, 'setErrorCode');
+          for (const failure of ['snapshot', 'uid', 'handle']) {
+            let uid = 'foreign';
+            let expectedCode = 'INTERACTION_STALE_UID';
+            if (failure === 'snapshot') {
+              page.textSnapshot = undefined;
+            } else {
+              page.textSnapshot = await TextSnapshot.create(page);
+              if (failure === 'handle') {
+                const button = [...page.textSnapshot.idToNode.values()].find(
+                  node => node.role === 'button',
+                );
+                assert.ok(button);
+                sinon.stub(button, 'elementHandle').resolves(null);
+                uid = button.id;
+                expectedCode = 'INTERACTION_UNAVAILABLE';
+              }
+            }
+            await assert.rejects(
+              click(args).handler(
+                {params: {uid, backgroundPopupUrl: expected}, page},
+                response,
+                context,
+              ),
+              error => {
+                assert.ok(error instanceof ElementLookupError);
+                assert.equal(error.code, expectedCode);
+                return true;
+              },
+            );
+            sinon.assert.calledWithExactly(lookup.lastCall, uid);
+            sinon.assert.calledWithExactly(code.lastCall, expectedCode);
+          }
+          sinon.assert.calledThrice(capture);
+          sinon.assert.calledThrice(lookup);
+          sinon.assert.calledThrice(code);
+          sinon.assert.notCalled(opened);
+        });
       });
 
       it('captures once without pointer input, selection or adoption', async () => {

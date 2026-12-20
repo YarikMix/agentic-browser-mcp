@@ -954,11 +954,14 @@ export class McpPage implements ContextPage {
     }
     let sourceDocument: RealmJSHandle<Document> | undefined;
     let errorMessage: string | undefined;
+    let resolvingUid = false;
     try {
       const previous = this.#popupCapture;
       this.#popupCapture = undefined;
       await previous?.document.dispose();
+      resolvingUid = true;
       using handle = await this.getElementByUid(uid);
+      resolvingUid = false;
       const frame = this.pptrPage.mainFrame();
       if (!(frame instanceof CdpFrame) || handle.frame !== frame) {
         errorMessage =
@@ -1202,7 +1205,10 @@ export class McpPage implements ContextPage {
       this.#popupCapture = {url: result.url, document: sourceDocument};
       sourceDocument = undefined;
       return result.url;
-    } catch {
+    } catch (error) {
+      if (resolvingUid && error instanceof ElementLookupError) {
+        throw error;
+      }
       throw new Error(
         errorMessage ??
           'Background popup capture outcome is uncertain. Inspect tabs; do not repeat the click.',

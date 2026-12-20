@@ -96,24 +96,31 @@ async function handleActionError(
   );
 }
 
+function handleInputLookupError(
+  error: unknown,
+  page: ContextPage,
+  response: Response,
+  signal?: AbortSignal,
+): never {
+  if (
+    error instanceof ElementLookupError &&
+    !page.getDialog() &&
+    !signal?.aborted
+  ) {
+    response.setErrorCode(error.code);
+  }
+  throw error;
+}
+
 async function getInputHandle(
   uid: string,
   page: ContextPage,
   response: Response,
   signal?: AbortSignal,
 ) {
-  try {
-    return await page.getElementByUid(uid);
-  } catch (error) {
-    if (
-      error instanceof ElementLookupError &&
-      !page.getDialog() &&
-      !signal?.aborted
-    ) {
-      response.setErrorCode(error.code);
-    }
-    throw error;
-  }
+  return await page
+    .getElementByUid(uid)
+    .catch(error => handleInputLookupError(error, page, response, signal));
 }
 
 // Состояние после отказа — наблюдение, а не доказательство его причины.
@@ -161,13 +168,18 @@ async function handleInputError(
           if (
             node.matches(':disabled') ||
             style.visibility === 'hidden' ||
-            style.visibility === 'collapse' ||
-            rects.length === 0
+            style.visibility === 'collapse'
           ) {
             return 'INTERACTION_UNAVAILABLE';
           }
-          const rect = rects[0];
-          if (rect.width === 0 || rect.height === 0) {
+          let rect: DOMRect | undefined;
+          for (const fragment of rects) {
+            if (fragment.width > 0 && fragment.height > 0) {
+              rect = fragment;
+              break;
+            }
+          }
+          if (!rect) {
             return 'INTERACTION_UNAVAILABLE';
           }
           if (
@@ -389,16 +401,14 @@ export const click: PageToolFactory = definePageTool<typeof clickSchema>(
         ).href;
         const captured = await request.page
           .capturePopupClick(request.params.uid)
-          .catch(error => {
-            if (
-              error instanceof ElementLookupError &&
-              !request.signal?.aborted &&
-              !request.page.getDialog()
-            ) {
-              response.setErrorCode(error.code);
-            }
-            throw error;
-          });
+          .catch(error =>
+            handleInputLookupError(
+              error,
+              request.page,
+              response,
+              request.signal,
+            ),
+          );
         const pageId = await context.openBackgroundPopup(
           request.page.id,
           captured,
@@ -867,9 +877,7 @@ export const drag: PageToolFactory = definePageTool(() => ({
       response,
       async () => {
         await fromHandle.drag(toHandle);
-        const {promise, resolve} = Promise.withResolvers<void>();
-        setTimeout(resolve, 50);
-        await promise;
+        await new Promise(resolve => setTimeout(resolve, 50));
         target = toHandle;
         await toHandle.drop(fromHandle);
       },

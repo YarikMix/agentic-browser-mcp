@@ -299,6 +299,39 @@ describe('McpPage', () => {
   describe('capturePopupClick', () => {
     const server = serverHooks();
 
+    it('keeps lookup exceptions and typed errors after lookup under popup uncertainty', async () => {
+      await withMcpContext(async (_response, context) => {
+        const page = context.getSelectedMcpPage();
+        await page.pptrPage.setContent('<button>Preview</button>');
+        using handle = await page.pptrPage.$('button');
+        assert.ok(handle);
+        const lookup = sinon.stub(page, 'getElementByUid');
+        for (const failure of ['lookup', 'after lookup']) {
+          if (failure === 'lookup') {
+            lookup.rejects(
+              Object.assign(new Error('SECRET_LOOKUP'), {
+                code: 'INTERACTION_STALE_UID',
+              }),
+            );
+          } else {
+            lookup.resolves(handle);
+            sinon
+              .stub(handle, 'backendNodeId')
+              .rejects(
+                new ElementLookupError('SECRET_LATE', 'INTERACTION_STALE_UID'),
+              );
+          }
+          await assert.rejects(page.capturePopupClick('fixture'), error => {
+            assert.ok(error instanceof Error);
+            assert.equal(error instanceof ElementLookupError, false);
+            assert.match(error.message, /outcome is uncertain/);
+            assert.doesNotMatch(error.message, /SECRET_/);
+            return true;
+          });
+        }
+      });
+    });
+
     it('captures the main-world submit handler synchronously and restores the exact descriptor', async () => {
       server.addHtmlRoute('/source', '<h1>Source</h1>');
       await withMcpContext(async (_response, context) => {
