@@ -55,8 +55,11 @@ jobs:
       - name: Prove native GN partition and complete source manifest
         id: partition
         run: |
+          set -euo pipefail
+          report_dir=$(mktemp -d "$RUNNER_TEMP/gn-results.XXXXXX")
+          echo "report-dir=$report_dir" >> "$GITHUB_OUTPUT"
           NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--import=$GITHUB_WORKSPACE/build/devtools-frontend/scripts/node_modules_hook.mjs" \
-            node .github/scripts/check-shards.mjs
+            node .github/scripts/check-shards.mjs "$report_dir/selection.json"
 
       - name: Install Chrome for Testing
         run: |
@@ -69,8 +72,18 @@ jobs:
         timeout-minutes: 10
         run: |
           set -euo pipefail
-          # Дождаться передачи последних результатов дочерних процессов до выхода Node.
+          report_dir="${{ steps.partition.outputs.report-dir }}"
+          trap 'rm -rf "$report_dir"' EXIT
+          export GN_TEST_REPORT="$report_dir/summaries.jsonl"
+          test_status=0
+          # Сохранить штатный force exit, но дождаться передачи событий только в тестовых детях.
           NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--import=$GITHUB_WORKSPACE/build/devtools-frontend/scripts/node_modules_hook.mjs" \
-            xvfb-run -a npm run test:no-build -- --test-concurrency=1 --no-test-force-exit
+            xvfb-run -a npm run test:no-build -- --test-concurrency=1 \
+              --import="$GITHUB_WORKSPACE/.github/scripts/gn-test-drain.mjs" \
+              --test-reporter-destination=stdout \
+              --test-reporter="$GITHUB_WORKSPACE/.github/scripts/gn-test-report.mjs" \
+              --test-reporter-destination=stdout || test_status=$?
+          node .github/scripts/gn-test-report.mjs "$report_dir/selection.json" "$GN_TEST_REPORT"
+          test "$test_status" -eq 0
           source_status=$(git status --porcelain --untracked-files=all)
           test -z "$source_status"

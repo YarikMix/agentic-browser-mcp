@@ -182,23 +182,32 @@ test('GN proof uses generated runner selection and refuses omissions or empty pa
   const manifest = `${gen}/for_agents/tests/tests.txt`;
   put(root, manifest, files.map(name => `${name}.test.js`).join('\n'));
   const output = path.join(root, 'outputs');
+  const selection = path.join(root, 'selection.json');
   const execute = () =>
-    spawnSync(process.execPath, [path.join(scripts, 'check-shards.mjs')], {
-      cwd: root,
-      env: {
-        ...process.env,
-        GITHUB_OUTPUT: output,
-        GTEST_TOTAL_SHARDS: '4',
-        GTEST_SHARD_INDEX: '2',
+    spawnSync(
+      process.execPath,
+      [path.join(scripts, 'check-shards.mjs'), selection],
+      {
+        cwd: root,
+        env: {
+          ...process.env,
+          GITHUB_OUTPUT: output,
+          GTEST_TOTAL_SHARDS: '4',
+          GTEST_SHARD_INDEX: '2',
+        },
+        encoding: 'utf8',
       },
-      encoding: 'utf8',
-    });
+    );
   const result = execute();
   assert.equal(result.status, 0, result.stderr);
   assert.match(
     fs.readFileSync(output, 'utf8'),
     /shard=2\ntotal=4\nmanifest=[a-f0-9]{64}\n/,
   );
+  assert.ok(fs.existsSync(selection), 'Missing selected GN entry files');
+  assert.deepEqual(JSON.parse(fs.readFileSync(selection, 'utf8')), [
+    path.join(root, gen, 'for_agents/tests/c.test.js'),
+  ]);
   put(root, manifest, 'a.test.js\nb.test.js\nc.test.js');
   assert.notEqual(execute().status, 0);
   fs.rmSync(path.join(root, 'tests/d.test.ts'));

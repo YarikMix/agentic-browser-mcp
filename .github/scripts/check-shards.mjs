@@ -66,6 +66,14 @@ verifyPartition(
 assert.equal(process.env.GTEST_TOTAL_SHARDS, String(shardCount));
 const shard = Number(process.env.GTEST_SHARD_INDEX);
 assert.ok(Number.isInteger(shard) && shard >= 0 && shard < shardCount);
+fs.writeFileSync(
+  process.argv[2],
+  JSON.stringify(
+    selections[shard].map(file =>
+      fs.realpathSync(path.resolve(projectRoot, file)),
+    ),
+  ),
+);
 const digest = createHash('sha256')
   .update(JSON.stringify(allTests))
   .digest('hex');
