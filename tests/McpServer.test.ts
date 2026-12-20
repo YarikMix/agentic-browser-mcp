@@ -2790,6 +2790,7 @@ describe('server ownership lifecycle', () => {
       sinon.assert.calledOnceWithExactly(
         browserManager.ensureBrowser,
         sinon.match.number,
+        sinon.match.instanceOf(AbortSignal),
       );
     },
   );
