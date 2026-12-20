@@ -1,0 +1,105 @@
+name: Prepare verification dependencies
+description: Изолированная подготовка проверок без кэша сборки
+inputs:
+  devtools:
+    description: Синхронизировать закреплённый DevTools
+    default: 'true'
+  cache-writer:
+    description: Единственный писатель соответствующего кэша
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - name: Set up Node.js
+      uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      with:
+        node-version: '24'
+
+    - name: Prepare isolated environment
+      shell: bash
+      run: |
+        set -euo pipefail
+        test "$(uname -m)" = x86_64
+        node -e 'if (process.versions.node.split(".")[0] !== "24") process.exit(1)'
+        test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+        source_status=$(git status --porcelain --untracked-files=all)
+        test -z "$source_status"
+        isolated_home=$(mktemp -d "$RUNNER_TEMP/home.XXXXXX")
+        echo "HOME=$isolated_home" >> "$GITHUB_ENV"
+        echo "PUPPETEER_CACHE_DIR=$isolated_home/.cache/puppeteer" >> "$GITHUB_ENV"
+        echo "npm_config_cache=$RUNNER_TEMP/npm-cache" >> "$GITHUB_ENV"
+        npm install --global "bun@$BUN_VERSION"
+        test "$(bun --version)" = "$BUN_VERSION"
+
+    - name: Restore exact npm download cache
+      id: npm-cache
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        path: ${{ runner.temp }}/npm-cache
+        key: npm-v1-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('package-lock.json', 'omp/package-lock.json') }}
+
+    - name: Restore exact prebuild DevTools snapshot
+      if: inputs.devtools == 'true'
+      id: devtools-cache
+      uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        path: ${{ runner.temp }}/devtools-deps.tar
+        key: devtools-v1-${{ runner.os }}-${{ runner.arch }}-node24-f14b7ed8316b705bad7ebb14df8ef3a85f00ac85-${{ hashFiles('package-lock.json', 'scripts/setup-devtools-frontend.ts', 'scripts/build-fork.ts', '.github/scripts/devtools-cache.sh', '.github/actions/prepare-devtools/action.yml') }}
+
+    - name: Restore snapshot into a private build root
+      if: inputs.devtools == 'true' && steps.devtools-cache.outputs.cache-hit == 'true'
+      shell: bash
+      run: bash .github/scripts/devtools-cache.sh restore "$RUNNER_TEMP/devtools-deps.tar"
+
+    - name: Sync pinned DevTools from current source
+      if: inputs.devtools == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        npm run sync
+        test "$(git -C build/devtools-frontend rev-parse HEAD)" = f14b7ed8316b705bad7ebb14df8ef3a85f00ac85
+        source_status=$(git status --porcelain --untracked-files=all)
+        test -z "$source_status"
+
+    - name: Install lightweight suite dependencies
+      if: inputs.devtools != 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        npm ci
+        npm ci --prefix omp
+
+    # PR пишет только в собственную область; ключ main доступен для чтения всем PR.
+    - name: Save npm downloads from the lightweight job
+      if: >-
+        inputs.devtools != 'true' && inputs.cache-writer == 'true' &&
+        github.repository == 'YarikMix/agentic-browser-mcp' &&
+        (github.ref == 'refs/heads/main' ||
+        (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+        steps.npm-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        path: ${{ runner.temp }}/npm-cache
+        key: ${{ steps.npm-cache.outputs.cache-primary-key }}
+
+    - name: Snapshot pinned dependencies before compilation
+      if: >-
+        inputs.devtools == 'true' && inputs.cache-writer == 'true' &&
+        github.repository == 'YarikMix/agentic-browser-mcp' &&
+        (github.ref == 'refs/heads/main' ||
+        (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+        steps.devtools-cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: bash .github/scripts/devtools-cache.sh save "$RUNNER_TEMP/devtools-deps.tar"
+
+    - name: Save prebuild snapshot from the source job
+      if: >-
+        inputs.devtools == 'true' && inputs.cache-writer == 'true' &&
+        github.repository == 'YarikMix/agentic-browser-mcp' &&
+        (github.ref == 'refs/heads/main' ||
+        (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) &&
+        steps.devtools-cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+      with:
+        path: ${{ runner.temp }}/devtools-deps.tar
+        key: ${{ steps.devtools-cache.outputs.cache-primary-key }}

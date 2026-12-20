@@ -26,7 +26,8 @@ defaults:
     shell: bash
 
 jobs:
-  verify:
+  source:
+    name: Source checks
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
@@ -37,32 +38,12 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Set up Node.js
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: ./.github/actions/prepare-devtools
         with:
-          node-version: '24'
+          cache-writer: 'true'
 
-      - name: Prepare isolated environment
-        run: |
-          set -euo pipefail
-          test "$(uname -m)" = x86_64
-          node -e 'if (process.versions.node.split(".")[0] !== "24") process.exit(1)'
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          source_status=$(git status --porcelain --untracked-files=all)
-          test -z "$source_status"
-          isolated_home=$(mktemp -d "$RUNNER_TEMP/home.XXXXXX")
-          echo "HOME=$isolated_home" >> "$GITHUB_ENV"
-          echo "PUPPETEER_CACHE_DIR=$isolated_home/.cache/puppeteer" >> "$GITHUB_ENV"
-          npm install --global "bun@$BUN_VERSION"
-          test "$(bun --version)" = "$BUN_VERSION"
-
-      - name: Sync pinned DevTools
-        run: |
-          set -euo pipefail
-          npm run sync
-          test "$(git -C build/devtools-frontend rev-parse HEAD)" = f14b7ed8316b705bad7ebb14df8ef3a85f00ac85
-          source_status=$(git status --porcelain --untracked-files=all)
-          test -z "$source_status"
+      - name: Check CI verification contracts
+        run: node --test .github/scripts/*.test.mjs
 
       - name: Install Chrome for Testing
         run: |
@@ -73,25 +54,7 @@ jobs:
 
       - name: Generate and require clean source
         id: generate
-        run: |
-          set -euo pipefail
-          capture_generated() {
-            result=$?
-            trap - EXIT
-            # Только отслеживаемые справочники и метрики, без GN cli-options и новых файлов.
-            git diff --no-ext-diff --no-textconv -- \
-              docs/tool-reference.md docs/slim-tool-reference.md docs/configuration.md \
-              src/telemetry/tool_call_metrics.json src/telemetry/flag_usage_metrics.json \
-              > "$RUNNER_TEMP/generated.patch"
-            source_status=$(git status --porcelain --untracked-files=all) || result=1
-            if [[ -n "$source_status" ]]; then
-              git diff --stat --no-ext-diff --no-textconv
-              result=1
-            fi
-            exit "$result"
-          }
-          trap capture_generated EXIT
-          npm run gen
+        run: bash .github/scripts/check-generated.sh
 
       - name: Upload allowed generated diff on failure
         if: ${{ failure() && steps.generate.outcome == 'failure' }}
@@ -107,45 +70,96 @@ jobs:
           set -euo pipefail
           npm run check-format
           npm run verify-npm-package
+          source_status=$(git status --porcelain --untracked-files=all)
+          test -z "$source_status"
 
-      - name: Require complete GN test manifest
-        run: |
-          node --input-type=module <<'NODE'
-          import assert from 'node:assert/strict';
-          import fs from 'node:fs';
-          const manifest = new Set(fs.readFileSync('build/devtools-frontend/out/Default/gen/for_agents/tests/tests.txt', 'utf8').split(/\r?\n/).map(line => line.trim().replaceAll('\\', '/')).filter(Boolean));
-          const sources = fs.readdirSync('tests', {recursive: true}).filter(file => file.endsWith('.test.ts'));
-          assert.ok(sources.length > 0, 'No source tests found');
-          for (const source of sources) {
-            const compiled = source.replace(/\.ts$/, '.js');
-            assert.ok(manifest.has(compiled), `GN manifest omits ${source}`);
-            assert.ok(fs.statSync(`build/devtools-frontend/out/Default/gen/for_agents/tests/${compiled}`).isFile(), `Missing compiled test ${compiled}`);
-          }
-          console.log(`GN manifest covers all ${sources.length} source test files, including fork suites`);
-          NODE
+  light:
+    name: Doctor and OMP
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out triggering SHA
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
 
-      - name: Run GN, doctor and OMP suites
+      - uses: ./.github/actions/prepare-devtools
+        with:
+          devtools: 'false'
+          cache-writer: 'true'
+
+      - name: Run Doctor and OMP once
         run: |
           set -euo pipefail
-          NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--import=$GITHUB_WORKSPACE/build/devtools-frontend/scripts/node_modules_hook.mjs" \
-            xvfb-run -a npm run test:no-build -- --test-concurrency=1
           npm run test:doctor
-          npm ci --prefix omp
           npm run test:omp
           source_status=$(git status --porcelain --untracked-files=all)
           test -z "$source_status"
 
+  # Явные части вместо matrix: verify проверяет наличие и номер каждой части.
+  gn-0:
+    name: GN 0
+    uses: ./.github/workflows/gn-tests.yml
+    with:
+      shard: 0
+  gn-1:
+    name: GN 1
+    uses: ./.github/workflows/gn-tests.yml
+    with:
+      shard: 1
+  gn-2:
+    name: GN 2
+    uses: ./.github/workflows/gn-tests.yml
+    with:
+      shard: 2
+  gn-3:
+    name: GN 3
+    uses: ./.github/workflows/gn-tests.yml
+    with:
+      shard: 3
+
+  verify:
+    name: verify
+    needs: [source, light, gn-0, gn-1, gn-2, gn-3]
+    if: ${{ always() }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - name: Check out triggering SHA
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+
+      - name: Require all checks and four distinct GN shards
+        env:
+          VERIFY_NEEDS: ${{ toJSON(needs) }}
+        run: |
+          node --input-type=module <<'NODE'
+          import {verifyNeeds} from './.github/scripts/ci-verification.mjs';
+          verifyNeeds(JSON.parse(process.env.VERIFY_NEEDS));
+          NODE
+
   package:
-    needs: [verify]
     if: >-
-      ${{ needs.verify.result == 'success' &&
-          github.repository == 'YarikMix/agentic-browser-mcp' &&
+      ${{ github.repository == 'YarikMix/agentic-browser-mcp' &&
           github.ref == 'refs/heads/main' &&
           (github.event_name == 'push' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-22.04
     timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
     steps:
-      - name: Check out verified SHA in a clean job
+      - name: Check out triggering SHA in a clean job
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: ${{ github.sha }}
@@ -161,6 +175,7 @@ jobs:
         run: |
           set -euo pipefail
           test "$(uname -m)" = x86_64
+          node -e 'if (process.versions.node.split(".")[0] !== "24") process.exit(1)'
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           source_status=$(git status --porcelain --untracked-files=all)
           test -z "$source_status"
@@ -178,6 +193,28 @@ jobs:
           npm run marketplace:release
           npm run marketplace:check -- --require-version
           npm run marketplace:tracked
+
+      - name: Require successful verification of this run attempt
+        timeout-minutes: 16
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import {getAttemptJobs, waitForVerification} from './.github/scripts/ci-verification.mjs';
+          const identity = {
+            runId: Number(process.env.GITHUB_RUN_ID),
+            attempt: Number(process.env.GITHUB_RUN_ATTEMPT),
+            sha: process.env.GITHUB_SHA,
+          };
+          assert.ok(Number.isSafeInteger(identity.runId) && identity.runId > 0);
+          assert.ok(Number.isSafeInteger(identity.attempt) && identity.attempt > 0);
+          assert.match(identity.sha, /^[a-f0-9]{40}$/);
+          await waitForVerification(identity, {
+            getJobs: () => getAttemptJobs(process.env.GITHUB_API_URL, process.env.GITHUB_REPOSITORY, identity, process.env.GH_TOKEN),
+          });
+          console.log('Current run, attempt and SHA verified; release upload permitted');
+          NODE
 
       - name: Archive checked plugin and provenance
         run: |

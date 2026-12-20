@@ -1,0 +1,74 @@
+name: GN verification shard
+
+on:
+  workflow_call:
+    inputs:
+      shard:
+        required: true
+        type: number
+    outputs:
+      shard:
+        value: ${{ jobs.gn.outputs.shard }}
+      total:
+        value: ${{ jobs.gn.outputs.total }}
+      manifest:
+        value: ${{ jobs.gn.outputs.manifest }}
+
+permissions:
+  contents: read
+
+env:
+  BUN_VERSION: '1.4.4'
+  PUPPETEER_SKIP_DOWNLOAD: 'true'
+  NODE_TEST_REPORTER: spec
+  LC_ALL: C.UTF-8
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  gn:
+    name: GN shard
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    env:
+      GTEST_TOTAL_SHARDS: '4'
+      GTEST_SHARD_INDEX: ${{ inputs.shard }}
+    outputs:
+      shard: ${{ steps.partition.outputs.shard }}
+      total: ${{ steps.partition.outputs.total }}
+      manifest: ${{ steps.partition.outputs.manifest }}
+    steps:
+      - name: Check out triggering SHA
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: ./.github/actions/prepare-devtools
+
+      - name: Build current source without generation
+        run: npm run build
+
+      - name: Prove native GN partition and complete source manifest
+        id: partition
+        run: |
+          NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--import=$GITHUB_WORKSPACE/build/devtools-frontend/scripts/node_modules_hook.mjs" \
+            node .github/scripts/check-shards.mjs
+
+      - name: Install Chrome for Testing
+        run: |
+          set -euo pipefail
+          chrome_path=$(node node_modules/puppeteer/lib/puppeteer/node/cli.js browsers install chrome@stable --format '{{path}}')
+          test -x "$chrome_path"
+          echo "PUPPETEER_EXECUTABLE_PATH=$chrome_path" >> "$GITHUB_ENV"
+
+      - name: Run GN shard
+        run: |
+          set -euo pipefail
+          NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--import=$GITHUB_WORKSPACE/build/devtools-frontend/scripts/node_modules_hook.mjs" \
+            xvfb-run -a npm run test:no-build -- --test-concurrency=1
+          source_status=$(git status --porcelain --untracked-files=all)
+          test -z "$source_status"
