@@ -15,6 +15,7 @@ import sinon from 'sinon';
 
 import {BrowserManager} from '../src/BrowserManager.js';
 import {puppeteer, type Browser} from '../src/third_party/browser.js';
+import {formatToolDiagnostic} from '../src/utils/errorHandling.js';
 import {flushLogs, saveLogsToFile} from '../src/utils/logger.js';
 import {raceWithSignal} from '../src/utils/raceWithSignal.js';
 
@@ -1447,6 +1448,21 @@ describe('browser', () => {
       assert.strictEqual(error.cause, targetClosed);
     });
 
+    it('retains the known root sandbox reason and advice in safe diagnostics', () => {
+      const error = BrowserManager.rootSandboxLaunchError(
+        new Error('SECRET_LAUNCH_COOKIE'),
+        [],
+        0,
+      );
+      assert.ok(error);
+      const diagnostic = formatToolDiagnostic(error, 'connection');
+      assert.match(diagnostic.message, /running as root/);
+      assert.match(diagnostic.message, /non-root user/);
+      assert.match(diagnostic.message, /unprivileged user/);
+      assert.match(diagnostic.message, /sandbox needs/);
+      assert.doesNotMatch(JSON.stringify(diagnostic), /SECRET_/);
+    });
+
     it('does not explain failures when not running as root', () => {
       assert.strictEqual(
         BrowserManager.rootSandboxLaunchError(targetClosed, [], 1000),
@@ -1513,6 +1529,20 @@ describe('browser', () => {
       assert.match(error.message, /--headless/);
       assert.match(error.message, /Missing X server/);
       assert.strictEqual(error.cause, missingXServer);
+    });
+
+    it('retains the known missing display reason and advice in safe diagnostics', () => {
+      const error = BrowserManager.missingDisplayLaunchError(
+        new Error('Missing X server SECRET_LAUNCH_COOKIE'),
+        false,
+      );
+      assert.ok(error);
+      const diagnostic = formatToolDiagnostic(error, 'connection');
+      assert.match(diagnostic.message, /No X server/);
+      assert.match(diagnostic.message, /--headless/);
+      assert.match(diagnostic.message, /DISPLAY/);
+      assert.match(diagnostic.message, /xvfb-run/);
+      assert.doesNotMatch(JSON.stringify(diagnostic), /SECRET_/);
     });
 
     it('does not explain failures in headless mode', () => {

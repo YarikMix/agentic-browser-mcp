@@ -98,7 +98,7 @@ test('unknown tool failures preserve only source diagnostics across the native S
   }
 });
 
-test('pool admission and thrown call failures retain their actual stage without reflecting exceptions', async () => {
+test('a click effect followed by a bridge throw is uncertain even while its transport stays connected', async () => {
   const f = await fixture();
   const NativeTool = f.bridge.MCPTool;
   const pool = await f.pool();
@@ -122,25 +122,37 @@ test('pool admission and thrown call failures retain their actual stage without 
       /click2.*BROWSER_GENERATION_MISMATCH/,
     );
     f.bridge.MCPTool = class extends NativeTool {
-      async execute() {
+      override async execute(
+        ...args: Parameters<InstanceType<typeof NativeTool>['execute']>
+      ) {
+        await super.execute(...args);
         throw Object.assign(new TypeError('SECRET_NAMESPACE WAIT_TIMEOUT'), {
           cause: new Error('SECRET_CAUSE'),
         });
       }
-    } as typeof NativeTool;
+    };
     const result = await pool.execute(
       'host-root',
-      'click2',
+      'click',
       {pageId: 1, browserGeneration: generation},
       callContext(),
     );
-    assert.notEqual(
+    assert.equal(
       result.details.structuredContent.errorCode,
-      'BROWSER_BOOTSTRAP_FAILED',
+      'BROWSER_CALL_UNCERTAIN',
     );
+    assert.equal(result.details.structuredContent.diagnostic.stage, 'bridge');
     assert.match(
       result.details.structuredContent.errorMessage,
-      /click2.*bridge.*unavailable/s,
+      /click.*bridge.*unavailable/s,
+    );
+    assert.equal(f.connections[0].transport.connected, true);
+    const trace = await f.trace();
+    assert.equal(trace.filter(call => call.params?.name === 'click').length, 1);
+    assert.equal(
+      trace.filter(call => call.event === 'effect' && call.name === 'click')
+        .length,
+      1,
     );
     assert.doesNotMatch(text(result), /SECRET_|WAIT_TIMEOUT/);
   } finally {

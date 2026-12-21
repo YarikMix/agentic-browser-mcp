@@ -50,10 +50,15 @@ const setupCodes = new Set([
 ]);
 const poolFailures = new WeakSet();
 const failure = (code, stage = 'pool') => {
-  const message =
-    code === 'TAB_LIST_REQUIRED'
-      ? 'TAB_LIST_REQUIRED: Call list_pages for a fresh page list before using page references.'
-      : code || 'Failure reason unavailable; bridge exception text withheld.';
+  let message =
+    code || 'Failure reason unavailable; bridge exception text withheld.';
+  if (code === 'TAB_LIST_REQUIRED') {
+    message =
+      'TAB_LIST_REQUIRED: Call list_pages for a fresh page list before using page references.';
+  } else if (stage === 'bridge') {
+    message =
+      'Call outcome is unknown; a confirmed bridge response is unavailable. Exception text withheld.';
+  }
   const result = {
     isError: true,
     details: {
@@ -1117,16 +1122,12 @@ export class BrowserSessionPool {
       return resultFor(result);
     } catch (error) {
       callContext.signal?.throwIfAborted();
-      if (
-        callStarted &&
-        (!entry.alive || !entry.connection.transport.connected)
-      ) {
-        // Потеря actor после начала вызова не доказывает отсутствие эффекта.
-        this.#invalidate(entry);
-        return resultFor(failure('BROWSER_CALL_UNCERTAIN'));
-      }
       if (callStarted) {
-        return resultFor(failure(undefined, 'bridge'));
+        // Отправленная мутация неоднозначна и при ещё открытом транспорте.
+        if (!entry.alive || !entry.connection.transport.connected) {
+          this.#invalidate(entry);
+        }
+        return resultFor(failure('BROWSER_CALL_UNCERTAIN', 'bridge'));
       }
       const reason = entry?.controller.signal.aborted
         ? entry.controller.signal.reason

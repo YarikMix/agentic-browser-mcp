@@ -104,7 +104,8 @@ describe('ToolHandler', () => {
     const tool = defineBrowserlessTool(() => ({
       name: 'future_operation',
       description: 'fixture',
-      annotations: {},
+      annotations: {category: ToolCategory.NAVIGATION, readOnlyHint: true},
+      blockedByDialog: false,
       schema: {},
       concurrency: 'none',
       verifyFilesSchema: {},
@@ -138,7 +139,8 @@ describe('ToolHandler', () => {
     const tool = defineBrowserlessTool(() => ({
       name: 'early_operation',
       description: 'fixture',
-      annotations: {},
+      annotations: {category: ToolCategory.NAVIGATION, readOnlyHint: true},
+      blockedByDialog: false,
       schema: {},
       concurrency: 'none',
       verifyFilesSchema: {},
@@ -169,7 +171,8 @@ describe('ToolHandler', () => {
     const tool = defineBrowserlessTool(() => ({
       name: 'validator_operation',
       description: 'fixture',
-      annotations: {},
+      annotations: {category: ToolCategory.NAVIGATION, readOnlyHint: true},
+      blockedByDialog: false,
       schema: {
         cursor: zod.string().transform(() => {
           throw safeToolError('Cursor validation failed', {
@@ -1112,14 +1115,10 @@ describe('ToolHandler', () => {
         assert.deepStrictEqual(result.content, [
           {type: 'text', text: `Error: ${message}`},
         ]);
-        assert.equal(
-          Reflect.get(result.structuredContent, 'errorMessage'),
-          message,
-        );
-        assert.equal(
-          Reflect.get(result.structuredContent, 'diagnostic').message,
-          message,
-        );
+        const structured = result.structuredContent;
+        assert.ok(structured !== null && typeof structured === 'object');
+        assert.equal(Reflect.get(structured, 'errorMessage'), message);
+        assert.equal(Reflect.get(structured, 'diagnostic').message, message);
         sinon.assert.calledOnceWithExactly(context.managePageOwnership, 1, {
           action: 'adopt',
           confirm: true,

@@ -14,6 +14,8 @@ for_agents_module("ownership") {
     "types.ts",
   ]
 
+  ts_deps = [ "../utils" ]
+
   public_inputs = [ "session-state.d.mts" ]
   public_deps = [ "../..:omp_session_state" ]
 }

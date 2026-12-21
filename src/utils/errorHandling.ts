@@ -164,10 +164,10 @@ export function formatToolDiagnostic(
       break;
     }
     seen.add(current);
-    const reference =
-      current !== null &&
-      (typeof current === 'object' || typeof current === 'function');
-    if (!reference) {
+    if (
+      current === null ||
+      (typeof current !== 'object' && typeof current !== 'function')
+    ) {
       messages.push(
         `${current === undefined || current === null ? 'Unknown' : typeof current}: reason unavailable; untrusted message withheld`,
       );

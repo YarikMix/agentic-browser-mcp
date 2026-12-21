@@ -220,19 +220,18 @@ export class BrowserManager {
     ) {
       return undefined;
     }
+    const launchMessage = error.message;
+    const advice =
+      'chrome-devtools-mcp is running as root and Chrome does not start as root ' +
+      '(https://crbug.com/638180). Run chrome-devtools-mcp as a non-root user; in a ' +
+      'container, create an unprivileged user in the image and switch to it with ' +
+      "USER. For the setup that Chrome's sandbox needs, see " +
+      'https://pptr.dev/troubleshooting#setting-up-chrome-linux-sandbox.';
     return markToolError(
-      new Error(
-        `Chrome failed to start: ${error.message}\n\n` +
-          'chrome-devtools-mcp is running as root and Chrome does not start as root ' +
-          '(https://crbug.com/638180). Run chrome-devtools-mcp as a non-root user; in a ' +
-          'container, create an unprivileged user in the image and switch to it with ' +
-          "USER. For the setup that Chrome's sandbox needs, see " +
-          'https://pptr.dev/troubleshooting#setting-up-chrome-linux-sandbox.',
-        {
-          cause: error,
-        },
-      ),
-      safeDiagnostic`Chrome failed to start: ${error.message}\n\n`,
+      new Error(`Chrome failed to start: ${launchMessage}\n\n${advice}`, {
+        cause: error,
+      }),
+      safeDiagnostic`Chrome failed to start: ${launchMessage}\n\n` + advice,
     );
   }
 
@@ -247,20 +246,22 @@ export class BrowserManager {
     error: Error,
     headless: boolean,
   ): Error | undefined {
-    if (headless || !error.message.includes('Missing X server')) {
+    if (headless) {
       return undefined;
     }
+    const launchMessage = error.message;
+    if (!launchMessage.includes('Missing X server')) {
+      return undefined;
+    }
+    const advice =
+      'No X server is available to show a headed Chrome window. Start ' +
+      'chrome-devtools-mcp with --headless, set DISPLAY to a running X ' +
+      'server, or run chrome-devtools-mcp under xvfb-run.';
     return markToolError(
-      new Error(
-        `Chrome failed to start: ${error.message}\n\n` +
-          'No X server is available to show a headed Chrome window. Start ' +
-          'chrome-devtools-mcp with --headless, set DISPLAY to a running X ' +
-          'server, or run chrome-devtools-mcp under xvfb-run.',
-        {
-          cause: error,
-        },
-      ),
-      safeDiagnostic`Chrome failed to start: ${error.message}\n\n`,
+      new Error(`Chrome failed to start: ${launchMessage}\n\n${advice}`, {
+        cause: error,
+      }),
+      safeDiagnostic`Chrome failed to start: ${launchMessage}\n\n` + advice,
     );
   }
 
