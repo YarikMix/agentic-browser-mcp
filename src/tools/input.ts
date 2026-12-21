@@ -12,6 +12,7 @@ import type {
 import {loadBrowser, zod} from '../third_party/index.js';
 import type {TextSnapshotNode} from '../types.js';
 import {validateBackgroundPopupUrl} from '../utils/backgroundPopup.js';
+import {observeInputTarget, waitForClickTarget} from '../utils/clickTarget.js';
 import {parseKey, throwIfInvalidKey} from '../utils/keyboard.js';
 import {logger} from '../utils/logger.js';
 import {raceWithSignal} from '../utils/raceWithSignal.js';
@@ -20,7 +21,6 @@ import type {WaitForEventsResult} from '../utils/WaitForHelper.js';
 import {zodTransform} from '../utils/zod.js';
 
 import {ToolCategory} from './categories.js';
-import {observeInputTarget, waitForClickTarget} from './clickTarget.js';
 import {
   definePageTool,
   ElementLookupError,

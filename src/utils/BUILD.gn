@@ -18,6 +18,7 @@ for_agents_module("utils") {
     "backgroundPopup.ts",
     "bytes.ts",
     "check-for-updates.ts",
+    "clickTarget.ts",
     "duration.ts",
     "errorHandling.ts",
     "files.ts",
