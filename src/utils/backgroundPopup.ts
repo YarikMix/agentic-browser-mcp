@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {safeToolError} from './errorHandling.js';
+
 export function validateBackgroundPopupUrl(value: string): URL {
   try {
     const url = new URL(value);
@@ -18,7 +20,7 @@ export function validateBackgroundPopupUrl(value: string): URL {
   } catch {
     // Invalid caller input must not appear in diagnostics.
   }
-  throw new Error(
+  throw safeToolError(
     'backgroundPopupUrl must be an absolute HTTP(S) origin and pathname without credentials, query or fragment.',
   );
 }
@@ -42,7 +44,7 @@ export function validateCapturedPopupUrl(
   } catch {
     // Captured URLs can contain credentials or generated query secrets.
   }
-  throw new Error(
+  throw safeToolError(
     'Captured popup does not match the permitted HTTP(S) destination.',
   );
 }

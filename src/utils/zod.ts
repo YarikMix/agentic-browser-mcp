@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 import {zod} from '../third_party/index.js';
+import {formatValidationIssue, safeToolError} from './errorHandling.js';
 
 export function zodTransform<Input, Output>(
   transform: (arg: Input) => Output,
@@ -17,12 +18,14 @@ export function zodTransform<Input, Output>(
             code: 'custom',
             message: issue.message,
             path: issue.path,
+            params: {diagnostic: safeToolError(formatValidationIssue(issue))},
           });
         }
       } else {
         ctx.addIssue({
           code: 'custom',
           message: error instanceof Error ? error.message : String(error),
+          params: {diagnostic: error},
         });
       }
       return zod.NEVER;

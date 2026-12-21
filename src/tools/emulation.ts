@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import {safeToolError, toolError} from '../utils/errorHandling.js';
 import {PredefinedNetworkConditions, zod} from '../third_party/index.js';
 import {
   FORCED_COLORS_VALUES,
@@ -35,17 +36,15 @@ function headerStringTransform(
       parsed === null ||
       Array.isArray(parsed)
     ) {
-      throw new Error('Headers must be a JSON object');
+      throw safeToolError('Headers must be a JSON object');
     }
   } catch (error) {
-    throw new Error(
-      `Invalid JSON for headers: ${error instanceof Error ? error.message : String(error)}`,
-    );
+    throw safeToolError('Invalid JSON for headers', {cause: error});
   }
   const headers: Record<string, string> = {};
   for (const [key, headerValue] of Object.entries(parsed)) {
     if (typeof headerValue !== 'string') {
-      throw new Error(`Header "${key}" must have a string value`);
+      throw toolError`Header "${key}" must have a string value`;
     }
     headers[key] = headerValue;
   }

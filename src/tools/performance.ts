@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import {toolError} from '../utils/errorHandling.js';
 import zlib from 'node:zlib';
 
 import type {ParsedArguments} from '../config/mcp-options.js';
@@ -360,9 +361,7 @@ async function stopTracingAndAppendOutput(
       context.storeTraceRecording(result);
       response.attachTraceSummary(result);
     } else {
-      throw new Error(
-        `There was an unexpected error parsing the trace: ${result.error}`,
-      );
+      throw toolError`There was an unexpected error parsing the trace: ${result.error}`;
     }
   } finally {
     page.setIsRunningPerformanceTrace(false);

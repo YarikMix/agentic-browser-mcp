@@ -2,6 +2,12 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import {
+  diagnosticIdentifier,
+  safeDiagnostic,
+  safeToolError,
+  toolError,
+} from '../utils/errorHandling.js';
 import type {ParsedArguments} from '../config/mcp-options.js';
 import type {
   ElementHandle,
@@ -83,18 +89,12 @@ async function handleActionError(
 
   logger?.('failed to act using a locator', error);
   const {TimeoutError} = await loadBrowser();
-  const reason =
-    error instanceof TimeoutError
-      ? 'The element did not become interactive within the configured timeout.'
-      : error instanceof Error
-        ? error.message
-        : String(error);
-  throw new Error(
-    `Failed to interact with the element with uid ${uid}. ${reason}`,
-    {
-      cause: error,
-    },
-  );
+  let message = safeDiagnostic`Failed to interact with the element with uid ${diagnosticIdentifier(uid)}.`;
+  if (error instanceof TimeoutError) {
+    message +=
+      ' The element did not become interactive within the configured timeout.';
+  }
+  throw safeToolError(message, {cause: error});
 }
 
 function handleInputLookupError(
@@ -166,7 +166,8 @@ async function handleInputError(
         {
           timeoutMs: 200,
           signal,
-          createError: () => new Error('Interaction observation unavailable.'),
+          createError: () =>
+            safeToolError('Interaction observation unavailable.'),
         },
       );
       if (observed && observed !== 'moving' && observed !== 'scroll') {
@@ -316,12 +317,12 @@ export const click: PageToolFactory = definePageTool<typeof clickSchema>(
     handler: async (request, response, context) => {
       if (request.params.backgroundPopupUrl !== undefined) {
         if (request.params.dblClick || request.params.button === 'right') {
-          throw new Error(
+          throw safeToolError(
             'backgroundPopupUrl requires a single left activation.',
           );
         }
         if (args.javascriptEvaluation === false) {
-          throw new Error(
+          throw safeToolError(
             'backgroundPopupUrl requires JavaScript evaluation to be enabled.',
           );
         }
@@ -430,14 +431,16 @@ export const click: PageToolFactory = definePageTool<typeof clickSchema>(
         }
       } catch (error) {
         if (pointerPhase === 'preparing' && request.page.getDialog()) {
-          throw new Error('A dialog interrupted click preparation.');
+          throw safeToolError('A dialog interrupted click preparation.');
         }
         const {TimeoutError} = await loadBrowser();
         // Нативный отказ может содержать разметку перекрывающего элемента.
         const failure =
           !pointerPhase || error instanceof TimeoutError
             ? error
-            : new Error('Click failed. Check the target before continuing.');
+            : safeToolError(
+                'Click failed. Check the target before continuing.',
+              );
         await handleActionError(failure, uid, request.page);
         response.appendResponseLine(
           `The element was ${verb} and it opened a dialog.`,
@@ -607,7 +610,7 @@ async function selectOption(
     }
   }
   if (!optionFound) {
-    throw new Error(`Could not find option with text "${value}"`);
+    throw toolError`Could not find option with text "${value}"`;
   }
 }
 
@@ -686,9 +689,7 @@ async function fillFormElements(
                   }),
                 );
             } else {
-              throw new Error(
-                `Checkboxes, radio boxes and toggles require "true" or "false" value, but ${value} was used`,
-              );
+              throw toolError`Checkboxes, radio boxes and toggles require "true" or "false" value, but ${value} was used`;
             }
           } else {
             // Increase timeout for longer input values.
@@ -1006,9 +1007,7 @@ export const uploadFile: PageToolFactory = definePageTool(() => ({
             ),
         ]);
       } catch {
-        throw new Error(
-          `Failed to upload file. The element could not accept the file directly, and clicking it did not trigger a file chooser.`,
-        );
+        throw toolError`Failed to upload file. The element could not accept the file directly, and clicking it did not trigger a file chooser.`;
       } finally {
         observation.abort();
       }

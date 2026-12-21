@@ -2,6 +2,12 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import {
+  safeDiagnostic,
+  markToolError,
+  safeToolError,
+  toolError,
+} from '../utils/errorHandling.js';
 import path from 'node:path';
 
 import type {ParsedArguments} from '../config/mcp-options.js';
@@ -247,9 +253,12 @@ export const lighthouseAudit: PageToolFactory = definePageTool(
           } catch (error) {
             if (isInvalidUrlError(error)) {
               const url = page.pptrPage.url();
-              throw new Error(
-                `Lighthouse "navigation" mode cannot audit ${url}: it only supports http:, https:, chrome: and chrome-extension: URLs. Use mode "snapshot" to audit the page in its current state.`,
-                {cause: error},
+              throw markToolError(
+                new Error(
+                  `Lighthouse "navigation" mode cannot audit ${url}: it only supports http:, https:, chrome: and chrome-extension: URLs. Use mode "snapshot" to audit the page in its current state.`,
+                  {cause: error},
+                ),
+                safeDiagnostic`Lighthouse "navigation" mode cannot audit ${url}: it only supports http:, https:, chrome: and chrome-extension: URLs. Use mode "snapshot" to audit the page in its current state.`,
               );
             }
             throw error;
@@ -259,7 +268,7 @@ export const lighthouseAudit: PageToolFactory = definePageTool(
         }
 
         if (!result) {
-          throw new Error('Lighthouse audit failed.');
+          throw safeToolError('Lighthouse audit failed.');
         }
       } finally {
         await page.restoreEmulation();
@@ -305,9 +314,7 @@ export const lighthouseAudit: PageToolFactory = definePageTool(
 
       // Lighthouse sets runtimeError when it could not load the page; the categories are unscored.
       if (lhr.runtimeError) {
-        throw new Error(
-          `Lighthouse could not audit the page (${lhr.runtimeError.code}): ${lhr.runtimeError.message} Reports: ${reportPaths.join(', ')}`,
-        );
+        throw toolError`Lighthouse could not audit the page (${lhr.runtimeError.code}): ${lhr.runtimeError.message} Reports: ${reportPaths.join(', ')}`;
       }
 
       const categoryScores = Object.values(lhr.categories).map(c => ({

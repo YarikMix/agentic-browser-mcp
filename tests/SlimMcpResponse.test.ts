@@ -9,6 +9,7 @@ import assert from 'node:assert';
 import {describe, it} from 'node:test';
 
 import {SlimMcpResponse} from '../src/SlimMcpResponse.js';
+import {safeToolError} from '../src/utils/errorHandling.js';
 
 import {
   createMockMcpContext,
@@ -53,7 +54,7 @@ describe('SlimMcpResponse', () => {
   it('includes stored errors in the response text', async () => {
     const response = new SlimMcpResponse(createMockServerConfig());
     response.appendResponseLine('Navigation started');
-    response.setError(new Error('Navigation failed'));
+    response.setError(safeToolError('Navigation failed'));
 
     const {content} = await response.handle(createMockMcpContext());
 

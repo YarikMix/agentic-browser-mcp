@@ -31,6 +31,7 @@ import {
 import type {PageOwnershipView} from '../src/tools/ToolDefinition.js';
 import type {TextSnapshotNode} from '../src/types.js';
 import {parseByteSizeRange} from '../src/utils/bytes.js';
+import {safeToolError, safeDiagnostic} from '../src/utils/errorHandling.js';
 
 import {
   createHandlerMocks,
@@ -96,6 +97,24 @@ after(() => {
 });
 
 describe('McpResponse', () => {
+  it('carries the source diagnostic independently of page artifacts and unsafe causes', async () => {
+    const response = new McpResponse(createMockServerConfig());
+    response.setError(
+      safeToolError(safeDiagnostic`Validation failed: ${'SECRET_VALUE'}`, {
+        cause: new Error('SECRET_PAGE_EXCEPTION'),
+      }),
+    );
+    const result = await response.handle(createMockMcpContext());
+    assert.match(
+      Reflect.get(result.structuredContent, 'diagnostic').message,
+      /Validation failed/,
+    );
+    assert.match(
+      Reflect.get(result.structuredContent, 'errorMessage'),
+      /Cause:.*withheld/,
+    );
+    assert.doesNotMatch(JSON.stringify(result), /SECRET_/);
+  });
   it('new_page reports the created target even when selection differs', async () => {
     const created = createMockMcpPage({
       id: 7,
@@ -1053,7 +1072,7 @@ describe('McpResponse', () => {
         createErrors('thrown in a timer'),
       );
       response.includeConsoleErrorsFrom(page);
-      response.setError(new Error('thrown by the function'));
+      response.setError(safeToolError('thrown by the function'));
 
       const {content} = await response.handle(context);
 

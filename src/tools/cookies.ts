@@ -6,13 +6,14 @@
 
 import {cookieListSchema, cookieDeleteSchema} from '../network/Cookies.js';
 import {OwnershipError} from '../ownership/types.js';
+import {markToolError, safeToolError} from '../utils/errorHandling.js';
 
 import {ToolCategory} from './categories.js';
 import {defineTool, type ToolFactory} from './ToolDefinition.js';
 
 function safeCookieError(error: unknown): never {
   if (error instanceof OwnershipError) {
-    throw new Error(error.code);
+    throw safeToolError(error.code);
   }
   if (
     error instanceof Error &&
@@ -20,9 +21,9 @@ function safeCookieError(error: unknown): never {
       error.message,
     )
   ) {
-    throw new Error(error.message);
+    throw safeToolError(error.message);
   }
-  throw new Error('COOKIE_OPERATION_FAILED');
+  throw safeToolError('COOKIE_OPERATION_FAILED');
 }
 
 export const listCookies: ToolFactory = defineTool(() => ({
@@ -78,6 +79,7 @@ export const deleteCookies: ToolFactory = defineTool(() => ({
   refineSchema: schema =>
     schema.refine(input => cookieDeleteSchema.safeParse(input).success, {
       message: 'Invalid cookie selection.',
+      params: {diagnostic: safeToolError('Invalid cookie selection.')},
     }),
   blockedByDialog: false,
   concurrency: 'exclusive',
@@ -89,7 +91,10 @@ export const deleteCookies: ToolFactory = defineTool(() => ({
     const json = JSON.stringify(result);
     response.appendResponseLine(json);
     if (result.status !== 'deleted' && result.status !== 'not_found') {
-      throw new Error(json);
+      throw markToolError(
+        new Error(json),
+        'Cookie deletion was not verified; details withheld.',
+      );
     }
   },
 }));

@@ -2,6 +2,12 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import {
+  safeDiagnostic,
+  markToolError,
+  safeToolError,
+  toolError,
+} from './utils/errorHandling.js';
 import {execSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import fs from 'node:fs';
@@ -214,16 +220,19 @@ export class BrowserManager {
     ) {
       return undefined;
     }
-    return new Error(
-      `Chrome failed to start: ${error.message}\n\n` +
-        'chrome-devtools-mcp is running as root and Chrome does not start as root ' +
-        '(https://crbug.com/638180). Run chrome-devtools-mcp as a non-root user; in a ' +
-        'container, create an unprivileged user in the image and switch to it with ' +
-        "USER. For the setup that Chrome's sandbox needs, see " +
-        'https://pptr.dev/troubleshooting#setting-up-chrome-linux-sandbox.',
-      {
-        cause: error,
-      },
+    return markToolError(
+      new Error(
+        `Chrome failed to start: ${error.message}\n\n` +
+          'chrome-devtools-mcp is running as root and Chrome does not start as root ' +
+          '(https://crbug.com/638180). Run chrome-devtools-mcp as a non-root user; in a ' +
+          'container, create an unprivileged user in the image and switch to it with ' +
+          "USER. For the setup that Chrome's sandbox needs, see " +
+          'https://pptr.dev/troubleshooting#setting-up-chrome-linux-sandbox.',
+        {
+          cause: error,
+        },
+      ),
+      safeDiagnostic`Chrome failed to start: ${error.message}\n\n`,
     );
   }
 
@@ -241,14 +250,17 @@ export class BrowserManager {
     if (headless || !error.message.includes('Missing X server')) {
       return undefined;
     }
-    return new Error(
-      `Chrome failed to start: ${error.message}\n\n` +
-        'No X server is available to show a headed Chrome window. Start ' +
-        'chrome-devtools-mcp with --headless, set DISPLAY to a running X ' +
-        'server, or run chrome-devtools-mcp under xvfb-run.',
-      {
-        cause: error,
-      },
+    return markToolError(
+      new Error(
+        `Chrome failed to start: ${error.message}\n\n` +
+          'No X server is available to show a headed Chrome window. Start ' +
+          'chrome-devtools-mcp with --headless, set DISPLAY to a running X ' +
+          'server, or run chrome-devtools-mcp under xvfb-run.',
+        {
+          cause: error,
+        },
+      ),
+      safeDiagnostic`Chrome failed to start: ${error.message}\n\n`,
     );
   }
 
@@ -277,7 +289,7 @@ export class BrowserManager {
     signal?: AbortSignal,
   ): Promise<Browser> {
     if (this.#closingCount > 0) {
-      throw new Error('Browser was closed while initializing.');
+      throw safeToolError('Browser was closed while initializing.');
     }
     // Captured before acquiring #mutex, not after: a caller queued here can
     // have its own timeout fire (abandonPendingAttempt()) while it's still
@@ -287,13 +299,15 @@ export class BrowserManager {
     const attempt = this.#browserAttempt;
     using guard = await this.#mutex.acquire();
     if (this.#closingCount > 0) {
-      throw new Error('Browser was closed while initializing.');
+      throw safeToolError('Browser was closed while initializing.');
     }
     if (this.#browserAttempt !== attempt) {
       // Abandoned while queued for the lock — #browser was never touched by
       // this call, so bail immediately without #closeBrowser(), which could
       // otherwise tear down a different, still-current attempt's browser.
-      throw new Error('Connection attempt was abandoned before it completed.');
+      throw safeToolError(
+        'Connection attempt was abandoned before it completed.',
+      );
     }
     if (!this.#browser?.connected) {
       await this.#initBrowser(
@@ -315,7 +329,7 @@ export class BrowserManager {
           ? 'Browser was closed while initializing.'
           : 'Connection attempt was abandoned before it completed.';
       await this.#closeBrowser();
-      throw new Error(reason);
+      throw safeToolError(reason);
     }
     return this.#browser;
   }
@@ -474,11 +488,14 @@ export class BrowserManager {
         error instanceof Error &&
         error.message.includes('The browser is already running')
       ) {
-        throw new Error(
-          `The browser is already running for ${userDataDir}. Use --isolated to run multiple browser instances.`,
-          {
-            cause: error,
-          },
+        throw markToolError(
+          new Error(
+            `The browser is already running for ${userDataDir}. Use --isolated to run multiple browser instances.`,
+            {
+              cause: error,
+            },
+          ),
+          safeDiagnostic`The browser is already running for ${userDataDir}. Use --isolated to run multiple browser instances.`,
         );
       }
       if (error instanceof Error) {
@@ -566,13 +583,11 @@ export class BrowserManager {
               return !!line;
             });
           if (!rawPort || !rawPath) {
-            throw new Error(
-              `Invalid DevToolsActivePort '${fileContent}' found`,
-            );
+            throw toolError`Invalid DevToolsActivePort '${fileContent}' found`;
           }
           const port = parseInt(rawPort, 10);
           if (isNaN(port) || port <= 0 || port > 65535) {
-            throw new Error(`Invalid port '${rawPort}' found`);
+            throw toolError`Invalid port '${rawPort}' found`;
           }
           const browserWSEndpoint = `ws://127.0.0.1:${port}${rawPath}`;
           connectOptions.browserWSEndpoint = browserWSEndpoint;
@@ -584,22 +599,27 @@ export class BrowserManager {
           if (permissionError) {
             throw permissionError;
           }
-          throw new Error(
-            `Could not connect to Chrome in ${userDataDir}. Check if Chrome is running and remote debugging is enabled by going to chrome://inspect/#remote-debugging.`,
-            {
-              cause: error,
-            },
+          throw markToolError(
+            new Error(
+              `Could not connect to Chrome in ${userDataDir}. Check if Chrome is running and remote debugging is enabled by going to chrome://inspect/#remote-debugging.`,
+              {
+                cause: error,
+              },
+            ),
+            safeDiagnostic`Could not connect to Chrome in ${userDataDir}. Check if Chrome is running and remote debugging is enabled by going to chrome://inspect/#remote-debugging.`,
           );
         }
       } else {
         if (!channel) {
-          throw new Error('Channel must be provided if userDataDir is missing');
+          throw safeToolError(
+            'Channel must be provided if userDataDir is missing',
+          );
         }
         connectOptions.channel =
           channel === 'stable' ? 'chrome' : `chrome-${channel}`;
       }
     } else {
-      throw new Error(
+      throw safeToolError(
         'Either browserURL, wsEndpoint, channel or userDataDir must be provided',
       );
     }
@@ -613,7 +633,7 @@ export class BrowserManager {
     const puppeteer = await loadPuppeteer();
     try {
       if (nativeAgent && (isAborted() || performance.now() >= deadline)) {
-        throw new Error('AGENT_CHROME_CANCELLED');
+        throw safeToolError('AGENT_CHROME_CANCELLED');
       }
       const connected = await this.#connectWithRetry(
         puppeteer,
@@ -625,7 +645,7 @@ export class BrowserManager {
             get handshakeTimeout() {
               const remaining = deadline - performance.now();
               if (remaining <= 0) {
-                throw new Error(
+                throw safeToolError(
                   'Browser connection timed out before starting the WebSocket handshake.',
                 );
               }
@@ -644,18 +664,16 @@ export class BrowserManager {
       return connected;
     } catch (err) {
       if (nativeAgent) {
-        throw new Error('AGENT_CHROME_CONNECT_FAILED');
+        throw safeToolError('AGENT_CHROME_CONNECT_FAILED');
       }
       const permissionError = devToolsActivePortPermissionError(err);
       if (permissionError) {
         throw permissionError;
       }
-      throw new Error(
-        `Could not connect to Chrome. ${autoConnect ? `Check if Chrome is running and remote debugging is enabled by going to chrome://inspect/#remote-debugging.` : `Check if Chrome is running.`}`,
-        {
-          cause: err,
-        },
-      );
+      const message = autoConnect
+        ? 'Could not connect to Chrome. Check if Chrome is running and remote debugging is enabled by going to chrome://inspect/#remote-debugging.'
+        : 'Could not connect to Chrome. Check if Chrome is running.';
+      throw safeToolError(message, {cause: err});
     }
   }
 
@@ -752,7 +770,7 @@ export class BrowserManager {
         browser.close(),
         new Promise<never>((_, reject) => {
           timer = setTimeout(
-            () => reject(new Error('Timed out closing browser')),
+            () => reject(safeToolError('Timed out closing browser')),
             5_000,
           );
           timer.unref?.();

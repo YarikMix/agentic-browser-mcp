@@ -2,6 +2,12 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import {
+  safeToolError,
+  safeDiagnostic,
+  markToolError,
+  toolError,
+} from '../utils/errorHandling.js';
 import {categoryToFlagName} from '../config/category-options.js';
 import type {ParsedArguments} from '../config/mcp-options.js';
 import type {DevToolsCommentBridge} from '../devtools/DevToolsCommentBridge.js';
@@ -94,7 +100,7 @@ export function parseToolParams<Schema extends zod.ZodRawShape>(
 ): zod.output<ReturnType<typeof zod.strictObject<Schema>>> {
   const parsed = zod.strictObject(schema).safeParse(params);
   if (!parsed.success) {
-    throw new Error('Invalid tool arguments.');
+    throw safeToolError('Invalid tool arguments.');
   }
   return parsed.data;
 }
@@ -903,8 +909,12 @@ export function viewportTransform(arg: string | undefined):
   }
   const dimParts = dimensions.split('x');
   if (dimParts.length !== 2 && dimParts.length !== 3) {
-    throw new Error(
-      `Invalid viewport dimensions "${dimensions}". Expected format '${VIEWPORT_FORMAT}'.`,
+    throw markToolError(
+      new Error(
+        `Invalid viewport dimensions "${dimensions}". Expected format '${VIEWPORT_FORMAT}'.`,
+      ),
+      safeDiagnostic`Invalid viewport dimensions "${dimensions}". ` +
+        `Expected format '${VIEWPORT_FORMAT}'.`,
     );
   }
   return viewportSchema.parse({
@@ -925,9 +935,7 @@ export function geolocationTransform(
   }
   const parts = arg.split(',');
   if (parts.length !== 2) {
-    throw new Error(
-      `Invalid geolocation "${arg}". Expected '<latitude>,<longitude>'.`,
-    );
+    throw toolError`Invalid geolocation "${arg}". Expected '<latitude>,<longitude>'.`;
   }
   return geolocationSchema.parse({
     latitude: parts[0],

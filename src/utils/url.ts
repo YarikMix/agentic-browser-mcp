@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import {safeDiagnostic, markToolError, toolError} from './errorHandling.js';
 import os from 'node:os';
 
 // Node 22 has no global URLPattern. The CLI bundle exports Puppeteer's
@@ -241,23 +242,22 @@ export function validateUrlPatterns(
 ): void {
   for (const raw of patterns) {
     if (hasPartialIpv4Hostname(raw)) {
-      throw new Error(
-        `Invalid ${flagName} "${raw}": a partial IPv4 wildcard is not enforced on redirects or subresources. Use an exact IPv4 address or a "*" wildcard instead.`,
-      );
+      throw toolError`Invalid ${flagName} "${raw}": a partial IPv4 wildcard is not enforced on redirects or subresources. Use an exact IPv4 address or a "*" wildcard instead.`;
     }
     let parsed: URLPattern;
     try {
       parsed = new URLPattern(raw);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      throw new Error(`Invalid ${flagName} "${raw}": ${message}`, {
-        cause: error,
-      });
+      throw markToolError(
+        new Error(`Invalid ${flagName} "${raw}": ${message}`, {
+          cause: error,
+        }),
+        safeDiagnostic`Invalid ${flagName} "${raw}": ${message}`,
+      );
     }
     if (parsed.hasRegExpGroups) {
-      throw new Error(
-        `Invalid ${flagName} "${raw}": a regexp group is not enforced on redirects or subresources. Use an exact value or a "*" wildcard instead.`,
-      );
+      throw toolError`Invalid ${flagName} "${raw}": a regexp group is not enforced on redirects or subresources. Use an exact value or a "*" wildcard instead.`;
     }
     const components = [
       parsed.protocol,
@@ -270,9 +270,7 @@ export function validateUrlPatterns(
       parsed.hash,
     ];
     if (components.some(hasNamedGroup)) {
-      throw new Error(
-        `Invalid ${flagName} "${raw}": a ":name" named group is not enforced on redirects or subresources. Use an exact value or a "*" wildcard instead.`,
-      );
+      throw toolError`Invalid ${flagName} "${raw}": a ":name" named group is not enforced on redirects or subresources. Use an exact value or a "*" wildcard instead.`;
     }
   }
 }
@@ -328,44 +326,34 @@ export function validateUrl(url: string, options: ValidateUrlOptions): URL {
   try {
     parsed = new URL(url);
   } catch {
-    throw new Error(
-      `Invalid URL: "${url}". URLs must be valid according to the URL standard.`,
-    );
+    throw toolError`Invalid URL: "${url}". URLs must be valid according to the URL standard.`;
   }
 
   const target = unwrapViewSource(parsed);
   if (!target) {
-    throw new Error(
-      `Invalid URL: "${url}". The view-source: wrapped content is not a valid URL.`,
-    );
+    throw toolError`Invalid URL: "${url}". The view-source: wrapped content is not a valid URL.`;
   }
 
   if (
     javascriptEvaluation === false &&
     DISALLOWED_PROTOCOLS.has(target.protocol)
   ) {
-    throw new Error(
-      `Navigating to ${target.protocol} URLs is not allowed when JavaScript evaluation is disabled.`,
-    );
+    throw toolError`Navigating to ${target.protocol} URLs is not allowed when JavaScript evaluation is disabled.`;
   }
 
   if (fileNavigations === false && target.protocol === 'file:') {
-    throw new Error(
-      `Navigating to file: URLs is not allowed when --file-navigations is disabled.`,
-    );
+    throw toolError`Navigating to file: URLs is not allowed when --file-navigations is disabled.`;
   }
 
   if (target.protocol === 'devtools:') {
-    throw new Error(`Navigating to devtools: URLs is not allowed.`);
+    throw toolError`Navigating to devtools: URLs is not allowed.`;
   }
 
   if (!isAllowedUrl(target.href, {categoryExtensions})) {
     if (target.protocol === 'chrome-extension:') {
-      throw new Error(
-        `Navigating to chrome-extension: URLs is not allowed without --categoryExtensions.`,
-      );
+      throw toolError`Navigating to chrome-extension: URLs is not allowed without --categoryExtensions.`;
     }
-    throw new Error(`Navigating to ${target.protocol} URLs is not allowed.`);
+    throw toolError`Navigating to ${target.protocol} URLs is not allowed.`;
   }
 
   return parsed;

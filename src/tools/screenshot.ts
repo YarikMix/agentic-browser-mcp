@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import {safeToolError} from '../utils/errorHandling.js';
 import type {ParsedArguments} from '../config/mcp-options.js';
 import type {
   BoundingBox,
@@ -210,6 +211,11 @@ export const screenshot: PageToolFactory = definePageTool(
             !(params.temporary === true && params.filePath !== undefined),
           {
             error: 'Providing both "temporary" and "filePath" is not allowed.',
+            params: {
+              diagnostic: safeToolError(
+                'Providing both "temporary" and "filePath" is not allowed.',
+              ),
+            },
             path: ['filePath'],
           },
         ),
@@ -220,7 +226,7 @@ export const screenshot: PageToolFactory = definePageTool(
       },
       handler: async (request, response, context) => {
         if (request.params.uid && request.params.fullPage) {
-          throw new Error(
+          throw safeToolError(
             'Providing both "uid" and "fullPage" is not allowed.',
           );
         }

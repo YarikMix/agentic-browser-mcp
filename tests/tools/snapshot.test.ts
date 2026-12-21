@@ -200,12 +200,11 @@ describe('snapshot', () => {
         thrown => {
           assert.ok(thrown instanceof TimeoutError);
           assert.strictEqual(thrown.cause, error);
-          assert.strictEqual(
+          assert.match(
             thrown.message,
-            `${error.message}. Text matching is case-sensitive. DOM text must ` +
-              'preserve spaces and newlines, whereas snapshot text may ' +
-              'normalize whitespace. Try a shorter distinctive substring.',
+            /timed out.*Text matching is case-sensitive/,
           );
+          assert.match(thrown.message, /shorter distinctive substring/);
           return true;
         },
       );
@@ -231,17 +230,22 @@ describe('snapshot', () => {
         },
       );
       const result = await response.handle(context);
-      const message =
-        `${error.message}. Text matching is case-sensitive. DOM text must ` +
-        'preserve spaces and newlines, whereas snapshot text may ' +
-        'normalize whitespace. Try a shorter distinctive substring.';
-      assert.deepStrictEqual(result.content, [
-        {type: 'text', text: `Error: ${message}`},
-      ]);
-      assert.deepStrictEqual(result.structuredContent, {
-        errorMessage: message,
-        errorCode: 'WAIT_TIMEOUT',
-      });
+      assert.match(
+        JSON.stringify(result.content),
+        /timed out.*Text matching is case-sensitive/,
+      );
+      assert.match(
+        Reflect.get(result.structuredContent, 'errorMessage'),
+        /shorter distinctive substring/,
+      );
+      assert.equal(
+        Reflect.get(result.structuredContent, 'errorCode'),
+        'WAIT_TIMEOUT',
+      );
+      assert.equal(
+        Reflect.get(result.structuredContent, 'diagnostic').stage,
+        'execution',
+      );
     });
 
     it('preserves newlines and repeated spaces in the wait pattern', async () => {

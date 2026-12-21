@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import {safeToolError} from './errorHandling.js';
 import type {ElementHandle} from '../third_party/browser.js';
 
 // Функция сериализуется целиком и выполняется в документе исходного узла.
@@ -133,7 +134,7 @@ export async function waitForClickTarget(
       return;
     }
     if (state === 'INTERACTION_STALE_UID') {
-      throw new Error('Click target detached before input.');
+      throw safeToolError('Click target detached before input.');
     }
     if (!centered && (state === 'scroll' || state === 'INTERACTION_OBSCURED')) {
       centered = true;

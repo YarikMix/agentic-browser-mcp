@@ -61,6 +61,11 @@ import {
 import {createTools} from '../src/tools/tools.js';
 import {executeWebMcpTool} from '../src/tools/webmcp.js';
 import {TaskRunner, type TaskQueue} from '../src/utils/TaskRunner.js';
+import {
+  formatToolDiagnostic,
+  safeToolError,
+  safeDiagnostic,
+} from '../src/utils/errorHandling.js';
 
 import {
   createMockMcpContext,
@@ -84,6 +89,170 @@ import {
 } from './utils.js';
 
 describe('ToolHandler', () => {
+  it('preserves safe causes for future tool families and withholds untrusted exception data', async () => {
+    const args = createMockParsedArguments({
+      experimentalStructuredContent: true,
+    });
+    const context = createMockMcpContext();
+    const cause = safeToolError('invalid interval');
+    Object.assign(cause, {cause});
+    const error = safeToolError(
+      safeDiagnostic`Validation failed for cursor: ${'SECRET_INPUT'}`,
+      {cause},
+    );
+    Object.assign(error, {state: 'SECRET_STATE'});
+    const tool = defineBrowserlessTool(() => ({
+      name: 'future_operation',
+      description: 'fixture',
+      annotations: {},
+      schema: {},
+      concurrency: 'none',
+      verifyFilesSchema: {},
+      handler: async () => {
+        throw error;
+      },
+    }))(args);
+    const result = await new ToolHandler(
+      tool,
+      createMockServerConfig(args),
+      async () => context,
+      () => {},
+    ).handle();
+    assert.equal(result.isError, true);
+    assert.match(
+      JSON.stringify(result.content),
+      /Validation failed for cursor/,
+    );
+    assert.match(
+      JSON.stringify(result.structuredContent),
+      /Cause: invalid interval/,
+    );
+    assert.match(JSON.stringify(result.structuredContent), /cycle/i);
+    assert.doesNotMatch(JSON.stringify(result), /SECRET_/);
+  });
+
+  it('returns early context failures as diagnostics before a response or page exists', async () => {
+    const args = createMockParsedArguments({
+      experimentalStructuredContent: true,
+    });
+    const tool = defineBrowserlessTool(() => ({
+      name: 'early_operation',
+      description: 'fixture',
+      annotations: {},
+      schema: {},
+      concurrency: 'none',
+      verifyFilesSchema: {},
+      handler: async () => {},
+    }))(args);
+    const result = await new ToolHandler(
+      tool,
+      createMockServerConfig(args),
+      async () => {
+        throw safeToolError('Context unavailable', {
+          cause: new Error('SECRET_CONTEXT'),
+        });
+      },
+      () => {},
+    ).handle();
+    assert.equal(result.isError, true);
+    assert.match(
+      JSON.stringify(result.structuredContent),
+      /Context unavailable/,
+    );
+    assert.doesNotMatch(JSON.stringify(result), /SECRET_/);
+  });
+
+  it('reports a thrown validator before dispatch without losing its safe cause', async () => {
+    const args = createMockParsedArguments({
+      experimentalStructuredContent: true,
+    });
+    const tool = defineBrowserlessTool(() => ({
+      name: 'validator_operation',
+      description: 'fixture',
+      annotations: {},
+      schema: {
+        cursor: zod.string().transform(() => {
+          throw safeToolError('Cursor validation failed', {
+            cause: new Error('SECRET_VALIDATOR'),
+          });
+        }),
+      },
+      concurrency: 'none',
+      verifyFilesSchema: {},
+      handler: async () => assert.fail('must not dispatch'),
+    }))(args);
+    const result = await new ToolHandler(
+      tool,
+      createMockServerConfig(args),
+      async () => createMockMcpContext(),
+      () => {},
+    ).handle({cursor: 'SECRET_CURSOR'});
+    assert.equal(result.isError, true);
+    assert.equal(
+      Reflect.get(result.structuredContent!, 'diagnostic').stage,
+      'validation',
+    );
+    assert.match(JSON.stringify(result), /Cursor validation failed/);
+    assert.doesNotMatch(JSON.stringify(result), /SECRET_/);
+  });
+
+  it('formats hostile errors without getters or serialization and bounds causes and graphemes', () => {
+    let accesses = 0;
+    const hostile = Object.defineProperties(
+      {},
+      {
+        message: {
+          get() {
+            accesses++;
+            throw new Error('SECRET_GETTER');
+          },
+        },
+        cause: {
+          get() {
+            accesses++;
+            throw new Error('SECRET_CAUSE');
+          },
+        },
+        toJSON: {
+          value() {
+            accesses++;
+            throw new Error('SECRET_JSON');
+          },
+        },
+      },
+    );
+    for (const error of [
+      hostile,
+      'SECRET_STRING',
+      {message: 'SECRET_OBJECT'},
+      undefined,
+    ]) {
+      const diagnostic = formatToolDiagnostic(error, 'execution');
+      assert.ok(diagnostic.message);
+      assert.doesNotMatch(JSON.stringify(diagnostic), /SECRET_/);
+    }
+    assert.equal(accesses, 0);
+    const long = formatToolDiagnostic(
+      safeToolError('👨‍👩‍👧‍👦'.repeat(1100)),
+      'execution',
+    );
+    assert.ok([...new Intl.Segmenter().segment(long.message)].length <= 1024);
+    assert.doesNotMatch(
+      formatToolDiagnostic(
+        safeToolError('\u001b[31mBad\u0000 input'),
+        'execution',
+      ).message,
+      /\u001b|\u0000/,
+    );
+    let chain = safeToolError('last');
+    for (let i = 0; i < 8; i++) {
+      chain = safeToolError('outer', {cause: chain});
+    }
+    assert.match(
+      formatToolDiagnostic(chain, 'execution').message,
+      /limit|hidden/i,
+    );
+  });
   for (const name of ['list_cookies', 'delete_cookies']) {
     it(`requires fresh admission for ${name}, including after a queued reconnect`, async () => {
       await using ownership = createTestTabOwnership('browser');
@@ -901,7 +1070,7 @@ describe('ToolHandler', () => {
         ),
         message: 'TAB_NOT_FOUND: target disappeared.',
       },
-      {error: new Error('Legacy failure.'), message: 'Legacy failure.'},
+      {error: safeToolError('Legacy failure.'), message: 'Legacy failure.'},
     ]) {
       it(`preserves public error codes for ${error.message} (slim=${slim})`, async () => {
         const args = createMockParsedArguments({
@@ -917,10 +1086,14 @@ describe('ToolHandler', () => {
           assert.deepStrictEqual(result.content, [
             {type: 'text', text: `Error: ${message}`},
           ]);
-          assert.deepStrictEqual(result.structuredContent, {
-            type: 'text',
-            text: `Error: ${message}`,
-          });
+          assert.equal(
+            Reflect.get(result.structuredContent, 'errorMessage'),
+            message,
+          );
+          assert.equal(
+            Reflect.get(result.structuredContent, 'diagnostic').message,
+            message,
+          );
           return;
         }
         context.managePageOwnership.rejects(error);
@@ -939,9 +1112,14 @@ describe('ToolHandler', () => {
         assert.deepStrictEqual(result.content, [
           {type: 'text', text: `Error: ${message}`},
         ]);
-        assert.deepStrictEqual(result.structuredContent, {
-          errorMessage: message,
-        });
+        assert.equal(
+          Reflect.get(result.structuredContent, 'errorMessage'),
+          message,
+        );
+        assert.equal(
+          Reflect.get(result.structuredContent, 'diagnostic').message,
+          message,
+        );
         sinon.assert.calledOnceWithExactly(context.managePageOwnership, 1, {
           action: 'adopt',
           confirm: true,
@@ -3016,9 +3194,11 @@ describe('ToolHandler', () => {
       const result = await toolHandler.handle({});
 
       assert.strictEqual(result.isError, true);
-      assert.deepStrictEqual(result.content, [
-        {type: 'text', text: `Error: ${thrown}`},
-      ]);
+      assert.match(
+        JSON.stringify(result.content),
+        /reason unavailable.*message withheld/,
+      );
+      assert.doesNotMatch(JSON.stringify(result), /str-thrown/);
     });
   }
 
@@ -4093,7 +4273,7 @@ describe('ToolHandler', () => {
       assert.strictEqual(result.isError, true);
       assert.match(
         result.content[0]?.type === 'text' ? result.content[0].text : '',
-        /^Input validation error: Invalid arguments for tool global_tool: b:/,
+        /Input validation error: Invalid arguments for tool global_tool: \/b: invalid_type/,
       );
       sinon.assert.notCalled(handler);
     });
@@ -4334,7 +4514,7 @@ describe('ToolHandler', () => {
       'Could not find DevToolsActivePort for chrome at /Users/test/Library/Application Support/Google/Chrome/DevToolsActivePort',
       {cause: rootCause},
     );
-    const connectError = new Error(
+    const connectError = safeToolError(
       'Could not connect to Chrome. Check if Chrome is running and remote debugging is enabled by going to chrome://inspect/#remote-debugging.',
       {cause: puppeteerError},
     );
@@ -4353,13 +4533,11 @@ describe('ToolHandler', () => {
     assert.strictEqual(result.isError, true);
     const text =
       result.content[0].type === 'text' ? result.content[0].text : '';
-    assert.strictEqual(
-      text,
-      [
-        'Could not connect to Chrome. Check if Chrome is running and remote debugging is enabled by going to chrome://inspect/#remote-debugging.',
-        'Cause: Could not find DevToolsActivePort for chrome at /Users/test/Library/Application Support/Google/Chrome/DevToolsActivePort',
-        "Cause: EPERM: operation not permitted, open '/Users/test/Library/Application Support/Google/Chrome/DevToolsActivePort'",
-      ].join('\n'),
+    assert.match(text, /Could not connect to Chrome/);
+    assert.match(text, /Cause:.*withheld/);
+    assert.doesNotMatch(
+      JSON.stringify(result),
+      /\/Users\/test|DevToolsActivePort'/,
     );
   });
 

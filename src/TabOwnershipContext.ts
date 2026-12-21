@@ -131,7 +131,7 @@ export class TabOwnershipContext {
           : 'OWNERSHIP_STORE_UNAVAILABLE';
       const error = new OwnershipError(
         code,
-        `${code}: Could not register ownership for created target ${targetId}.`,
+        `${code}: Could not register ownership for the created target.`,
       );
       error.cause = cause;
       throw error;

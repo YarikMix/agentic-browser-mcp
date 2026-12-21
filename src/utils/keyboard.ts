@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import {markToolError, toolError} from './errorHandling.js';
 import type {KeyInput} from '../third_party/browser.js';
 
 // See the KeyInput type for the list of supported keys.
@@ -278,7 +279,10 @@ export function throwIfInvalidKey(key: string): KeyInput {
   if (isValidKey(key)) {
     return key;
   }
-  throw new Error(invalidKeyMessage(key));
+  throw markToolError(
+    new Error(invalidKeyMessage(key)),
+    'Invalid key. Use a supported key name.',
+  );
 }
 
 /**
@@ -302,11 +306,11 @@ export function parseKey(keyInput: string): [KeyInput, ...KeyInput[]] {
 
   const primaryKey = result.at(-1);
   if (primaryKey === undefined) {
-    throw new Error(`Key ${keyInput} could not be parsed.`);
+    throw toolError`Key ${keyInput} could not be parsed.`;
   }
 
   if (new Set(result).size !== result.length) {
-    throw new Error(`Key ${keyInput} contains duplicate keys.`);
+    throw toolError`Key ${keyInput} contains duplicate keys.`;
   }
 
   return [primaryKey, ...result.slice(0, -1)];

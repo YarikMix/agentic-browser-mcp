@@ -49,17 +49,23 @@ const setupCodes = new Set([
   'BROWSER_BOOTSTRAP_FAILED',
 ]);
 const poolFailures = new WeakSet();
-const failure = code => {
+const failure = (code, stage = 'pool') => {
+  const message =
+    code === 'TAB_LIST_REQUIRED'
+      ? 'TAB_LIST_REQUIRED: Call list_pages for a fresh page list before using page references.'
+      : code || 'Failure reason unavailable; bridge exception text withheld.';
   const result = {
     isError: true,
-    details: {structuredContent: {errorCode: code}},
+    details: {
+      structuredContent: {
+        ...(code ? {errorCode: code} : {}),
+        diagnostic: {stage, message},
+      },
+    },
     content: [
       {
         type: 'text',
-        text:
-          code === 'TAB_LIST_REQUIRED'
-            ? 'TAB_LIST_REQUIRED: Call list_pages for a fresh page list before using page references.'
-            : code,
+        text: message,
       },
     ],
   };
@@ -519,7 +525,35 @@ const interactionHints = {
     'After the pointer failure, another element was observed at the target point. This does not establish the cause or outcome of the operation.',
 };
 
-function safeFailure(tool, code, trusted) {
+function sourceDiagnostic(value) {
+  if (!object(value)) {
+    return;
+  }
+  const stage = Object.getOwnPropertyDescriptor(value, 'stage')?.value;
+  const message = Object.getOwnPropertyDescriptor(value, 'message')?.value;
+  if (
+    typeof stage !== 'string' ||
+    !/^[a-z][a-z0-9_-]{0,63}$/.test(stage) ||
+    typeof message !== 'string' ||
+    !message.trim()
+  ) {
+    return;
+  }
+  const clean = message
+    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
+    .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '');
+  let count = 0;
+  for (const part of new Intl.Segmenter(undefined, {
+    granularity: 'grapheme',
+  }).segment(clean)) {
+    if (++count === 1024) {
+      return {stage, message: clean.slice(0, part.index) + '…'};
+    }
+  }
+  return {stage, message: clean};
+}
+
+function safeFailure(tool, code, trusted, source) {
   let allowed = false;
   if (code === 'INTERACTION_TIMEOUT') {
     allowed = uidInputTools.includes(tool) || rawInputTools.includes(tool);
@@ -531,25 +565,36 @@ function safeFailure(tool, code, trusted) {
   } else if (code === 'INTERACTION_OBSCURED') {
     allowed = pointerInputTools.includes(tool);
   }
+  let hint;
   if (allowed) {
-    return {code, text: `${code}: ${interactionHints[code]}`};
+    hint = `${code}: ${interactionHints[code]}`;
+  } else if (
+    tool === 'evaluate_script' &&
+    code === 'EVALUATE_SCRIPT_SYNTAX_ERROR'
+  ) {
+    allowed = true;
+    hint =
+      'EVALUATE_SCRIPT_SYNTAX_ERROR: Check JavaScript syntax and escaping. In JS Eval, use String.raw for regex backslashes.';
   }
-  if (tool === 'evaluate_script' && code === 'EVALUATE_SCRIPT_SYNTAX_ERROR') {
-    return {
-      code,
-      text: 'EVALUATE_SCRIPT_SYNTAX_ERROR: Check JavaScript syntax and escaping. In JS Eval, use String.raw for regex backslashes.',
-    };
-  }
-  return {
-    code:
-      typeof code === 'string' &&
-      (trusted ||
-        code === 'BROWSER_CALL_UNCERTAIN' ||
-        (!uidInputTools.includes(tool) && !rawInputTools.includes(tool)))
-        ? code
-        : undefined,
-    text: 'BROWSER_SCENARIO_OPERATION_FAILED',
+  const confirmedCode =
+    typeof code === 'string' &&
+    /^[A-Z][A-Z0-9_]{0,79}$/.test(code) &&
+    (allowed ||
+      trusted ||
+      code === 'BROWSER_CALL_UNCERTAIN' ||
+      (!uidInputTools.includes(tool) && !rawInputTools.includes(tool)))
+      ? code
+      : undefined;
+  const diagnostic = sourceDiagnostic(source) ?? {
+    stage: 'tool',
+    message:
+      'Failure reason unavailable; the server supplied no safe diagnostic.',
   };
+  let message = `${tool} (${diagnostic.stage}): ${diagnostic.message}`;
+  if (hint) {
+    message += `\nHint: ${hint}`;
+  }
+  return {code: confirmedCode, text: message, diagnostic};
 }
 
 export class BrowserSessionPool {
@@ -611,11 +656,12 @@ export class BrowserSessionPool {
       callContext.generationBound &&
       (result.isError === true || result.details?.isError === true)
     ) {
-      // Eval получает только согласованный код и фиксированный текст, без данных страницы.
+      // Диагностика выделена сервером; остальные поля и SDK-блоки недоверенны.
       const failure = safeFailure(
         toolName,
         result.details?.structuredContent?.errorCode,
         poolFailures.has(result),
+        result.details?.structuredContent?.diagnostic,
       );
       result = {
         isError: true,
@@ -629,6 +675,8 @@ export class BrowserSessionPool {
           isError: true,
           structuredContent: {
             ...(failure.code ? {errorCode: failure.code} : {}),
+            errorMessage: failure.text,
+            diagnostic: failure.diagnostic,
           },
         },
       };
@@ -1052,11 +1100,7 @@ export class BrowserSessionPool {
       }
       if (
         result.isError &&
-        (result.details?.structuredContent?.errorCode === 'TAB_LIST_REQUIRED' ||
-          result.details?.rawContent?.some(
-            part =>
-              part.type === 'text' && /^TAB_LIST_REQUIRED\b/.test(part.text),
-          ))
+        result.details?.structuredContent?.errorCode === 'TAB_LIST_REQUIRED'
       ) {
         entry.listed = false;
         entry.generation = randomUUID();
@@ -1081,6 +1125,9 @@ export class BrowserSessionPool {
         this.#invalidate(entry);
         return resultFor(failure('BROWSER_CALL_UNCERTAIN'));
       }
+      if (callStarted) {
+        return resultFor(failure(undefined, 'bridge'));
+      }
       const reason = entry?.controller.signal.aborted
         ? entry.controller.signal.reason
         : error;
@@ -1089,6 +1136,7 @@ export class BrowserSessionPool {
           setupCodes.has(reason?.code)
             ? reason.code
             : 'BROWSER_BOOTSTRAP_FAILED',
+          'setup',
         ),
       );
     } finally {

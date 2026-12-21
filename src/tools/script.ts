@@ -5,6 +5,11 @@
  * Изменено в независимом форке agentic-browser-mcp.
  */
 
+import {
+  safeToolError,
+  safeDiagnostic,
+  markToolError,
+} from '../utils/errorHandling.js';
 import {pathToFileURL} from 'node:url';
 
 import type {ParsedArguments} from '../config/mcp-options.js';
@@ -133,22 +138,24 @@ Example with arguments: \`(el) => el.innerText\`
         const source = await resolveScriptSource(fnString, sourcePath, context);
         signal?.throwIfAborted();
         if (format === 'script' && uidArgs && uidArgs.length > 0) {
-          throw new Error('args cannot be used when format is "script".');
+          throw safeToolError('args cannot be used when format is "script".');
         }
 
         if (cliArgs.categoryExtensions && serviceWorkerId) {
           if (dialogAction !== undefined) {
-            throw new Error(
+            throw safeToolError(
               'dialogAction cannot be used with a service worker.',
             );
           }
           if (uidArgs && uidArgs.length > 0) {
-            throw new Error(
+            throw safeToolError(
               'args (element uids) cannot be used when evaluating in a service worker.',
             );
           }
           if (pageId) {
-            throw new Error('specify either a pageId or a serviceWorkerId.');
+            throw safeToolError(
+              'specify either a pageId or a serviceWorkerId.',
+            );
           }
 
           const worker = await getWebWorker(context, serviceWorkerId);
@@ -161,7 +168,7 @@ Example with arguments: \`(el) => el.innerText\`
         }
 
         if (cliArgs.categoryExtensions && cliArgs.pageIdRouting && !pageId) {
-          throw new Error('specify either a pageId or a serviceWorkerId.');
+          throw safeToolError('specify either a pageId or a serviceWorkerId.');
         }
 
         const mcpPage =
@@ -230,12 +237,12 @@ const resolveScriptSource = async (
 ): Promise<string> => {
   if (inlineSource !== undefined) {
     if (sourcePath !== undefined) {
-      throw new Error('Specify exactly one of function or sourcePath.');
+      throw safeToolError('Specify exactly one of function or sourcePath.');
     }
     return inlineSource;
   }
   if (sourcePath === undefined) {
-    throw new Error('Specify exactly one of function or sourcePath.');
+    throw safeToolError('Specify exactly one of function or sourcePath.');
   }
 
   const resourceUrl = sourcePath.startsWith('file:')
@@ -245,9 +252,12 @@ const resolveScriptSource = async (
     return await context.loadResource(resourceUrl);
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
-    throw new Error(
-      `Unable to read script source from ${sourcePath}: ${errorMessage}`,
-      {cause: error},
+    throw markToolError(
+      new Error(
+        `Unable to read script source from ${sourcePath}: ${errorMessage}`,
+        {cause: error},
+      ),
+      safeDiagnostic`Unable to read script source from ${sourcePath}: ${errorMessage}`,
     );
   }
 };
@@ -399,7 +409,7 @@ const getPageOrFrame = async (
   let pageOrFrame: Page | Frame;
   // We can't evaluate the element handle across frames
   if (frames.size > 1) {
-    throw new Error(
+    throw safeToolError(
       "Elements from different frames can't be evaluated together.",
     );
   } else {
@@ -416,12 +426,12 @@ const getWebWorker = async (
   const serviceWorker = context.getWorkerById(serviceWorkerId);
 
   if (!serviceWorker || serviceWorker.type !== 'service_worker') {
-    throw new Error('Service worker not found.');
+    throw safeToolError('Service worker not found.');
   }
 
   const worker = await serviceWorker.worker();
   if (!worker) {
-    throw new Error('Service worker target not found.');
+    throw safeToolError('Service worker target not found.');
   }
 
   return worker;

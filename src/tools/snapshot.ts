@@ -6,6 +6,7 @@
  */
 
 import {loadBrowser, zod} from '../third_party/index.js';
+import {markToolError} from '../utils/errorHandling.js';
 
 import {ToolCategory} from './categories.js';
 import {
@@ -156,12 +157,9 @@ export const waitFor: PageToolFactory = definePageTool(() => ({
       const {TimeoutError} = await loadBrowser();
       if (error instanceof TimeoutError) {
         response.setErrorCode('WAIT_TIMEOUT');
-        throw new TimeoutError(
-          `${error.message}. Text matching is case-sensitive. DOM text must ` +
-            'preserve spaces and newlines, whereas snapshot text may ' +
-            'normalize whitespace. Try a shorter distinctive substring.',
-          {cause: error},
-        );
+        const message =
+          'Waiting for text timed out. Text matching is case-sensitive. DOM text must preserve spaces and newlines, whereas snapshot text may normalize whitespace. Try a shorter distinctive substring.';
+        throw markToolError(new TimeoutError(message, {cause: error}), message);
       }
       throw error;
     }

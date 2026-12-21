@@ -175,16 +175,59 @@ function validate(plan) {
 }
 
 class Stop extends Error {
-  constructor(status, reason, ordinary = false) {
+  constructor(status, reason, ordinary = false, diagnostic) {
     super(reason);
     this.status = status;
     this.reason = reason;
     this.ordinary = ordinary;
+    this.diagnostic = diagnostic;
   }
 }
 const blocked = reason => {
   throw new Stop('blocked', reason);
 };
+
+function failureDiagnostic(operation, data, stage = 'tool') {
+  const source = data?.diagnostic;
+  const sourceStage = object(source)
+    ? Object.getOwnPropertyDescriptor(source, 'stage')?.value
+    : undefined;
+  const sourceMessage = object(source)
+    ? Object.getOwnPropertyDescriptor(source, 'message')?.value
+    : undefined;
+  let message = 'Failure reason unavailable; no safe diagnostic was supplied.';
+  const safeSource =
+    typeof sourceStage === 'string' &&
+    /^[a-z][a-z0-9_-]{0,63}$/.test(sourceStage) &&
+    typeof sourceMessage === 'string' &&
+    sourceMessage.trim();
+  if (safeSource) {
+    stage = sourceStage;
+    message = sourceMessage
+      .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
+      .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '');
+    let count = 0;
+    for (const part of new Intl.Segmenter(undefined, {
+      granularity: 'grapheme',
+    }).segment(message)) {
+      if (++count === 1024) {
+        message = message.slice(0, part.index) + '…';
+        break;
+      }
+    }
+  }
+  const code = data?.errorCode;
+  return {
+    operation,
+    stage,
+    message,
+    ...(safeSource &&
+    typeof code === 'string' &&
+    /^[A-Z][A-Z0-9_]{0,79}$/.test(code)
+      ? {code}
+      : {}),
+  };
+}
 
 function bind(bridge) {
   if (
@@ -338,10 +381,14 @@ export async function runScenario(tools, input) {
   const available = name =>
     bridge.has(name) && grants?.includes(RELEASE.tools[name]);
   const call = async (name, args = {}) => {
-    if (grants && !available(name)) {
-      blocked('TOOL_UNAVAILABLE');
-    }
     lastCall = name;
+    if (grants && !available(name)) {
+      throw new Stop('blocked', 'TOOL_UNAVAILABLE', false, {
+        operation: name,
+        stage: 'admission',
+        message: 'Required tool grant is unavailable.',
+      });
+    }
     let value;
     try {
       value = await bridge.invoke(name, {
@@ -350,54 +397,60 @@ export async function runScenario(tools, input) {
       });
     } catch (error) {
       // Namespace 19.5 теряет details при throw: текст не восстанавливает права/тип.
+      const diagnostic = failureDiagnostic(name, undefined, 'bridge');
       if (error?.name === 'AbortError') {
-        blocked('CANCELLED');
+        throw new Stop('blocked', 'CANCELLED', false, diagnostic);
       }
       throw new Stop(
         ['click', 'fill', 'new_page'].includes(name) ? 'uncertain' : 'blocked',
         'CALL_OUTCOME_UNKNOWN',
+        false,
+        diagnostic,
       );
     }
     const data = value.data;
+    const stop = (status, reason, ordinary = false) => {
+      throw new Stop(status, reason, ordinary, failureDiagnostic(name, data));
+    };
     const meta = data?.agentBrowser;
     if (!object(data) || !object(meta) || !text(meta.generation)) {
-      throw new Stop(
+      stop(
         ['click', 'fill', 'new_page'].includes(name) ? 'uncertain' : 'blocked',
         'STRUCTURED_RESULT_REQUIRED',
       );
     }
     if (value.error && data.errorCode === 'BROWSER_CALL_UNCERTAIN') {
-      throw new Stop('uncertain', 'CALL_OUTCOME_UNKNOWN');
+      stop('uncertain', 'CALL_OUTCOME_UNKNOWN');
     }
     if (generation && generation !== meta.generation) {
-      blocked('BROWSER_GENERATION_MISMATCH');
+      stop('blocked', 'BROWSER_GENERATION_MISMATCH');
     }
     generation = meta.generation;
     if (meta.structured !== true) {
-      blocked('STRUCTURED_FORMAT_REQUIRED');
+      stop('blocked', 'STRUCTURED_FORMAT_REQUIRED');
     }
     if (
       !Array.isArray(meta.tools) ||
       !meta.tools.every(name => typeof name === 'string')
     ) {
-      blocked('GRANTS_UNAVAILABLE');
+      stop('blocked', 'GRANTS_UNAVAILABLE');
     }
     grants = meta.tools;
     if (required && [...required].some(name => !available(name))) {
-      blocked('TOOL_UNAVAILABLE');
+      stop('blocked', 'TOOL_UNAVAILABLE');
     }
     if (data.reconnected === true) {
-      blocked('BROWSER_GENERATION_MISMATCH');
+      stop('blocked', 'BROWSER_GENERATION_MISMATCH');
     }
     if (value.error || data.errorCode !== undefined) {
       if (name === 'wait_for' && data.errorCode === 'WAIT_TIMEOUT') {
-        throw new Stop('failed', 'WAIT_TIMEOUT', true);
+        stop('failed', 'WAIT_TIMEOUT', true);
       }
       if (
         ['click', 'fill'].includes(name) &&
         data.errorCode === 'INTERACTION_TIMEOUT'
       ) {
-        throw new Stop('failed', 'INTERACTION_TIMEOUT', true);
+        stop('failed', 'INTERACTION_TIMEOUT', true);
       }
       if (
         ['click', 'fill'].includes(name) &&
@@ -405,12 +458,12 @@ export async function runScenario(tools, input) {
           data.errorCode === 'INTERACTION_UNAVAILABLE' ||
           (name === 'click' && data.errorCode === 'INTERACTION_OBSCURED'))
       ) {
-        blocked(data.errorCode);
+        stop('blocked', data.errorCode);
       }
       if (data.errorCode === 'BROWSER_CALL_UNCERTAIN') {
-        throw new Stop('uncertain', 'CALL_OUTCOME_UNKNOWN');
+        stop('uncertain', 'CALL_OUTCOME_UNKNOWN');
       }
-      blocked('TOOL_REJECTED');
+      stop('blocked', 'TOOL_REJECTED');
     }
     return data;
   };
@@ -489,7 +542,12 @@ export async function runScenario(tools, input) {
     await guard();
     const rows = data[spec.field] ?? [];
     if (!Array.isArray(rows)) {
-      blocked('OBSERVATION_UNSUPPORTED');
+      throw new Stop('blocked', 'OBSERVATION_UNSUPPORTED', false, {
+        operation: spec.operation,
+        stage: 'observation',
+        message:
+          'Observation rows are unsupported; failure reason unavailable.',
+      });
     }
     const records = new Map();
     let incomplete = navigated;
@@ -614,6 +672,12 @@ export async function runScenario(tools, input) {
     });
     if (!screenshotPath(data.screenshotFilePath)) {
       missing('screenshot');
+      report.diagnosticError = {
+        operation: 'take_screenshot',
+        stage: 'artifact',
+        message:
+          'Screenshot artifact is unavailable or unverified; failure reason unavailable.',
+      };
       report.screenshot = {reason: 'artifact_unverified'};
       return;
     }
@@ -736,11 +800,28 @@ export async function runScenario(tools, input) {
   } catch (error) {
     report.status = error instanceof Stop ? error.status : 'blocked';
     report.reason = error instanceof Stop ? error.reason : 'UNSUPPORTED_RESULT';
+    report.error =
+      error instanceof Stop && error.diagnostic
+        ? error.diagnostic
+        : {
+            operation: lastCall ?? 'prepare',
+            stage: 'scenario',
+            message: `${report.reason}: failure reason unavailable; no safe source diagnostic.`,
+          };
     report.screenshot = {reason: 'stopped'};
     if (error instanceof Stop && error.ordinary && page) {
       try {
         await evidence(true);
       } catch (diagnostic) {
+        report.diagnosticError =
+          diagnostic instanceof Stop && diagnostic.diagnostic
+            ? diagnostic.diagnostic
+            : {
+                operation: lastCall ?? 'evidence',
+                stage: 'evidence',
+                message:
+                  'Evidence collection stopped; failure reason unavailable.',
+              };
         // Первичная ошибка остаётся причиной, неполнота диагностики — отдельным фактом.
         missing(lastCall === 'take_screenshot' ? 'screenshot' : 'diagnostics');
         report.screenshot = {reason: 'diagnostics_stopped'};

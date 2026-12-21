@@ -5,6 +5,12 @@
  * Изменено в независимом форке agentic-browser-mcp.
  */
 
+import {
+  safeDiagnostic,
+  markToolError,
+  safeToolError,
+  toolError,
+} from './utils/errorHandling.js';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -184,18 +190,24 @@ function extensionTimeoutError(
   timeoutMs: number,
 ): Error {
   if (action === 'install') {
-    return new Error(
-      `Timed out after ${timeoutMs}ms waiting for Chrome to install the ` +
-        `extension. Chrome cannot cancel an in-flight install, so it may ` +
-        `still complete. Check list_extensions before retrying.`,
+    return markToolError(
+      new Error(
+        `Timed out after ${timeoutMs}ms waiting for Chrome to install the ` +
+          `extension. Chrome cannot cancel an in-flight install, so it may ` +
+          `still complete. Check list_extensions before retrying.`,
+      ),
+      `Timed out waiting for Chrome to install the extension. Chrome cannot cancel an in-flight install, so it may still complete. Check list_extensions before retrying.`,
     );
   }
-  return new Error(
-    `Timed out after ${timeoutMs}ms waiting for Chrome to uninstall the ` +
-      `extension. Chrome cannot cancel an in-flight uninstall, so it may ` +
-      `still complete. Check list_extensions before retrying: if the ` +
-      `extension is already gone, a retry fails with "could not find ` +
-      `extension".`,
+  return markToolError(
+    new Error(
+      `Timed out after ${timeoutMs}ms waiting for Chrome to uninstall the ` +
+        `extension. Chrome cannot cancel an in-flight uninstall, so it may ` +
+        `still complete. Check list_extensions before retrying: if the ` +
+        `extension is already gone, a retry fails with "could not find ` +
+        `extension".`,
+    ),
+    `Timed out waiting for Chrome to uninstall the extension. Chrome cannot cancel an in-flight uninstall, so it may still complete. Check list_extensions before retrying: if the extension is already gone, a retry fails with "could not find extension".`,
   );
 }
 
@@ -307,7 +319,7 @@ export class McpContext implements Context, BrowserlessContext {
    */
   get browser(): Browser {
     if (!this.#browser) {
-      throw new Error('Not connected to a browser.');
+      throw safeToolError('Not connected to a browser.');
     }
     return this.#browser;
   }
@@ -449,7 +461,7 @@ export class McpContext implements Context, BrowserlessContext {
     signal?: AbortSignal,
   ): Promise<Browser> {
     if (this.#disposed) {
-      throw new Error('MCP context is disposed');
+      throw safeToolError('MCP context is disposed');
     }
     if (this.#browser && !this.#browser.connected) {
       await this.disposeNetworkOverrides();
@@ -457,7 +469,7 @@ export class McpContext implements Context, BrowserlessContext {
     const browser = await this.#options.getBrowser(deadline, signal);
     signal?.throwIfAborted();
     if (this.#disposed) {
-      throw new Error('MCP context is disposed');
+      throw safeToolError('MCP context is disposed');
     }
     if (browser === this.#browser && this.#browserReady) {
       // Joins a still pending initialization instead of handing out
@@ -468,7 +480,7 @@ export class McpContext implements Context, BrowserlessContext {
 
     await this.disposeNetworkOverrides();
     if (this.#disposed) {
-      throw new Error('MCP context is disposed');
+      throw safeToolError('MCP context is disposed');
     }
     if (browser === this.#browser && this.#browserReady) {
       await this.#browserReady;
@@ -508,7 +520,7 @@ export class McpContext implements Context, BrowserlessContext {
     ]);
     // The state now belongs to the browser of a later call, leave it intact.
     if (this.#browser !== browser) {
-      throw new Error('Browser was replaced while initializing.');
+      throw safeToolError('Browser was replaced while initializing.');
     }
 
     if (this.#hasConnected) {
@@ -655,9 +667,7 @@ export class McpContext implements Context, BrowserlessContext {
       console.error(
         `[MCP Context] Error resolving real path for ${escapeForLog(filePath)}: ${escapeForLog(errMsg)}`,
       );
-      throw new Error(
-        `Access denied: Cannot resolve base path for ${escapeForLog(filePath)}.`,
-      );
+      throw toolError`Access denied: Cannot resolve base path for ${escapeForLog(filePath)}.`;
     }
 
     // If the client never negotiated roots and the operator has explicitly
@@ -718,9 +728,7 @@ export class McpContext implements Context, BrowserlessContext {
     }
 
     if (!allowed) {
-      throw new Error(
-        `Access denied: path ${escapeForLog(filePath)} (canonical: ${escapeForLog(canonicalPath)}) is not within any of the configured workspace roots.`,
-      );
+      throw toolError`Access denied: path ${escapeForLog(filePath)} (canonical: ${escapeForLog(canonicalPath)}) is not within any of the configured workspace roots.`;
     }
 
     return canonicalPath || path.resolve(filePath);
@@ -775,7 +783,7 @@ export class McpContext implements Context, BrowserlessContext {
     const browser = this.browser;
     const assertSource = (): void => {
       if (!this.#ownedPageEffects.has(source)) {
-        throw new Error(
+        throw safeToolError(
           'Background popup requires the existing source ownership scope.',
         );
       }
@@ -786,7 +794,7 @@ export class McpContext implements Context, BrowserlessContext {
         source.isClosed() ||
         this.#mcpPages.get(source.target) !== source
       ) {
-        throw new Error(
+        throw safeToolError(
           'The background popup source document is no longer current.',
         );
       }
@@ -804,7 +812,7 @@ export class McpContext implements Context, BrowserlessContext {
       });
       validateNetworkUrl(destination, this.#config.resolved);
     } catch {
-      throw new Error(
+      throw safeToolError(
         'The background popup destination is blocked by server URL policy.',
       );
     }
@@ -820,7 +828,7 @@ export class McpContext implements Context, BrowserlessContext {
       }
       assertSource();
       if (!current) {
-        throw new Error('The background popup source document changed.');
+        throw safeToolError('The background popup source document changed.');
       }
     };
     await assertDocument();
@@ -860,8 +868,11 @@ export class McpContext implements Context, BrowserlessContext {
         },
       );
     } catch {
-      throw new Error(
-        `Background popup outcome is uncertain${popupId === undefined ? '' : ` for page ${popupId}`}. Inspect tabs; do not repeat the click.`,
+      throw markToolError(
+        new Error(
+          `Background popup outcome is uncertain${popupId === undefined ? '' : ` for page ${popupId}`}. Inspect tabs; do not repeat the click.`,
+        ),
+        'Background popup outcome is uncertain. Inspect tabs; do not repeat the click.',
       );
     }
   }
@@ -878,7 +889,7 @@ export class McpContext implements Context, BrowserlessContext {
           targets.filter(target => this.#isVisiblePage(target.type, target.url))
             .length <= 1
         ) {
-          throw new Error(CLOSE_PAGE_ERROR);
+          throw safeToolError(CLOSE_PAGE_ERROR);
         }
         await this.releaseNetworkOverridePage(page);
         await page.close();
@@ -1180,10 +1191,10 @@ export class McpContext implements Context, BrowserlessContext {
   getSelectedMcpPage(): McpPage {
     const page = this.#selectedPage;
     if (!page) {
-      throw new Error('No page selected');
+      throw safeToolError('No page selected');
     }
     if (page.isClosed()) {
-      throw new Error(
+      throw safeToolError(
         'The selected page has been closed. Call list_pages to see open pages.',
       );
     }
@@ -1242,7 +1253,7 @@ export class McpContext implements Context, BrowserlessContext {
   getPageById(pageId: number): McpPage {
     const page = this.#findPageById(pageId);
     if (!page) {
-      throw new Error('No page found');
+      throw safeToolError('No page found');
     }
     return page;
   }
@@ -1268,7 +1279,7 @@ export class McpContext implements Context, BrowserlessContext {
     mcpPage.dispose();
     this.#pageTaskQueues
       .get(mcpPage.id)
-      ?.dispose(new Error(`Page ${mcpPage.id} is closed.`));
+      ?.dispose(toolError`Page ${mcpPage.id} is closed.`);
     this.#pageTaskQueues.delete(mcpPage.id);
   }
 
@@ -1349,9 +1360,7 @@ export class McpContext implements Context, BrowserlessContext {
   #getServiceWorkerExtensionId(serviceWorkerId: string): string {
     const worker = this.getWorkerById(serviceWorkerId);
     if (worker?.type !== 'service_worker') {
-      throw new Error(
-        `Service worker ${serviceWorkerId} not found. Call list_pages to get the current sw-N IDs.`,
-      );
+      throw toolError`Service worker ${serviceWorkerId} not found. Call list_pages to get the current sw-N IDs.`;
     }
     return new URL(worker.url).hostname;
   }
@@ -1369,7 +1378,7 @@ export class McpContext implements Context, BrowserlessContext {
   ): ConsoleMessage | UncaughtError {
     const extensionId = this.#getServiceWorkerExtensionId(serviceWorkerId);
     if (!this.#serviceWorkerCollector) {
-      throw new Error('Service worker console data is not available.');
+      throw safeToolError('Service worker console data is not available.');
     }
     return this.#serviceWorkerCollector.console.getById(extensionId, msgid);
   }
@@ -1385,7 +1394,7 @@ export class McpContext implements Context, BrowserlessContext {
   ): HTTPRequest {
     const extensionId = this.#getServiceWorkerExtensionId(serviceWorkerId);
     if (!this.#serviceWorkerCollector) {
-      throw new Error('Service worker network data is not available.');
+      throw safeToolError('Service worker network data is not available.');
     }
     return this.#serviceWorkerCollector.network.getById(extensionId, reqid);
   }
@@ -1585,9 +1594,12 @@ export class McpContext implements Context, BrowserlessContext {
         mode: 0o600,
       });
     } catch (err) {
-      throw new Error(`Could not write ${escapeForLog(filepath)}`, {
-        cause: err,
-      });
+      throw markToolError(
+        new Error(`Could not write ${escapeForLog(filepath)}`, {
+          cause: err,
+        }),
+        safeDiagnostic`Could not write ${escapeForLog(filepath)}`,
+      );
     }
   }
 
@@ -1642,7 +1654,7 @@ export class McpContext implements Context, BrowserlessContext {
     const extensions = await this.browser.extensions();
     const extension = extensions.get(id);
     if (!extension) {
-      throw new Error(`Extension with ID ${id} not found.`);
+      throw toolError`Extension with ID ${id} not found.`;
     }
     const page = this.getSelectedMcpPage().pptrPage;
     await extension.triggerAction(page);
@@ -1774,9 +1786,12 @@ export class McpContext implements Context, BrowserlessContext {
       policy: this.#config.resolved,
     });
     if (!response.ok) {
-      throw new Error(
-        'Failed to load resource: ' +
-          redactUrlForLogging(response.url || url.href),
+      throw markToolError(
+        new Error(
+          'Failed to load resource: ' +
+            redactUrlForLogging(response.url || url.href),
+        ),
+        'Failed to load resource; URL withheld.',
       );
     }
     return await response.text();
@@ -1799,7 +1814,7 @@ export class McpContext implements Context, BrowserlessContext {
       }
 
       default:
-        throw new Error(`Unsupported protocol for: ${url}`);
+        throw toolError`Unsupported protocol for: ${url}`;
     }
   }
 

@@ -11,9 +11,9 @@ export class SlimMcpResponse extends McpResponse {
     content: Array<TextContent | ImageContent>;
     structuredContent: object;
   }> {
-    const error = this.error;
-    const responseText = error
-      ? [...this.responseLines, `Error: ${error.message}`].join('\n')
+    const diagnostic = this.diagnostic;
+    const responseText = diagnostic
+      ? [...this.responseLines, `Error: ${diagnostic.message}`].join('\n')
       : this.responseLines.join('\n');
     const text: TextContent = {
       type: 'text',
@@ -21,9 +21,11 @@ export class SlimMcpResponse extends McpResponse {
     };
     return {
       content: [text],
-      structuredContent: this.createdPage
-        ? {...text, createdPage: this.createdPage}
-        : text,
+      structuredContent: {
+        ...text,
+        ...(this.createdPage ? {createdPage: this.createdPage} : {}),
+        ...(diagnostic ? {diagnostic, errorMessage: diagnostic.message} : {}),
+      },
     };
   }
 }

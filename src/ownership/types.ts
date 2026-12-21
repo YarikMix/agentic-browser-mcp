@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {markToolError} from '../utils/errorHandling.js';
+
 export interface TabKey {
   browserId: string;
   targetId: string;
@@ -56,6 +58,7 @@ export type OwnershipErrorCode =
 export class OwnershipError extends Error {
   readonly code: OwnershipErrorCode;
 
+  // message — шаблон сервера без данных страницы; динамические вставки скрывает safeDiagnostic.
   constructor(code: OwnershipErrorCode, message: string = code) {
     super(
       message === code || message.startsWith(`${code}:`)
@@ -64,6 +67,7 @@ export class OwnershipError extends Error {
     );
     this.name = 'OwnershipError';
     this.code = code;
+    markToolError(this, this.message, code);
   }
 }
 

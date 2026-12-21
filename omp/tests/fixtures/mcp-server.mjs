@@ -30,6 +30,10 @@ const result = value => ({
 const failure = code => ({
   isError: true,
   content: [{type: 'text', text: code}],
+  structuredContent: {
+    errorCode: code,
+    diagnostic: {stage: 'admission', message: code},
+  },
 });
 const tool = (name, properties = {}, annotations = {}) => ({
   name,

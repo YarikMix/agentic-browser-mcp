@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import {safeToolError, toolError} from '../utils/errorHandling.js';
 import fs from 'node:fs/promises';
 
 import type {ParsedArguments} from '../config/mcp-options.js';
@@ -168,9 +169,7 @@ export const getNetworkRequest: PageToolFactory = definePageTool(
     handler: async (request, response) => {
       const {serviceWorkerId} = request.params;
       if (serviceWorkerId && !request.params.reqid) {
-        throw new Error(
-          `reqid is required when serviceWorkerId is set (got serviceWorkerId=${serviceWorkerId}).`,
-        );
+        throw toolError`reqid is required when serviceWorkerId is set (got serviceWorkerId=${serviceWorkerId}).`;
       }
       if (request.params.reqid) {
         response.attachNetworkRequest(request.params.reqid, {
@@ -204,10 +203,13 @@ const mockFilterSchema = {
     .string()
     .trim()
     .min(1)
-    .refine(
-      value => !value.startsWith('/'),
-      'route must be an absolute URLPattern, such as https://example.com/app.js or *://*:*/app.js.',
-    )
+    .refine(value => !value.startsWith('/'), {
+      message:
+        'route must be an absolute URLPattern, such as https://example.com/app.js or *://*:*/app.js.',
+      params: {
+        diagnostic: safeToolError('route must be an absolute URLPattern.'),
+      },
+    })
     .superRefine((value, context) => {
       try {
         validateUrlPatterns([value], 'route');
@@ -215,6 +217,7 @@ const mockFilterSchema = {
         context.addIssue({
           code: 'custom',
           message: error instanceof Error ? error.message : String(error),
+          params: {diagnostic: error},
         });
       }
     })
@@ -283,6 +286,9 @@ const mockNetworkSchema = zod
     params => params.body === undefined || params.upstream === undefined,
     {
       message: 'body and upstream are mutually exclusive.',
+      params: {
+        diagnostic: safeToolError('body and upstream are mutually exclusive.'),
+      },
       path: ['upstream'],
     },
   );
