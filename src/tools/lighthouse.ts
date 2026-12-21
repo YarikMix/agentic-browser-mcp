@@ -2,12 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import {
-  safeDiagnostic,
-  markToolError,
-  safeToolError,
-  toolError,
-} from '../utils/errorHandling.js';
 import path from 'node:path';
 
 import type {ParsedArguments} from '../config/mcp-options.js';
@@ -20,6 +14,12 @@ import {
   type RunnerResult,
   type OutputMode,
 } from '../third_party/index.js';
+import {
+  safeDiagnostic,
+  markToolError,
+  safeToolError,
+  toolError,
+} from '../utils/errorHandling.js';
 
 import {ToolCategory} from './categories.js';
 import {startTrace} from './performance.js';

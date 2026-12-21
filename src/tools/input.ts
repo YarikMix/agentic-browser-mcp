@@ -2,12 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import {
-  diagnosticIdentifier,
-  safeDiagnostic,
-  safeToolError,
-  toolError,
-} from '../utils/errorHandling.js';
 import type {ParsedArguments} from '../config/mcp-options.js';
 import type {
   ElementHandle,
@@ -19,6 +13,12 @@ import {loadBrowser, zod} from '../third_party/index.js';
 import type {TextSnapshotNode} from '../types.js';
 import {validateBackgroundPopupUrl} from '../utils/backgroundPopup.js';
 import {observeInputTarget, waitForClickTarget} from '../utils/clickTarget.js';
+import {
+  diagnosticIdentifier,
+  safeDiagnostic,
+  safeToolError,
+  toolError,
+} from '../utils/errorHandling.js';
 import {parseKey, throwIfInvalidKey} from '../utils/keyboard.js';
 import {logger} from '../utils/logger.js';
 import {raceWithSignal} from '../utils/raceWithSignal.js';

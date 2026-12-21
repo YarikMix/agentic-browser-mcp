@@ -264,17 +264,23 @@ export function devToolsActivePortPermissionError(
 export function formatValidationIssue(
   issue: zod.ZodError['issues'][number],
 ): string {
-  const path =
-    '/' +
-    issue.path
-      .map(part =>
-        typeof part === 'string' || typeof part === 'number'
-          ? part
-          : '[hidden]',
-      )
-      .join('/');
+  const path = issue.path.length
+    ? '/' +
+      issue.path
+        .map(part =>
+          typeof part === 'string' || typeof part === 'number'
+            ? part
+            : '[hidden]',
+        )
+        .join('/')
+    : '';
   let detail = safeDiagnostic`${diagnosticPath(path)}: ${diagnosticIdentifier(issue.code)}`;
-  if (issue.code === 'invalid_type') {
+  if (issue.code === 'unrecognized_keys') {
+    const keys = issue.keys
+      .slice(0, 10)
+      .map(key => safeDiagnostic`${diagnosticIdentifier(key)}`);
+    detail += `: ${keys.join(', ')}`;
+  } else if (issue.code === 'invalid_type') {
     detail += safeDiagnostic`: expected ${diagnosticIdentifier(issue.expected)}`;
   } else if (issue.code === 'too_small') {
     detail += safeDiagnostic`: minimum ${diagnosticIdentifier(issue.minimum)}`;

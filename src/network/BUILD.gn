@@ -26,5 +26,6 @@ for_agents_module("network") {
     ":rules",
     "..:page",
     "../third_party",
+    "../utils",
   ]
 }

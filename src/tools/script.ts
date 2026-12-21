@@ -5,16 +5,16 @@
  * Изменено в независимом форке agentic-browser-mcp.
  */
 
-import {
-  safeToolError,
-  safeDiagnostic,
-  markToolError,
-} from '../utils/errorHandling.js';
 import {pathToFileURL} from 'node:url';
 
 import type {ParsedArguments} from '../config/mcp-options.js';
 import type {Frame, JSHandle, Page, WebWorker} from '../third_party/browser.js';
 import {loadBrowser, zod} from '../third_party/index.js';
+import {
+  safeToolError,
+  safeDiagnostic,
+  markToolError,
+} from '../utils/errorHandling.js';
 
 import {ToolCategory} from './categories.js';
 import {

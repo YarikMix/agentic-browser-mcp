@@ -2,7 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import {safeToolError} from '../utils/errorHandling.js';
 import type {ParsedArguments} from '../config/mcp-options.js';
 import type {
   BoundingBox,
@@ -11,6 +10,7 @@ import type {
   ScreenshotClip,
 } from '../third_party/browser.js';
 import {zod} from '../third_party/index.js';
+import {safeToolError} from '../utils/errorHandling.js';
 
 import {ToolCategory} from './categories.js';
 import {definePageTool, type PageToolFactory} from './ToolDefinition.js';

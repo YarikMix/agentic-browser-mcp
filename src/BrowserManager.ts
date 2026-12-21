@@ -2,12 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import {
-  safeDiagnostic,
-  markToolError,
-  safeToolError,
-  toolError,
-} from './utils/errorHandling.js';
 import {execSync} from 'node:child_process';
 import {randomUUID} from 'node:crypto';
 import fs from 'node:fs';
@@ -30,7 +24,13 @@ import type {
   PuppeteerNode,
 } from './third_party/browser.js';
 import {loadBrowser, Mutex} from './third_party/index.js';
-import {devToolsActivePortPermissionError} from './utils/errorHandling.js';
+import {
+  safeDiagnostic,
+  markToolError,
+  safeToolError,
+  toolError,
+  devToolsActivePortPermissionError,
+} from './utils/errorHandling.js';
 import {
   logger,
   puppeteerLogger,

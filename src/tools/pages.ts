@@ -5,11 +5,11 @@
  * Изменено в независимом форке agentic-browser-mcp.
  */
 
-import {safeToolError} from '../utils/errorHandling.js';
 import type {ParsedArguments} from '../config/mcp-options.js';
 import type {OwnershipCommand} from '../ownership/types.js';
 import type {CdpPage} from '../third_party/browser.js';
 import {zod} from '../third_party/index.js';
+import {safeToolError} from '../utils/errorHandling.js';
 import {logger} from '../utils/logger.js';
 import {validateUrl} from '../utils/url.js';
 

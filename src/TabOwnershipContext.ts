@@ -133,6 +133,8 @@ export class TabOwnershipContext {
         code,
         `${code}: Could not register ownership for the created target.`,
       );
+      // Прямому вызывающему нужен targetId, а в диагностике остаётся только шаблон.
+      error.message = `${code}: Could not register ownership for created target ${targetId}.`;
       error.cause = cause;
       throw error;
     }

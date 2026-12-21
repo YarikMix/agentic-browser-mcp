@@ -6,9 +6,9 @@ import {
   DEFAULT_MAX_NODE_IDS,
   HEAP_SNAPSHOT_MAX_NAME_LENGTH,
 } from '../formatters/constants.js';
-import {toolError} from '../utils/errorHandling.js';
 import {zod} from '../third_party/index.js';
 import {byteSizeRangeSchema} from '../utils/bytes.js';
+import {toolError} from '../utils/errorHandling.js';
 
 import {ToolCategory} from './categories.js';
 import {

@@ -7,7 +7,6 @@
 import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import path from 'node:path';
-
 import * as zod from 'zod';
 
 import * as state from '../../../src/ownership/session-state.mjs';
@@ -52,7 +51,7 @@ export function sourceBootstrapHandler(stateDirectory: string) {
     }
     if (!Object.hasOwn(sources, relative)) return {};
     if (cache.has(file)) return cache.get(file).exports;
-    const module: {exports: Record<string, any>} = {exports: {}};
+    const module: {exports: Record<string, unknown>} = {exports: {}};
     cache.set(file, module);
     const js = ts.transpileModule(readFileSync(file, 'utf8'), {
       compilerOptions: {

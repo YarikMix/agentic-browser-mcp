@@ -5,11 +5,6 @@
  * Изменено в независимом форке agentic-browser-mcp.
  */
 
-import {
-  safeDiagnostic,
-  markToolError,
-  safeToolError,
-} from '../utils/errorHandling.js';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,6 +17,11 @@ import type {
   VideoFormat,
 } from '../third_party/browser.js';
 import {zod} from '../third_party/index.js';
+import {
+  safeDiagnostic,
+  markToolError,
+  safeToolError,
+} from '../utils/errorHandling.js';
 
 import {ToolCategory} from './categories.js';
 import {definePageTool, type PageToolFactory} from './ToolDefinition.js';

@@ -38,6 +38,7 @@ import {
 import {ToolHandler} from '../src/ToolHandler.js';
 import {ToolCategory} from '../src/tools/categories.js';
 import type {ToolDefinition} from '../src/tools/ToolDefinition.js';
+import {safeToolError} from '../src/utils/errorHandling.js';
 import {saveLogsToFile} from '../src/utils/logger.js';
 
 import {
@@ -284,10 +285,11 @@ describe('McpServer', () => {
 
     await server.close();
 
-    await assert.rejects(
-      server.callTool('list_pages', {}),
-      /MCP server is closed/,
-    );
+    const result = await server.callTool('list_pages', {});
+    assert.equal(result.isError, true);
+    assert.deepStrictEqual(result.content, [
+      {type: 'text', text: 'MCP server is closed'},
+    ]);
     sinon.assert.notCalled(createContext);
     sinon.assert.notCalled(context.dispose);
   });
@@ -302,7 +304,11 @@ describe('McpServer', () => {
     await Promise.resolve();
     const closePromise = server.close();
 
-    await assert.rejects(callPromise, /MCP server is closed/);
+    const result = await callPromise;
+    assert.equal(result.isError, true);
+    assert.deepStrictEqual(result.content, [
+      {type: 'text', text: 'MCP server is closed'},
+    ]);
     await closePromise;
     sinon.assert.calledOnceWithExactly(
       createContext,
@@ -429,15 +435,16 @@ describe('McpServer', () => {
     const createContext = sinon
       .stub(McpContext, 'create')
       .onFirstCall()
-      .throws(new Error('context init failed'))
+      .throws(safeToolError('context init failed'))
       .onSecondCall()
       .returns(context);
     const {server, config} = await createTestServer([], {mockContext: false});
 
-    await assert.rejects(
-      server.callTool('list_pages', {}),
-      /context init failed/,
-    );
+    const failed = await server.callTool('list_pages', {});
+    assert.equal(failed.isError, true);
+    assert.deepStrictEqual(failed.content, [
+      {type: 'text', text: 'context init failed'},
+    ]);
     const result = await server.callTool('list_pages', {});
 
     assert.strictEqual(result.isError, undefined);
@@ -546,27 +553,27 @@ describe('McpServer', () => {
       const cases: Array<[Record<string, unknown>, RegExp]> = [
         [
           {pageId: 1, geolocation: '0x0'},
-          /^Input validation error: Invalid arguments for tool emulate: geolocation: Invalid geolocation "0x0"\. Expected '<latitude>,<longitude>'\.$/,
+          /geolocation: custom: Invalid geolocation "\[value withheld\]"\. Expected '<latitude>,<longitude>'/,
         ],
         [
           {pageId: 1, geolocation: 'abc,11.5'},
-          /^Input validation error: Invalid arguments for tool emulate: geolocation\.latitude: Expected a number$/,
+          /geolocation\/latitude: custom: .*invalid_format: expected regex format/,
         ],
         [
           {pageId: 1, viewport: '0x0'},
-          /^Input validation error: Invalid arguments for tool emulate: viewport\.width: Too small: expected number to be >0/,
+          /viewport\/width: custom: .*too_small: minimum 0/,
         ],
         [
           {pageId: 1, viewport: '1280.5x720'},
-          /^Input validation error: Invalid arguments for tool emulate: viewport\.width: Expected an integer$/,
+          /viewport\/width: custom: .*invalid_format: expected regex format/,
         ],
         [
           {pageId: 1, viewport: '1280x720,bogus'},
-          /^Input validation error: Invalid arguments for tool emulate: viewport: Invalid viewport option "bogus"\. Expected "mobile", "touch", or "landscape" in '<width>x<height>x<devicePixelRatio>\[,mobile\]\[,touch\]\[,landscape\]'\.$/,
+          /viewport: custom: .*invalid_value/,
         ],
         [
           {pageId: 1, extraHttpHeaders: 'notjson'},
-          /^Input validation error: Invalid arguments for tool emulate: extraHttpHeaders: Invalid JSON for headers:/,
+          /extraHttpHeaders: custom: Invalid JSON for headers/,
         ],
       ];
 
@@ -577,7 +584,12 @@ describe('McpServer', () => {
         assert.strictEqual(result.content.length, 1);
         const firstBlock = result.content[0];
         assert.strictEqual(firstBlock.type, 'text');
+        assert.match(
+          firstBlock.text,
+          /^Input validation error: Invalid arguments for tool emulate:/,
+        );
         assert.match(firstBlock.text, expectedPattern);
+        assert.doesNotMatch(firstBlock.text, /0x0|abc,11|bogus|notjson/);
       }
       sinon.assert.notCalled(browserManager.ensureBrowser);
     });
@@ -1032,7 +1044,7 @@ describe('McpServer', () => {
     it('reports a core ownership rejection through the existing response pipeline', async () => {
       const {server, context} = await createTestServer();
       context.clearNetworkOverrides.rejects(
-        new Error('Page is not owned by this MCP context'),
+        safeToolError('Page is not owned by this MCP context'),
       );
 
       const result = await server.callTool('clear_network_overrides', {

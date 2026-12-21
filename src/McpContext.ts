@@ -5,12 +5,6 @@
  * Изменено в независимом форке agentic-browser-mcp.
  */
 
-import {
-  safeDiagnostic,
-  markToolError,
-  safeToolError,
-  toolError,
-} from './utils/errorHandling.js';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -91,6 +85,12 @@ import {
 } from './tools/ToolDefinition.js';
 import type {Logger} from './types.js';
 import {validateCapturedPopupUrl} from './utils/backgroundPopup.js';
+import {
+  safeDiagnostic,
+  markToolError,
+  safeToolError,
+  toolError,
+} from './utils/errorHandling.js';
 import {
   fileUrlToPathWithPosixFallback,
   getTempFilePath,

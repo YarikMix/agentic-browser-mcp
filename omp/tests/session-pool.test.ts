@@ -16,7 +16,6 @@ import {ensureAgentChrome} from '../../src/agentChrome/startup.mjs';
 import {FileLocks, OwnershipFiles} from '../../src/ownership/FileLocks.ts';
 import {saveState} from '../../src/ownership/session-state.mjs';
 import type {CallToolResult} from '../../src/third_party/index.js';
-import {sourceBootstrapHandler} from './fixtures/server-diagnostics.js';
 
 import {
   callContext,
@@ -25,6 +24,7 @@ import {
   native,
   version,
 } from './fixtures/host.ts';
+import {sourceBootstrapHandler} from './fixtures/server-diagnostics.js';
 
 const text = (value: unknown) => JSON.stringify(value);
 

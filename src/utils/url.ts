@@ -2,12 +2,18 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import {safeDiagnostic, markToolError, toolError} from './errorHandling.js';
 import os from 'node:os';
 
 // Node 22 has no global URLPattern. The CLI bundle exports Puppeteer's
 // polyfill, so this module does not need the full third-party bundle.
 import {URLPattern} from '../third_party/cli.js';
+
+import {
+  safeDiagnostic,
+  markToolError,
+  safeToolError,
+  toolError,
+} from './errorHandling.js';
 
 const ALLOWED_PROTOCOLS = new Set(['http:', 'https:', 'ws:', 'wss:']);
 const IPV4_LOOPBACK_REGEX = /^127(?:\.(?:25[0-5]|2[0-4]\d|[01]?\d\d?)){3}$/;
@@ -338,7 +344,9 @@ export function validateUrl(url: string, options: ValidateUrlOptions): URL {
     javascriptEvaluation === false &&
     DISALLOWED_PROTOCOLS.has(target.protocol)
   ) {
-    throw toolError`Navigating to ${target.protocol} URLs is not allowed when JavaScript evaluation is disabled.`;
+    throw safeToolError(
+      `Navigating to ${target.protocol} URLs is not allowed when JavaScript evaluation is disabled.`,
+    );
   }
 
   if (fileNavigations === false && target.protocol === 'file:') {

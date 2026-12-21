@@ -2,12 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import {
-  safeToolError,
-  safeDiagnostic,
-  markToolError,
-  toolError,
-} from '../utils/errorHandling.js';
 import {categoryToFlagName} from '../config/category-options.js';
 import type {ParsedArguments} from '../config/mcp-options.js';
 import type {DevToolsCommentBridge} from '../devtools/DevToolsCommentBridge.js';
@@ -85,6 +79,12 @@ import type {
   PrefersContrast,
   PrefersReducedMotion,
 } from '../types.js';
+import {
+  safeToolError,
+  safeDiagnostic,
+  markToolError,
+  toolError,
+} from '../utils/errorHandling.js';
 import type {Logpoint, LogpointOptions} from '../utils/logpoint.js';
 import type {
   WaitForEventsResult,

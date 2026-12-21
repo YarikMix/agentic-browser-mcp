@@ -8,11 +8,6 @@ import {
   type ListenerMap,
   type UncaughtError,
 } from './collectors/PageCollector.js';
-import {
-  markToolError,
-  safeToolError,
-  toolError,
-} from './utils/errorHandling.js';
 import type {ReadonlyServerConfig} from './config/ServerConfig.js';
 import {DevToolsCommentBridge} from './devtools/DevToolsCommentBridge.js';
 import {
@@ -70,6 +65,11 @@ import type {
   PrefersReducedMotion,
   TextSnapshotNode,
 } from './types.js';
+import {
+  markToolError,
+  safeToolError,
+  toolError,
+} from './utils/errorHandling.js';
 import {logger} from './utils/logger.js';
 import type {Logpoint, LogpointOptions} from './utils/logpoint.js';
 import {

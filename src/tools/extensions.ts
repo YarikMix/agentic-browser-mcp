@@ -2,8 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import {toolError} from '../utils/errorHandling.js';
 import {zod} from '../third_party/index.js';
+import {toolError} from '../utils/errorHandling.js';
 
 import {ToolCategory} from './categories.js';
 import {defineTool, type ToolFactory} from './ToolDefinition.js';

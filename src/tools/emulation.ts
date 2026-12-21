@@ -2,13 +2,13 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import {safeToolError, toolError} from '../utils/errorHandling.js';
 import {PredefinedNetworkConditions, zod} from '../third_party/index.js';
 import {
   FORCED_COLORS_VALUES,
   PREFERS_CONTRAST_VALUES,
   PREFERS_REDUCED_MOTION_VALUES,
 } from '../types.js';
+import {safeToolError, toolError} from '../utils/errorHandling.js';
 import {zodTransform} from '../utils/zod.js';
 
 import {ToolCategory} from './categories.js';
@@ -31,15 +31,13 @@ function headerStringTransform(
   let parsed: unknown;
   try {
     parsed = JSON.parse(value);
-    if (
-      typeof parsed !== 'object' ||
-      parsed === null ||
-      Array.isArray(parsed)
-    ) {
-      throw safeToolError('Headers must be a JSON object');
-    }
   } catch (error) {
     throw safeToolError('Invalid JSON for headers', {cause: error});
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw safeToolError(
+      'Invalid JSON for headers: Headers must be a JSON object',
+    );
   }
   const headers: Record<string, string> = {};
   for (const [key, headerValue] of Object.entries(parsed)) {

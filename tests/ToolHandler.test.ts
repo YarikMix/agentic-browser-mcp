@@ -66,12 +66,12 @@ import {
 } from '../src/tools/ToolDefinition.js';
 import {createTools} from '../src/tools/tools.js';
 import {executeWebMcpTool} from '../src/tools/webmcp.js';
-import {TaskRunner, type TaskQueue} from '../src/utils/TaskRunner.js';
 import {
   formatToolDiagnostic,
   safeToolError,
   safeDiagnostic,
 } from '../src/utils/errorHandling.js';
+import {TaskRunner, type TaskQueue} from '../src/utils/TaskRunner.js';
 
 import {
   createMockMcpContext,
@@ -254,8 +254,9 @@ describe('ToolHandler', () => {
       () => {},
     ).handle({cursor: 'SECRET_CURSOR'});
     assert.equal(result.isError, true);
+    assert.ok(result.structuredContent);
     assert.equal(
-      Reflect.get(result.structuredContent!, 'diagnostic').stage,
+      Reflect.get(result.structuredContent, 'diagnostic').stage,
       'validation',
     );
     assert.match(JSON.stringify(result), /Cursor validation failed/);
@@ -537,7 +538,12 @@ describe('ToolHandler', () => {
         });
 
         assert.equal(result.isError, true);
-        assert.match(JSON.stringify(result.content), /Timed out/);
+        assert.match(
+          JSON.stringify(result.content),
+          failure === 'text'
+            ? /Waiting for text timed out/
+            : /untrusted message withheld/,
+        );
         assert.equal(
           result.structuredContent &&
             Reflect.get(result.structuredContent, 'errorCode'),
@@ -636,12 +642,16 @@ describe('ToolHandler', () => {
           }
           const result = await resultPromise;
           assert.equal(result.isError, failure === 'dialog' ? undefined : true);
+          let expectedCode: string | undefined;
+          if (structured && failure === 'locator') {
+            expectedCode = 'INTERACTION_TIMEOUT';
+          } else if (structured && failure === 'denied') {
+            expectedCode = 'TAB_LIST_REQUIRED';
+          }
           assert.equal(
             result.structuredContent &&
               Reflect.get(result.structuredContent, 'errorCode'),
-            structured && failure === 'locator'
-              ? 'INTERACTION_TIMEOUT'
-              : undefined,
+            expectedCode,
           );
           if (failure === 'locator') {
             assert.match(

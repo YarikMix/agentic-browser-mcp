@@ -2,7 +2,6 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import {safeToolError, toolError} from '../utils/errorHandling.js';
 import fs from 'node:fs/promises';
 
 import type {ParsedArguments} from '../config/mcp-options.js';
@@ -10,6 +9,7 @@ import {NetworkOverridesFormatter} from '../formatters/NetworkOverridesFormatter
 import type {NetworkMockInput} from '../NetworkOverrideManager.js';
 import type {ResourceType} from '../third_party/browser.js';
 import {zod} from '../third_party/index.js';
+import {safeToolError, toolError} from '../utils/errorHandling.js';
 import {validateUrlPatterns} from '../utils/url.js';
 
 import {ToolCategory} from './categories.js';

@@ -2,8 +2,9 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import {markToolError, toolError} from './errorHandling.js';
 import type {KeyInput} from '../third_party/browser.js';
+
+import {markToolError, toolError} from './errorHandling.js';
 
 // See the KeyInput type for the list of supported keys.
 const validKeys = new Set([

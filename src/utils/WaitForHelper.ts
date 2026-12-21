@@ -10,9 +10,9 @@ import type {
   Dialog,
   Frame,
 } from '../third_party/browser.js';
-import {safeToolError} from './errorHandling.js';
 import type {PredefinedNetworkConditions} from '../third_party/index.js';
 
+import {safeToolError} from './errorHandling.js';
 import {logger} from './logger.js';
 
 export type DialogAction = 'accept' | 'dismiss' | string;

@@ -2,8 +2,9 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import {safeToolError} from './errorHandling.js';
 import type {ElementHandle} from '../third_party/browser.js';
+
+import {safeToolError} from './errorHandling.js';
 
 // Функция сериализуется целиком и выполняется в документе исходного узла.
 export async function observeInputTarget(
