@@ -170,6 +170,7 @@ export const executeThirdPartyDeveloperTool: PageToolFactory = definePageTool(
       // Formats are not validated, as the bundle includes no format plugin.
       const ajvInstance = new ajv({
         strict: true,
+        strictRequired: false,
         strictTypes: false,
         validateFormats: false,
       });
