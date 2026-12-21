@@ -38,19 +38,27 @@ export function sourceBootstrapHandler(stateDirectory: string) {
   const cache = new Map();
   function load(file: string) {
     const relative = path.relative(root, file);
-    if (relative === 'src/third_party/index.ts') return {zod, DisposableStack};
+    if (relative === 'src/third_party/index.ts') {
+      return {zod, DisposableStack};
+    }
     if (relative === 'src/third_party/browser.ts') {
       return {DevTools: {I18n: {ByteUtilities: {}}}};
     }
-    if (relative === 'src/ownership/session-state.mjs') return state;
+    if (relative === 'src/ownership/session-state.mjs') {
+      return state;
+    }
     if (relative === 'src/telemetry/ClearcutLogger.ts') {
       return {ClearcutLogger: {get() {}}};
     }
     if (relative === 'src/config/category-options.ts') {
       return {categoryToFlagName: () => 'categoryNavigation'};
     }
-    if (!Object.hasOwn(sources, relative)) return {};
-    if (cache.has(file)) return cache.get(file).exports;
+    if (!Object.hasOwn(sources, relative)) {
+      return {};
+    }
+    if (cache.has(file)) {
+      return cache.get(file).exports;
+    }
     const module: {exports: Record<string, unknown>} = {exports: {}};
     cache.set(file, module);
     const js = ts.transpileModule(readFileSync(file, 'utf8'), {

@@ -39,16 +39,20 @@ for (const code of ['STATE_CORRUPT', 'STATE_UNSAFE']) {
         resumeToken: 'a'.repeat(43),
       },
     );
-    if (code === 'STATE_CORRUPT') await writeFile(saved.path, '{SECRET_STATE');
-    else await chmod(saved.path, 0o644);
+    if (code === 'STATE_CORRUPT') {
+      await writeFile(saved.path, '{SECRET_STATE');
+    } else {
+      await chmod(saved.path, 0o644);
+    }
     const bytes = await readFile(saved.path);
     const {session, handler} = sourceBootstrapHandler(stateDirectory);
     const original = f.bridge.callTool;
     let bootstrapCalls = 0;
     let serverResult: CallToolResult | undefined;
     f.bridge.callTool = async (connection, name, args, options) => {
-      if (name !== 'tab_session')
+      if (name !== 'tab_session') {
         return await original(connection, name, args, options);
+      }
       bootstrapCalls++;
       const response: CallToolResult = await handler.handle(args);
       serverResult = response;
