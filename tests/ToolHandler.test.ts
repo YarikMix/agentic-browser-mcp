@@ -351,7 +351,7 @@ describe('ToolHandler', () => {
           const definition = factory(args);
           const action =
             definition.name === 'click'
-              ? locator.click
+              ? handle.click
               : definition.name === 'hover'
                 ? locator.hover
                 : locator.fill;
@@ -478,7 +478,7 @@ describe('ToolHandler', () => {
   });
 
   it(
-    'keeps the target lease until a cancelled mutation settles',
+    'keeps the target lease until a cancelled native click settles',
     {timeout: 10000},
     async () => {
       using directory = createTempDir();
@@ -495,27 +495,20 @@ describe('ToolHandler', () => {
       const started = Promise.withResolvers<void>();
       const finished = Promise.withResolvers<void>();
       const args = createMockParsedArguments();
-      const tool = definePageTool(() => ({
-        name: 'lease_test',
-        pageEffect: 'mutation',
-        description: 'A pending page effect',
-        annotations: {category: ToolCategory.INPUT, readOnlyHint: false},
-        schema: {},
-        blockedByDialog: false,
-        concurrency: 'page',
-        verifyFilesSchema: {},
-        handler: async () => {
-          started.resolve();
-          await finished.promise;
-        },
-      }))(args);
+      const {handle} = createMockElementHandle();
+      page.getElementByUid.resolves(handle);
+      page.pptrPage.getDefaultTimeout.returns(5000);
+      handle.click.callsFake(async () => {
+        started.resolve();
+        await finished.promise;
+      });
       const controller = new AbortController();
       const pending = new ToolHandler(
-        tool,
+        click(args),
         createMockServerConfig(args),
         async () => context,
         () => {},
-      ).handle({pageId: 1}, {signal: controller.signal});
+      ).handle({pageId: 1, uid: 'fixture'}, {signal: controller.signal});
       await started.promise;
       controller.abort();
       await assert.rejects(pending, {name: 'AbortError'});
@@ -528,6 +521,10 @@ describe('ToolHandler', () => {
       finished.resolve();
       await release;
       sinon.assert.calledOnce(released);
+      sinon.assert.calledOnceWithExactly(handle.click, {
+        count: 1,
+        button: undefined,
+      });
     },
   );
 
