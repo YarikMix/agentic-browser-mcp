@@ -6,6 +6,8 @@
 
 import {randomBytes, randomUUID} from 'node:crypto';
 
+import {markToolError} from '../utils/errorHandling.js';
+
 import {
   ownershipHash,
   ownershipStoreError,
@@ -360,7 +362,7 @@ export class TabSession {
         if (error instanceof SessionStateError) {
           const safe = new SessionStateError(error.code);
           safe.message = `${safe.code}: ${safe.message}`;
-          throw safe;
+          throw markToolError(safe, safe.message, safe.code);
         }
         throw new OwnershipError(
           error instanceof OwnershipError

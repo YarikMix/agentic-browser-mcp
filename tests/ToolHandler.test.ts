@@ -5,7 +5,7 @@
 import assert from 'node:assert';
 import {ChildProcess, spawn} from 'node:child_process';
 import {getEventListeners} from 'node:events';
-import {readFile} from 'node:fs/promises';
+import {chmod, readFile, writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {afterEach, describe, it} from 'node:test';
 import {pathToFileURL} from 'node:url';
@@ -17,6 +17,7 @@ import {McpContext} from '../src/McpContext.js';
 import {McpPage} from '../src/McpPage.js';
 import {McpResponse, type DataFormat} from '../src/McpResponse.js';
 import {ownershipStoreError} from '../src/ownership/FileLocks.js';
+import {loadState, resolveClientKey} from '../src/ownership/session-state.mjs';
 import {OwnershipError} from '../src/ownership/types.js';
 import {HeapSnapshotManager} from '../src/processors/HeapSnapshotManager.js';
 import {SlimMcpResponse} from '../src/SlimMcpResponse.js';
@@ -42,7 +43,12 @@ import {
   typeText,
 } from '../src/tools/input.js';
 import {mockNetwork, listNetworkRequests} from '../src/tools/network.js';
-import {managePageOwnership, newPage, selectPage} from '../src/tools/pages.js';
+import {
+  managePageOwnership,
+  newPage,
+  selectPage,
+  tabSession,
+} from '../src/tools/pages.js';
 import {screenshot} from '../src/tools/screenshot.js';
 import {evaluateScript} from '../src/tools/script.js';
 import {takeSnapshot, waitFor} from '../src/tools/snapshot.js';
@@ -89,6 +95,63 @@ import {
 } from './utils.js';
 
 describe('ToolHandler', () => {
+  for (const code of ['STATE_CORRUPT', 'STATE_UNSAFE']) {
+    it(`preserves ${code} from real bootstrap without dispatching browser work`, async () => {
+      using dir = createTempDir();
+      await using pair = createSessionPair(dir.path);
+      await pair.a.bootstrap('omp', 'fixture-root');
+      const saved = await loadState({
+        ...resolveClientKey({client: 'omp', conversationId: 'fixture-root'}),
+        stateDir: path.join(dir.path, 'client-sessions'),
+      });
+      assert.ok(saved.record);
+      const bytes = await readFile(saved.path);
+      if (code === 'STATE_CORRUPT') {
+        await writeFile(saved.path, '{SECRET_STATE');
+      } else {
+        await chmod(saved.path, 0o644);
+      }
+      const args = createMockParsedArguments({
+        experimentalStructuredContent: true,
+      });
+      const context = createMockMcpContext();
+      context.bootstrapTabSession.callsFake((client, id) =>
+        pair.a.bootstrap(client, id),
+      );
+      const handler = new ToolHandler(
+        tabSession(args),
+        createMockServerConfig(args),
+        async () => context,
+        () => {},
+      );
+      try {
+        const result = await handler.handle({
+          action: 'bootstrap',
+          client: 'omp',
+          conversationId: 'fixture-root',
+        });
+        assert.equal(result.isError, true);
+        assert.ok(result.structuredContent);
+        assert.equal(Reflect.get(result.structuredContent, 'errorCode'), code);
+        assert.match(
+          JSON.stringify(Reflect.get(result.structuredContent, 'diagnostic')),
+          new RegExp(code),
+        );
+        assert.doesNotMatch(
+          JSON.stringify(result),
+          /SECRET_STATE|resumeToken|record\.json/,
+        );
+        assert.equal(
+          await readFile(saved.path, 'utf8'),
+          code === 'STATE_CORRUPT' ? '{SECRET_STATE' : bytes.toString(),
+        );
+        sinon.assert.notCalled(context.ensureBrowser);
+        sinon.assert.notCalled(context.getDevToolsData);
+      } finally {
+        await chmod(saved.path, 0o600);
+      }
+    });
+  }
   it('preserves safe causes for future tool families and withholds untrusted exception data', async () => {
     const args = createMockParsedArguments({
       experimentalStructuredContent: true,
@@ -861,7 +924,12 @@ describe('ToolHandler', () => {
         () => {},
       ).handle({pageId: 1, timeout: 0});
       assert.strictEqual(result.isError, true);
-      assert.match(JSON.stringify(result), new RegExp(failure.message));
+      if (failure instanceof OwnershipError) {
+        assert.match(JSON.stringify(result), new RegExp(failure.message));
+      } else {
+        assert.match(JSON.stringify(result), /untrusted message withheld/);
+        assert.doesNotMatch(JSON.stringify(result), /comment delivery failed/);
+      }
       sinon.assert.notCalled(context.getDevToolsData);
       sinon.assert.notCalled(context.getSelectedMcpPageUrl);
       sinon.assert.notCalled(page.getDevToolsPage);
@@ -2326,7 +2394,8 @@ describe('ToolHandler', () => {
       const [, result] = await Promise.all([first, second]);
       assert.strictEqual(result.isError, true);
       assert.ok(result.content[0].type === 'text');
-      assert.match(result.content[0].text, /Page 1 is closed\./);
+      assert.match(result.content[0].text, /untrusted message withheld/);
+      assert.doesNotMatch(JSON.stringify(result), /Page 1 is closed\./);
       sinon.assert.notCalled(handler);
     });
   });
@@ -3112,7 +3181,7 @@ describe('ToolHandler', () => {
     const mockProcess = sinon.createStubInstance(ChildProcess);
     mockContext.ensureBrowser.resolves(getMockBrowser({process: mockProcess}));
     mockContext.validatePath.rejects(
-      new Error('Access denied: path is outside roots'),
+      safeToolError('Access denied: path is outside roots'),
     );
 
     const config = parseConfig();
@@ -3143,7 +3212,7 @@ describe('ToolHandler', () => {
         const config = parseConfig(['--categoryNetworkMocks']);
         const context = createMockMcpContext();
         context.ensureBrowser.resolves(getMockBrowser());
-        context.validatePath.rejects(new Error('Access denied'));
+        context.validatePath.rejects(safeToolError('Access denied'));
         const handler = new ToolHandler(
           mockNetwork(config.resolved),
           config,
@@ -3208,7 +3277,7 @@ describe('ToolHandler', () => {
     const mockProcess = sinon.createStubInstance(ChildProcess);
     mockContext.ensureBrowser.resolves(getMockBrowser({process: mockProcess}));
     mockContext.validatePath.rejects(
-      new Error('Access denied: path is outside roots'),
+      safeToolError('Access denied: path is outside roots'),
     );
 
     const toolHandler = new ToolHandler(
@@ -3685,7 +3754,7 @@ describe('ToolHandler', () => {
     const mockProcess = sinon.createStubInstance(ChildProcess);
     mockContext.ensureBrowser.resolves(getMockBrowser({process: mockProcess}));
     mockContext.validatePath.rejects(
-      new Error('Path is outside configured roots'),
+      safeToolError('Path is outside configured roots'),
     );
 
     const config = parseConfig();

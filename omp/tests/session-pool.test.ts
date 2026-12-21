@@ -7,13 +7,16 @@
 import {spyOn, test} from 'bun:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
-import {readFile, rm} from 'node:fs/promises';
+import {chmod, readFile, rm, writeFile} from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import {setImmediate} from 'node:timers/promises';
 
 import {ensureAgentChrome} from '../../src/agentChrome/startup.mjs';
 import {FileLocks, OwnershipFiles} from '../../src/ownership/FileLocks.ts';
+import {saveState} from '../../src/ownership/session-state.mjs';
+import type {CallToolResult} from '../../src/third_party/index.js';
+import {sourceBootstrapHandler} from './fixtures/server-diagnostics.js';
 
 import {
   callContext,
@@ -24,6 +27,72 @@ import {
 } from './fixtures/host.ts';
 
 const text = (value: unknown) => JSON.stringify(value);
+
+for (const code of ['STATE_CORRUPT', 'STATE_UNSAFE']) {
+  test(`real bootstrap and ToolHandler preserve ${code} through the pool without dispatch`, async () => {
+    const f = await fixture();
+    const stateDirectory = path.join(f.root, 'state');
+    const saved = await saveState(
+      {client: 'omp', conversationId: 'host-root', stateDir: stateDirectory},
+      {
+        sessionId: '12345678-1234-4234-8234-123456789abc',
+        resumeToken: 'a'.repeat(43),
+      },
+    );
+    if (code === 'STATE_CORRUPT') await writeFile(saved.path, '{SECRET_STATE');
+    else await chmod(saved.path, 0o644);
+    const bytes = await readFile(saved.path);
+    const {session, handler} = sourceBootstrapHandler(stateDirectory);
+    const original = f.bridge.callTool;
+    let bootstrapCalls = 0;
+    let serverResult: CallToolResult | undefined;
+    f.bridge.callTool = async (connection, name, args, options) => {
+      if (name !== 'tab_session')
+        return await original(connection, name, args, options);
+      bootstrapCalls++;
+      const response: CallToolResult = await handler.handle(args);
+      serverResult = response;
+      return response;
+    };
+    const pool = await f.pool();
+    try {
+      const result = await pool.execute(
+        'host-root',
+        'list_pages',
+        {},
+        callContext(),
+      );
+      assert.equal(result.isError, true);
+      assert.ok(serverResult?.structuredContent);
+      assert.equal(
+        Reflect.get(serverResult.structuredContent, 'errorCode'),
+        code,
+      );
+      assert.match(
+        Reflect.get(serverResult.structuredContent, 'diagnostic').message,
+        new RegExp(code),
+      );
+      assert.equal(result.details.structuredContent.errorCode, code);
+      assert.doesNotMatch(
+        text(result),
+        /SECRET_STATE|resumeToken|record\.json|BROWSER_BOOTSTRAP_FAILED/,
+      );
+      assert.equal(bootstrapCalls, 1);
+      assert.deepEqual(await readFile(saved.path), bytes);
+      assert.equal(
+        (await f.trace()).some(
+          call => call.params?.name === 'list_pages' || call.event === 'effect',
+        ),
+        false,
+      );
+    } finally {
+      await pool.close();
+      await session.close();
+      await chmod(saved.path, 0o600);
+      await f.close();
+    }
+  });
+}
 
 test('unknown tool failures preserve only source diagnostics across the native SDK boundary', async () => {
   const f = await fixture();

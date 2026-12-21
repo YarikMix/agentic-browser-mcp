@@ -1,0 +1,95 @@
+/**
+ * @license
+ * Copyright 2026 Google LLC
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {readFileSync} from 'node:fs';
+import {createRequire} from 'node:module';
+import path from 'node:path';
+
+import * as zod from 'zod';
+
+import * as state from '../../../src/ownership/session-state.mjs';
+
+const root = path.resolve(import.meta.dirname, '../../..');
+const require = createRequire(path.join(root, 'package.json'));
+const ts = require('@typescript/old/lib/typescript.js');
+
+// GN собирает тяжёлые browser-импорты отдельно. Здесь исполняются исходные тела
+// bootstrap/handler/response; подменены только неиспользуемые browser-границы.
+export function sourceBootstrapHandler(stateDirectory: string) {
+  const sources: Record<string, true> = {
+    'src/utils/errorHandling.ts': true,
+    'src/ownership/TabSession.ts': true,
+    'src/ownership/FileLocks.ts': true,
+    'src/ownership/types.ts': true,
+    'src/ToolHandler.ts': true,
+    'src/McpResponse.ts': true,
+    'src/SlimMcpResponse.ts': true,
+    'src/tools/ToolDefinition.ts': true,
+    'src/tools/categories.ts': true,
+    'src/tools/pages.ts': true,
+    'src/utils/TaskRunner.ts': true,
+    'src/utils/raceWithSignal.ts': true,
+    'src/utils/raceWithTimeout.ts': true,
+    'src/utils/zodTransform.ts': true,
+    'src/ownership/redactTokens.ts': true,
+  };
+  const cache = new Map();
+  function load(file: string) {
+    const relative = path.relative(root, file);
+    if (relative === 'src/third_party/index.ts') return {zod, DisposableStack};
+    if (relative === 'src/third_party/browser.ts') {
+      return {DevTools: {I18n: {ByteUtilities: {}}}};
+    }
+    if (relative === 'src/ownership/session-state.mjs') return state;
+    if (relative === 'src/telemetry/ClearcutLogger.ts') {
+      return {ClearcutLogger: {get() {}}};
+    }
+    if (relative === 'src/config/category-options.ts') {
+      return {categoryToFlagName: () => 'categoryNavigation'};
+    }
+    if (!Object.hasOwn(sources, relative)) return {};
+    if (cache.has(file)) return cache.get(file).exports;
+    const module: {exports: Record<string, any>} = {exports: {}};
+    cache.set(file, module);
+    const js = ts.transpileModule(readFileSync(file, 'utf8'), {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2023,
+        esModuleInterop: true,
+      },
+    }).outputText;
+    new Function('require', 'module', 'exports', js)(
+      (name: string) =>
+        name.startsWith('.')
+          ? load(path.resolve(path.dirname(file), name.replace(/\.js$/, '.ts')))
+          : require(name),
+      module,
+      module.exports,
+    );
+    return module.exports;
+  }
+  const {TabSession} = load(path.join(root, 'src/ownership/TabSession.ts'));
+  const {ToolHandler} = load(path.join(root, 'src/ToolHandler.ts'));
+  const {tabSession} = load(path.join(root, 'src/tools/pages.ts'));
+  const {TaskRunner} = load(path.join(root, 'src/utils/TaskRunner.ts'));
+  const session = new TabSession({}, stateDirectory);
+  const context = {
+    captureTabListAdmission() {},
+    taskQueue: new TaskRunner().createQueue(),
+    bootstrapTabSession: (client: string, id: string) =>
+      session.bootstrap(client, id),
+  };
+  const config = {
+    resolved: {categoryNavigation: true, experimentalStructuredContent: true},
+  };
+  const handler = new ToolHandler(
+    tabSession(config.resolved),
+    config,
+    async () => context,
+    () => {},
+  );
+  return {session, handler};
+}
