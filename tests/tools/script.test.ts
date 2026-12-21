@@ -112,8 +112,12 @@ describe('script', () => {
             Reflect.get(result.structuredContent, 'errorCode'),
             sample.syntax ? 'EVALUATE_SCRIPT_SYNTAX_ERROR' : undefined,
           );
+          assert.doesNotMatch(JSON.stringify(result), /SECRET_/);
           if (!sample.syntax) {
-            assert.match(JSON.stringify(result), /SECRET_/);
+            assert.match(
+              JSON.stringify(result.content),
+              /untrusted message withheld/,
+            );
           }
         });
       });

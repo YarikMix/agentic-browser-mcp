@@ -35,7 +35,13 @@ import {
   type FileVerificationOption,
   type ToolDefinition,
 } from './tools/ToolDefinition.js';
-import {getErrorMessage, toError} from './utils/errorHandling.js';
+import {
+  formatValidationIssue,
+  formatToolDiagnostic,
+  getToolErrorCode,
+  markToolError,
+  safeToolError,
+} from './utils/errorHandling.js';
 import {fileUrlToPathWithPosixFallback} from './utils/files.js';
 import {logger} from './utils/logger.js';
 import {raceWithSignal} from './utils/raceWithSignal.js';
@@ -171,7 +177,7 @@ async function validateAndResolvePathOrUrl(
       if (allowUrl) {
         return filePathOrUrl;
       }
-      throw new Error('This parameter expects a file path, not a URL.');
+      throw safeToolError('This parameter expects a file path, not a URL.');
     }
   }
   return await context.validatePath(filePathOrUrl);
@@ -233,7 +239,7 @@ async function validateToolFiles(
               updated.push(resolved);
             }
           } else {
-            throw new Error(
+            throw safeToolError(
               'Unexpected non-string value as a file path or URL',
             );
           }
@@ -248,19 +254,26 @@ function toInputJsonSchema(schema: zod.ZodType): unknown {
   return zod.toJSONSchema(schema, {io: 'input', unrepresentable: 'any'});
 }
 
-function formatValidationError(toolName: string, error: zod.ZodError): string {
+function formatValidationError(toolName: string, error: zod.ZodError): Error {
   const details = error.issues
-    .map(
-      issue =>
-        `${issue.path.length > 0 ? `${issue.path.join('.')}: ` : ''}${issue.message}`,
-    )
+    .slice(0, 10)
+    .map(formatValidationIssue)
     .join(', ');
-  return `Input validation error: Invalid arguments for tool ${toolName}: ${details}`;
+  return safeToolError(
+    `Input validation error: Invalid arguments for tool ${toolName}: ${details}`,
+  );
 }
 
-function errorResult(text: string): CallToolResult {
+function errorResult(error: unknown, stage: string): CallToolResult {
+  const diagnostic = formatToolDiagnostic(error, stage);
+  const code = getToolErrorCode(error);
   return {
-    content: [{type: 'text', text}],
+    content: [{type: 'text', text: diagnostic.message}],
+    structuredContent: {
+      errorMessage: diagnostic.message,
+      diagnostic,
+      ...(code ? {errorCode: code} : {}),
+    },
     isError: true,
   };
 }
@@ -369,9 +382,8 @@ export class ToolHandler {
    * deadline wins. Kept on the instance because the message names the tool.
    */
   #connectionTimeoutError(): ToolCallTimeoutError {
-    return new ToolCallTimeoutError(
-      `Tool "${this.#tool.name}" timed out after ${TOOL_CALL_TIMEOUT_MS}ms waiting for the browser connection to be established. The connection attempt will be retried automatically on the next tool call.`,
-    );
+    const message = `Tool "${this.#tool.name}" timed out after ${TOOL_CALL_TIMEOUT_MS}ms waiting for the browser connection to be established. The connection attempt will be retried automatically on the next tool call.`;
+    return markToolError(new ToolCallTimeoutError(message), message);
   }
 
   #dataFormat(serverArgs: ParsedArguments): DataFormat {
@@ -394,13 +406,15 @@ export class ToolHandler {
     context: McpContext,
     signal: AbortSignal,
   ): ReturnType<McpResponse['handle']> {
+    let stage = 'file-validation';
     try {
       await validateToolFiles(tool, params, context, true);
       signal.throwIfAborted();
+      stage = 'execution';
       await tool.handler({params, signal}, response, context);
     } catch (err) {
       signal.throwIfAborted();
-      response.setError(toError(err));
+      response.setError(err, stage);
     }
     signal.throwIfAborted();
     return await response.handle(
@@ -424,23 +438,32 @@ export class ToolHandler {
     // The manager uses the same deadline for the opening WebSocket handshake.
     // If other initialization work outlives it, discard the abandoned attempt.
     const deadline = performance.now() + TOOL_CALL_TIMEOUT_MS;
-    const browser = await raceWithTimeout(
-      context.ensureBrowser(deadline, signal),
-      {
+    let browser: Browser;
+    try {
+      browser = await raceWithTimeout(context.ensureBrowser(deadline, signal), {
         timeoutMs: Math.ceil(deadline - performance.now()),
         createError: () => this.#connectionTimeoutError(),
         signal,
         onTimeout: () => this.abandonPendingBrowserAttemptOnTimeout(),
-      },
-    );
+      });
+    } catch (error) {
+      signal.throwIfAborted();
+      response.setError(error, 'connection');
+      return await response.handle(
+        context,
+        this.#dataFormat(this.#config.resolved),
+      );
+    }
     logger?.(`${tool.name} browser: resolved`);
     if (context.consumeReconnectNotice()) {
       response.setReconnectNotice();
     }
     let page: McpPage | undefined;
+    let stage = 'file-validation';
     try {
       await validateToolFiles(tool, params, context, isLocalBrowser(browser));
       signal.throwIfAborted();
+      stage = 'admission';
       if (
         isPageScopedTool(tool) ||
         plainPageReferenceTools[tool.name] === true
@@ -462,6 +485,7 @@ export class ToolHandler {
             tool.name !== 'handle_dialog' &&
             !targetPage.getDialog();
           try {
+            stage = 'page-initialization';
             await targetPage.init({emulateFocus});
             signal.throwIfAborted();
             response.setPage(targetPage);
@@ -471,6 +495,7 @@ export class ToolHandler {
             if (tool.blockedByDialog) {
               targetPage.throwIfDialogOpen();
             }
+            stage = 'execution';
             await tool.handler(
               {params, page: targetPage, signal},
               response,
@@ -488,6 +513,7 @@ export class ToolHandler {
           await effect();
         }
       } else {
+        stage = 'execution';
         await tool.handler(
           {
             params,
@@ -499,7 +525,7 @@ export class ToolHandler {
       }
     } catch (err) {
       signal.throwIfAborted();
-      response.setError(toError(err));
+      response.setError(err, stage);
     }
     signal.throwIfAborted();
     if (!response.error && !isCookieTool(tool)) {
@@ -554,7 +580,15 @@ export class ToolHandler {
   ): Promise<CallToolResult> {
     const signal = options?.signal ?? new AbortController().signal;
     signal.throwIfAborted();
-    const context = await raceWithSignal(this.getContext(), signal);
+    let context: McpContext;
+    let createResponse: ResponseFactory;
+    try {
+      context = await raceWithSignal(this.getContext(), signal);
+      createResponse = await raceWithSignal(loadResponseFactory(), signal);
+    } catch (error) {
+      signal.throwIfAborted();
+      return errorResult(error, 'setup');
+    }
     const tabListAdmission = context.captureTabListAdmission();
     try {
       if (
@@ -564,16 +598,15 @@ export class ToolHandler {
         context.assertTabListCurrent(tabListAdmission);
       }
     } catch (error) {
-      return errorResult(getErrorMessage(error));
+      return errorResult(error, 'admission');
     }
-    const createResponse = await raceWithSignal(loadResponseFactory(), signal);
     let queueGuard: Disposable | undefined;
     try {
       queueGuard = await this.#queueFor(context, rawArgs)?.scheduleTask(signal);
     } catch (err) {
       signal.throwIfAborted();
       // The queue was disposed while the call waited, e.g. the page closed.
-      return errorResult(getErrorMessage(err));
+      return errorResult(err, 'queue');
     }
     using guard = new DisposableStack();
     guard.use(queueGuard);
@@ -586,31 +619,40 @@ export class ToolHandler {
     }
 
     if (this.#disabledReason) {
-      return errorResult(this.#disabledReason);
+      return errorResult(safeToolError(this.#disabledReason), 'availability');
     }
 
     const tool = this.#tool;
-    const parseResult = this.#registeredInputSchema.safeParse(rawArgs);
-    if (!parseResult.success) {
-      return errorResult(
-        isCookieTool(tool)
-          ? `Input validation error: Invalid arguments for tool ${tool.name}.`
-          : formatValidationError(tool.name, parseResult.error),
-      );
+    let params: Record<string, unknown>;
+    try {
+      const parseResult = this.#registeredInputSchema.safeParse(rawArgs);
+      if (!parseResult.success) {
+        return errorResult(
+          isCookieTool(tool)
+            ? safeToolError(
+                `Input validation error: Invalid arguments for tool ${tool.name}.`,
+              )
+            : formatValidationError(tool.name, parseResult.error),
+          'validation',
+        );
+      }
+      params = parseResult.data;
+    } catch (error) {
+      return errorResult(error, 'validation');
     }
-    const params = parseResult.data;
 
     const startTime = Date.now();
     let success = false;
     let devToolsData: DevToolsData | undefined;
     let pageUrl: string | undefined;
+    let response: McpResponse | undefined;
     try {
       logger?.(
         isCookieTool(tool)
           ? `${tool.name} request`
           : `${tool.name} request: ${JSON.stringify(redactOwnershipTokens(params), null, '  ')}`,
       );
-      const response = createResponse(isSlimTool(tool), this.#config);
+      response = createResponse(isSlimTool(tool), this.#config);
       // The execution owns the queue even when its caller stops waiting.
       const execution = isBrowserlessTool(tool)
         ? this.#runBrowserlessTool(tool, params, response, context, signal)
@@ -644,6 +686,11 @@ export class ToolHandler {
       }
       if (this.#config.resolved.experimentalStructuredContent) {
         result.structuredContent = structuredContent as Record<string, unknown>;
+      } else if (response.diagnostic) {
+        result.structuredContent = {
+          diagnostic: response.diagnostic,
+          errorMessage: response.diagnostic.message,
+        };
       }
       return result;
     } catch (err) {
@@ -651,32 +698,17 @@ export class ToolHandler {
         logger?.(`${tool.name} cancelled:`, signal.reason);
       }
       signal.throwIfAborted();
-      if (isCookieTool(tool)) {
-        logger?.(`${tool.name} error`);
-        return errorResult('COOKIE_OPERATION_FAILED');
+      logger?.(`${tool.name} error`);
+      if (response?.error) {
+        return errorResult(
+          response.error,
+          response.diagnostic?.stage ?? 'execution',
+        );
       }
-      logger?.(`${tool.name} error:`, err, err?.stack);
-      let errorText =
-        err && typeof err === 'object' && 'message' in err
-          ? err.message
-          : String(err);
-      let cause: unknown =
-        err && typeof err === 'object' && 'cause' in err
-          ? err.cause
-          : undefined;
-      const seenCauses = new Set<unknown>([err]);
-      while (
-        cause &&
-        typeof cause === 'object' &&
-        !seenCauses.has(cause) &&
-        'message' in cause &&
-        typeof cause.message === 'string'
-      ) {
-        seenCauses.add(cause);
-        errorText += `\nCause: ${cause.message}`;
-        cause = 'cause' in cause ? cause.cause : undefined;
-      }
-      return errorResult(errorText);
+      return errorResult(
+        isCookieTool(tool) ? safeToolError('COOKIE_OPERATION_FAILED') : err,
+        'response',
+      );
     } finally {
       void ClearcutLogger.get()?.logToolInvocation({
         toolName: tool.name,

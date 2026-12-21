@@ -80,6 +80,12 @@ import type {
 } from './tools/ToolDefinition.js';
 import {LIST_CONSOLE_MESSAGES_TOOL_NAME} from './tools/toolNames.js';
 import type {CD4ACommentThread, PaginationOptions} from './types.js';
+import {
+  formatToolDiagnostic,
+  getToolErrorCode,
+  markToolError,
+  type ToolDiagnostic,
+} from './utils/errorHandling.js';
 import {stableIdSymbol, type WithSymbolId} from './utils/id.js';
 import {paginate} from './utils/pagination.js';
 import {getFilterableResourceType} from './utils/resourceType.js';
@@ -178,6 +184,7 @@ export class McpResponse implements Response {
   #config: ReadonlyServerConfig;
   #page?: McpPage;
   #error?: Error;
+  #diagnostic?: ToolDiagnostic;
   #attachedWaitForResult?: WaitForEventsResult;
   #consoleErrorsFrom?: {page: McpPage; lastMessageId: number};
   #reconnectNotice = false;
@@ -344,8 +351,17 @@ export class McpResponse implements Response {
     };
   }
 
-  setError(error: Error): void {
-    this.#error = error;
+  setError(error: unknown, stage = 'execution'): void {
+    this.#diagnostic = formatToolDiagnostic(error, stage);
+    this.#error = markToolError(
+      new Error(this.#diagnostic.message),
+      this.#diagnostic.message,
+      getToolErrorCode(error),
+    );
+  }
+
+  get diagnostic(): ToolDiagnostic | undefined {
+    return this.#diagnostic;
   }
 
   attachNetworkRequest(
@@ -986,7 +1002,7 @@ export class McpResponse implements Response {
         comments: commentsResult?.formatter,
         commentsSnapshotRegenerated:
           commentsResult?.commentsSnapshotRegenerated,
-        errorMessage: this.#error?.message,
+        errorMessage: this.#diagnostic?.message,
       },
       dataFormat,
     );
@@ -1033,7 +1049,7 @@ export class McpResponse implements Response {
       screenshotFilePath?: string;
       hasSensitiveFields?: boolean;
       createdPage?: {id: number; targetId: string};
-      errorCode?: ResponseErrorCode;
+      errorCode?: string;
       tabId?: string;
       networkRequest?: object;
       networkRequests?: object[];
@@ -1104,6 +1120,7 @@ export class McpResponse implements Response {
       matchedStyles?: object;
       webauthnAuthenticator?: WebAuthnAuthenticatorState | null;
       errorMessage?: string;
+      diagnostic?: ToolDiagnostic;
       navigatedToUrl?: string;
       sameDocument?: boolean;
       geolocation?: {latitude: number; longitude: number};
@@ -2056,8 +2073,14 @@ Call ${handleDialog(this.#config.resolved).name} to handle it before continuing.
     if (data.errorMessage) {
       response.push(`Error: ${data.errorMessage}`);
       structuredContent.errorMessage = data.errorMessage;
+      structuredContent.diagnostic = this.#diagnostic;
       if (this.#errorCode) {
         structuredContent.errorCode = this.#errorCode;
+      } else {
+        const code = getToolErrorCode(this.#error);
+        if (code) {
+          structuredContent.errorCode = code;
+        }
       }
     }
 

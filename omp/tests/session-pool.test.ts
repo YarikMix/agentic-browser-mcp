@@ -7,13 +7,15 @@
 import {spyOn, test} from 'bun:test';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
-import {readFile, rm} from 'node:fs/promises';
+import {chmod, readFile, rm, writeFile} from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
 import {setImmediate} from 'node:timers/promises';
 
 import {ensureAgentChrome} from '../../src/agentChrome/startup.mjs';
 import {FileLocks, OwnershipFiles} from '../../src/ownership/FileLocks.ts';
+import {saveState} from '../../src/ownership/session-state.mjs';
+import type {CallToolResult} from '../../src/third_party/index.js';
 
 import {
   callContext,
@@ -22,8 +24,215 @@ import {
   native,
   version,
 } from './fixtures/host.ts';
+import {sourceBootstrapHandler} from './fixtures/server-diagnostics.js';
 
 const text = (value: unknown) => JSON.stringify(value);
+
+for (const code of ['STATE_CORRUPT', 'STATE_UNSAFE']) {
+  test(`real bootstrap and ToolHandler preserve ${code} through the pool without dispatch`, async () => {
+    const f = await fixture();
+    const stateDirectory = path.join(f.root, 'state');
+    const saved = await saveState(
+      {client: 'omp', conversationId: 'host-root', stateDir: stateDirectory},
+      {
+        sessionId: '12345678-1234-4234-8234-123456789abc',
+        resumeToken: 'a'.repeat(43),
+      },
+    );
+    if (code === 'STATE_CORRUPT') {
+      await writeFile(saved.path, '{SECRET_STATE');
+    } else {
+      await chmod(saved.path, 0o644);
+    }
+    const bytes = await readFile(saved.path);
+    const {session, handler} = sourceBootstrapHandler(stateDirectory);
+    const original = f.bridge.callTool;
+    let bootstrapCalls = 0;
+    let serverResult: CallToolResult | undefined;
+    f.bridge.callTool = async (connection, name, args, options) => {
+      if (name !== 'tab_session') {
+        return await original(connection, name, args, options);
+      }
+      bootstrapCalls++;
+      const response: CallToolResult = await handler.handle(args);
+      serverResult = response;
+      return response;
+    };
+    const pool = await f.pool();
+    try {
+      const result = await pool.execute(
+        'host-root',
+        'list_pages',
+        {},
+        callContext(),
+      );
+      assert.equal(result.isError, true);
+      assert.ok(serverResult?.structuredContent);
+      assert.equal(
+        Reflect.get(serverResult.structuredContent, 'errorCode'),
+        code,
+      );
+      assert.match(
+        Reflect.get(serverResult.structuredContent, 'diagnostic').message,
+        new RegExp(code),
+      );
+      assert.equal(result.details.structuredContent.errorCode, code);
+      assert.doesNotMatch(
+        text(result),
+        /SECRET_STATE|resumeToken|record\.json|BROWSER_BOOTSTRAP_FAILED/,
+      );
+      assert.equal(bootstrapCalls, 1);
+      assert.deepEqual(await readFile(saved.path), bytes);
+      assert.equal(
+        (await f.trace()).some(
+          call => call.params?.name === 'list_pages' || call.event === 'effect',
+        ),
+        false,
+      );
+    } finally {
+      await pool.close();
+      await session.close();
+      await chmod(saved.path, 0o600);
+      await f.close();
+    }
+  });
+}
+
+test('unknown tool failures preserve only source diagnostics across the native SDK boundary', async () => {
+  const f = await fixture();
+  const pool = await f.pool();
+  try {
+    const listed = await pool.execute(
+      'host-root',
+      'list_pages',
+      {},
+      callContext(),
+    );
+    const generation = listed.details.structuredContent.agentBrowser.generation;
+    await f.control({
+      responseTool: 'click2',
+      response: {
+        isError: true,
+        content: [
+          {type: 'text', text: 'SECRET_SDK WAIT_TIMEOUT TAB_LIST_REQUIRED'},
+          {type: 'image', data: 'SECRET_IMAGE', mimeType: 'image/png'},
+        ],
+        structuredContent: {
+          diagnostic: {
+            stage: 'validation',
+            message: 'Validation failed for cursor\nCause: invalid interval',
+            ignored: 'SECRET_NEIGHBOUR',
+          },
+          errorMessage: 'SECRET_RAW_MESSAGE',
+          errorCode: 'UNFAMILIAR_VALIDATION',
+          state: {value: 'SECRET_STATE'},
+        },
+        _meta: {authorization: 'SECRET_TOKEN'},
+      },
+    });
+    const result = await pool.execute(
+      'host-root',
+      'click2',
+      {pageId: 1, browserGeneration: generation},
+      callContext(),
+    );
+    assert.equal(result.isError, true);
+    assert.match(
+      result.content[0].text,
+      /click2.*validation.*Validation failed.*cursor/s,
+    );
+    assert.match(
+      result.details.structuredContent.errorMessage,
+      /Cause: invalid interval/,
+    );
+    assert.deepEqual(result.details.structuredContent.diagnostic, {
+      stage: 'validation',
+      message: 'Validation failed for cursor\nCause: invalid interval',
+    });
+    assert.equal(
+      result.details.structuredContent.errorCode,
+      'UNFAMILIAR_VALIDATION',
+    );
+    assert.equal(
+      result.details.structuredContent.agentBrowser.generation,
+      generation,
+    );
+    assert.doesNotMatch(
+      text(result),
+      /SECRET_|BROWSER_SCENARIO_OPERATION_FAILED/,
+    );
+    assert.equal(
+      (await f.trace()).filter(call => call.params?.name === 'click2').length,
+      1,
+    );
+  } finally {
+    await pool.close();
+    await f.close();
+  }
+});
+
+test('a click effect followed by a bridge throw is uncertain even while its transport stays connected', async () => {
+  const f = await fixture();
+  const NativeTool = f.bridge.MCPTool;
+  const pool = await f.pool();
+  try {
+    const listed = await pool.execute(
+      'host-root',
+      'list_pages',
+      {},
+      callContext(),
+    );
+    const generation = listed.details.structuredContent.agentBrowser.generation;
+    const stale = await pool.execute(
+      'host-root',
+      'click2',
+      {pageId: 1, browserGeneration: 'stale'},
+      callContext(),
+    );
+    assert.equal(stale.details.structuredContent.diagnostic.stage, 'pool');
+    assert.match(
+      stale.details.structuredContent.errorMessage,
+      /click2.*BROWSER_GENERATION_MISMATCH/,
+    );
+    f.bridge.MCPTool = class extends NativeTool {
+      override async execute(
+        ...args: Parameters<InstanceType<typeof NativeTool>['execute']>
+      ) {
+        await super.execute(...args);
+        throw Object.assign(new TypeError('SECRET_NAMESPACE WAIT_TIMEOUT'), {
+          cause: new Error('SECRET_CAUSE'),
+        });
+      }
+    };
+    const result = await pool.execute(
+      'host-root',
+      'click',
+      {pageId: 1, browserGeneration: generation},
+      callContext(),
+    );
+    assert.equal(
+      result.details.structuredContent.errorCode,
+      'BROWSER_CALL_UNCERTAIN',
+    );
+    assert.equal(result.details.structuredContent.diagnostic.stage, 'bridge');
+    assert.match(
+      result.details.structuredContent.errorMessage,
+      /click.*bridge.*unavailable/s,
+    );
+    assert.equal(f.connections[0].transport.connected, true);
+    const trace = await f.trace();
+    assert.equal(trace.filter(call => call.params?.name === 'click').length, 1);
+    assert.equal(
+      trace.filter(call => call.event === 'effect' && call.name === 'click')
+        .length,
+      1,
+    );
+    assert.doesNotMatch(text(result), /SECRET_|WAIT_TIMEOUT/);
+  } finally {
+    await pool.close();
+    await f.close();
+  }
+});
 
 async function startupHarness(launch: boolean | 'timeout' = false) {
   const root = await fixtureDirectory('startup-');
@@ -847,6 +1056,13 @@ test('cookie pending consent rechecks caller, grant, invalidation, transport and
           response: {
             isError: true,
             content: [{type: 'text', text: 'TAB_LIST_REQUIRED'}],
+            structuredContent: {
+              errorCode: 'TAB_LIST_REQUIRED',
+              diagnostic: {
+                stage: 'admission',
+                message: 'Call list_pages for a fresh page list.',
+              },
+            },
           },
         });
         await f.pool.execute('host-root', 'click', {pageId: 7}, callContext());
@@ -1039,7 +1255,11 @@ test('input reasons use only compatible typed evidence and never expose native m
         assert.doesNotMatch(JSON.stringify(bound), /SECRET_/);
         if (compatible) {
           assert.ok(
-            bound.content[0].text.startsWith(`${code}: `),
+            bound.content[0].text.includes(`${tool} (tool):`),
+            `${tool}/${code}`,
+          );
+          assert.ok(
+            bound.content[0].text.includes(`${code}: `),
             `${tool}/${code}`,
           );
           assert.doesNotMatch(
@@ -1047,10 +1267,8 @@ test('input reasons use only compatible typed evidence and never expose native m
             /caused|did not happen|not filled|retry/i,
           );
         } else if (expectedCode === undefined) {
-          assert.equal(
-            bound.content[0].text,
-            'BROWSER_SCENARIO_OPERATION_FAILED',
-          );
+          assert.match(bound.content[0].text, /Failure reason unavailable/);
+          assert.ok(bound.content[0].text.includes(tool));
         }
         const direct = await pool.execute(
           'host-root',
@@ -1131,12 +1349,16 @@ test('only failed generation-bound evaluate_script syntax errors receive the saf
       if (sample.isError) {
         assert.doesNotMatch(serialized, /SECRET_/);
         assert.equal(bound.details.structuredContent.errorCode, sample.code);
-        assert.equal(
-          bound.content[0].text,
-          sample.hint
-            ? 'EVALUATE_SCRIPT_SYNTAX_ERROR: Check JavaScript syntax and escaping. In JS Eval, use String.raw for regex backslashes.'
-            : 'BROWSER_SCENARIO_OPERATION_FAILED',
-        );
+        assert.match(bound.content[0].text, /Failure reason unavailable/);
+        assert.ok(bound.content[0].text.includes(sample.tool));
+        if (sample.hint) {
+          assert.match(
+            bound.content[0].text,
+            /Check JavaScript syntax and escaping/,
+          );
+        } else {
+          assert.doesNotMatch(bound.content[0].text, /Check JavaScript syntax/);
+        }
       } else {
         assert.match(serialized, /SECRET_NATIVE_STACK/);
         assert.doesNotMatch(serialized, /Check JavaScript syntax/);

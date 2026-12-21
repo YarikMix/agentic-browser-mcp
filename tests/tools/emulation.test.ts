@@ -655,9 +655,9 @@ describe('emulation', () => {
         extraHttpHeaders: 'notjson',
       });
       assert.strictEqual(invalidJsonResult.success, false);
-      assert.match(
+      assert.strictEqual(
         invalidJsonResult.error.issues[0].message,
-        /^Invalid JSON for headers:/,
+        'Invalid JSON for headers',
       );
 
       const nonObjectHeadersResult = schema.safeParse({

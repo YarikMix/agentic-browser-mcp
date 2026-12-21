@@ -95,11 +95,15 @@ describe('chrome-devtools', {concurrency: true}, () => {
     );
 
     assert.strictEqual(initScriptResult.status, 1);
-    assert(
-      initScriptResult.stdout.includes(
-        'Input validation error: Invalid arguments for tool navigate_page: timeout: Invalid input: expected number, received null, Unrecognized key: "initScript"',
-      ),
-      'error message is unexpected: ' + initScriptResult.stdout,
+    assert.match(
+      initScriptResult.stdout,
+      /Invalid arguments for tool navigate_page/,
     );
+    assert.match(
+      initScriptResult.stdout,
+      /timeout: invalid_type: expected number/,
+    );
+    assert.match(initScriptResult.stdout, /unrecognized_keys: initScript/);
+    assert.doesNotMatch(initScriptResult.stdout, /alert\(1\)/);
   });
 });

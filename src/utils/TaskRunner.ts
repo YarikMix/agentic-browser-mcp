@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import {safeToolError} from './errorHandling.js';
+
 type Priority = 'normal' | 'high';
 
 interface Entry {
@@ -169,7 +171,7 @@ export class TaskRunner {
   #leave(entry: Entry): void {
     const index = this.#entries.indexOf(entry);
     if (index === -1) {
-      throw new Error('The guard was already disposed.');
+      throw safeToolError('The guard was already disposed.');
     }
     this.#entries.splice(index, 1);
     this.#schedule();

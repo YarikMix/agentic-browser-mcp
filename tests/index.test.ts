@@ -560,7 +560,7 @@ describe('e2e', {concurrency: true}, () => {
       });
     });
 
-    it('when dialog is open and tool is blocked, returns an error', async t => {
+    it('when dialog is open and tool is blocked, returns an error', async () => {
       await withClient(async client => {
         await createNewPageAndTriggerDialog(client);
         const result = await client.callTool({
@@ -573,7 +573,13 @@ describe('e2e', {concurrency: true}, () => {
           },
         });
 
-        t.assert.snapshot(JSON.stringify(result));
+        assert.strictEqual(result.isError, true);
+        assert.match(getFirstText(result), /Call handle_dialog/);
+        assert.match(getFirstText(result), /Error: A dialog is open/);
+        assert.doesNotMatch(
+          JSON.stringify(result.structuredContent),
+          /test dialog/,
+        );
       });
     });
 
@@ -608,7 +614,7 @@ describe('e2e', {concurrency: true}, () => {
         assert.strictEqual(result.isError, true);
         assert.match(
           getFirstText(result),
-          /A dialog is open \(alert: test dialog\)\./,
+          /A dialog is open \(\[value withheld\]: \[value withheld\]\)\./,
         );
       });
     });

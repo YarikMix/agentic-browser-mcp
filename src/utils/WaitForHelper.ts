@@ -12,6 +12,7 @@ import type {
 } from '../third_party/browser.js';
 import type {PredefinedNetworkConditions} from '../third_party/index.js';
 
+import {safeToolError} from './errorHandling.js';
 import {logger} from './logger.js';
 
 export type DialogAction = 'accept' | 'dismiss' | string;
@@ -104,7 +105,7 @@ export class WaitForHelper {
         return await observer.resolver.promise;
       }),
       this.timeout(this.#stableDomTimeout).then(() => {
-        throw new Error('Timeout');
+        throw safeToolError('Timeout');
       }),
     ]);
   }
@@ -133,7 +134,7 @@ export class WaitForHelper {
     },
   ): Promise<WaitForEventsResult> {
     if (this.#abortController.signal.aborted) {
-      throw new Error("Can't re-use a WaitForHelper");
+      throw safeToolError("Can't re-use a WaitForHelper");
     }
     const dialogHandler = (
       dialog: Pick<Dialog, 'accept' | 'dismiss' | 'type'>,
@@ -159,7 +160,7 @@ export class WaitForHelper {
         }
       } else {
         this.#abortController.abort(
-          new Error('Action interrupted by a dialog'),
+          safeToolError('Action interrupted by a dialog'),
         );
       }
     };

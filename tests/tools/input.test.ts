@@ -2019,9 +2019,12 @@ describe('input', () => {
               response,
               context,
             ),
-          {
-            message:
-              'Failed to interact with the element with uid 1_1. Could not find option with text "v2"',
+          error => {
+            assert.ok(error instanceof Error);
+            assert.match(error.message, /Failed to interact with the element/);
+            assert.ok(error.cause instanceof Error);
+            assert.match(error.cause.message, /Could not find option/);
+            return true;
           },
         );
       });

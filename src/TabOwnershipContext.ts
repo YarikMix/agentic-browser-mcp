@@ -131,8 +131,10 @@ export class TabOwnershipContext {
           : 'OWNERSHIP_STORE_UNAVAILABLE';
       const error = new OwnershipError(
         code,
-        `${code}: Could not register ownership for created target ${targetId}.`,
+        `${code}: Could not register ownership for the created target.`,
       );
+      // Прямому вызывающему нужен targetId, а в диагностике остаётся только шаблон.
+      error.message = `${code}: Could not register ownership for created target ${targetId}.`;
       error.cause = cause;
       throw error;
     }

@@ -524,6 +524,157 @@ describe('thirdPartyDeveloperTools', () => {
       sinon.assert.notCalled(page.executeThirdPartyDeveloperTool);
     });
 
+    describe('nested required constraints', () => {
+      const label: JSONSchema7 = {
+        type: 'object',
+        properties: {
+          epoch: {type: 'string', pattern: '^epoch-[0-9]+$'},
+          seq: {type: 'integer', minimum: 0},
+        },
+        required: ['epoch', 'seq'],
+        additionalProperties: false,
+      };
+      const inputSchema: JSONSchema7 = {
+        $schema: 'http://json-schema.org/draft-07/schema#',
+        type: 'object',
+        properties: {
+          start: label,
+          end: label,
+          cursor: {type: 'string', minLength: 1},
+        },
+        additionalProperties: false,
+        dependencies: {start: ['end'], end: ['start']},
+        oneOf: [
+          {not: {required: ['cursor']}},
+          {
+            required: ['cursor'],
+            not: {anyOf: [{required: ['start']}, {required: ['end']}]},
+          },
+        ],
+      };
+      const start = {epoch: 'epoch-1', seq: 0};
+      const end = {epoch: 'epoch-1', seq: 2};
+      const cases: Array<{
+        name: string;
+        params: Record<string, unknown>;
+        valid: boolean;
+      }> = [
+        {name: 'range', params: {start, end}, valid: true},
+        {name: 'cursor', params: {cursor: 'next-page'}, valid: true},
+        {name: 'empty request', params: {}, valid: true},
+        {
+          name: 'missing seq',
+          params: {start: {epoch: 'epoch-1'}, end},
+          valid: false,
+        },
+        {
+          name: 'invalid epoch',
+          params: {start: {epoch: 'bad', seq: 0}, end},
+          valid: false,
+        },
+        {
+          name: 'string seq',
+          params: {start: {epoch: 'epoch-1', seq: '0'}, end},
+          valid: false,
+        },
+        {
+          name: 'negative seq',
+          params: {start: {epoch: 'epoch-1', seq: -1}, end},
+          valid: false,
+        },
+        {name: 'incomplete range', params: {start}, valid: false},
+        {
+          name: 'cursor with range',
+          params: {cursor: 'next-page', start, end},
+          valid: false,
+        },
+        {
+          name: 'cursor with one label',
+          params: {cursor: 'next-page', end},
+          valid: false,
+        },
+        {name: 'wrong cursor type', params: {cursor: 1}, valid: false},
+        {name: 'empty cursor', params: {cursor: ''}, valid: false},
+        {name: 'extra parameter', params: {extra: true}, valid: false},
+        {
+          name: 'extra label property',
+          params: {start: {...start, extra: true}, end},
+          valid: false,
+        },
+      ];
+
+      for (const {name, params, valid} of cases) {
+        it(`${valid ? 'executes' : 'rejects'} ${name}`, async () => {
+          const {page, context, response, args} = createHandlerMocks({
+            categoryExperimentalThirdParty: true,
+          });
+          page.discoverThirdPartyDeveloperTools.resolves([
+            {
+              name: 'sample',
+              description: 'Synthetic history reader',
+              tools: [
+                {name: 'sample_read', description: 'Read history', inputSchema},
+              ],
+            },
+          ]);
+          const execution = executeThirdPartyDeveloperTool(args).handler(
+            {params: {toolName: 'sample_read', params}, page},
+            response,
+            context,
+          );
+          if (valid) {
+            await execution;
+            sinon.assert.calledOnceWithExactly(
+              page.executeThirdPartyDeveloperTool,
+              'sample_read',
+              params,
+              response,
+              {signal: undefined},
+            );
+          } else {
+            await assert.rejects(execution, {
+              message: /Invalid parameters for tool sample_read/,
+            });
+            sinon.assert.notCalled(page.executeThirdPartyDeveloperTool);
+          }
+        });
+      }
+
+      it('rejects unknown schema keywords before execution', async () => {
+        const {page, context, response, args} = createHandlerMocks({
+          categoryExperimentalThirdParty: true,
+        });
+        page.discoverThirdPartyDeveloperTools.resolves([
+          {
+            name: 'sample',
+            description: 'Synthetic history reader',
+            tools: [
+              {
+                name: 'sample_read',
+                description: 'Read history',
+                inputSchema: {
+                  ...inputSchema,
+                  unknownKeyword: true,
+                } as JSONSchema7,
+              },
+            ],
+          },
+        ]);
+        await assert.rejects(
+          executeThirdPartyDeveloperTool(args).handler(
+            {params: {toolName: 'sample_read', params: {}}, page},
+            response,
+            context,
+          ),
+          {
+            message:
+              /Invalid input schema for tool sample_read.*unknown keyword/,
+          },
+        );
+        sinon.assert.notCalled(page.executeThirdPartyDeveloperTool);
+      });
+    });
+
     describe('page-supplied input schemas', () => {
       const sentinel = '__dtmcpInputSchemaSentinel';
       const benignSchema: JSONSchema7 = {

@@ -9,6 +9,7 @@ import type {ParsedArguments} from '../config/mcp-options.js';
 import type {OwnershipCommand} from '../ownership/types.js';
 import type {CdpPage} from '../third_party/browser.js';
 import {zod} from '../third_party/index.js';
+import {safeToolError} from '../utils/errorHandling.js';
 import {logger} from '../utils/logger.js';
 import {validateUrl} from '../utils/url.js';
 
@@ -93,7 +94,9 @@ export const tabSession: BrowserlessToolFactory = defineBrowserlessTool(() => ({
         resumeToken !== undefined ||
         includeResumeToken !== undefined
       ) {
-        throw new Error('Bootstrap requires client and conversationId only.');
+        throw safeToolError(
+          'Bootstrap requires client and conversationId only.',
+        );
       }
       response.appendResponseLine(
         JSON.stringify(
@@ -103,11 +106,13 @@ export const tabSession: BrowserlessToolFactory = defineBrowserlessTool(() => ({
       return;
     }
     if (client !== undefined || conversationId !== undefined) {
-      throw new Error('Only bootstrap accepts a client conversation identity.');
+      throw safeToolError(
+        'Only bootstrap accepts a client conversation identity.',
+      );
     }
     if (action === 'info') {
       if (resumeToken !== undefined) {
-        throw new Error('Session info does not accept a resume token.');
+        throw safeToolError('Session info does not accept a resume token.');
       }
       response.appendResponseLine(
         JSON.stringify(
@@ -117,7 +122,7 @@ export const tabSession: BrowserlessToolFactory = defineBrowserlessTool(() => ({
       return;
     }
     if (!resumeToken?.trim() || includeResumeToken === true) {
-      throw new Error(
+      throw safeToolError(
         'Resume requires a nonempty resume token and does not accept includeResumeToken=true.',
       );
     }
@@ -157,20 +162,20 @@ export const managePageOwnership: ToolFactory = defineTool(() => ({
       request.params,
     );
     if (action !== 'accept' && transferToken !== undefined) {
-      throw new Error('Only accept permits a transfer token.');
+      throw safeToolError('Only accept permits a transfer token.');
     }
     let command: OwnershipCommand;
     switch (action) {
       case 'adopt':
       case 'release':
         if (confirm !== true) {
-          throw new Error('Adopt and release require confirm=true.');
+          throw safeToolError('Adopt and release require confirm=true.');
         }
         command = {action, confirm: true};
         break;
       case 'accept':
         if (!transferToken?.trim()) {
-          throw new Error('Accept requires a nonempty transfer token.');
+          throw safeToolError('Accept requires a nonempty transfer token.');
         }
         command = {action, transferToken};
         break;
@@ -416,7 +421,7 @@ export const navigatePage: PageToolFactory = definePageTool(
         };
 
         if (!request.params.type && !request.params.url) {
-          throw new Error('Either URL or a type is required.');
+          throw safeToolError('Either URL or a type is required.');
         }
 
         if (!request.params.type) {
@@ -446,7 +451,7 @@ export const navigatePage: PageToolFactory = definePageTool(
               switch (request.params.type) {
                 case 'url':
                   if (!request.params.url) {
-                    throw new Error(
+                    throw safeToolError(
                       'A URL is required for navigation of type=url.',
                     );
                   }
@@ -599,7 +604,7 @@ export const handleDialog: PageToolFactory = definePageTool(() => ({
     const page = request.page;
     const dialog = page.getDialog();
     if (!dialog) {
-      throw new Error('No open dialog found');
+      throw safeToolError('No open dialog found');
     }
 
     switch (request.params.action) {

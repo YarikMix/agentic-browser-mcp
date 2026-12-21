@@ -172,7 +172,7 @@ describe('webmcp', () => {
       );
     });
 
-    it('reports the exception description as error when the tool throws', async () => {
+    it('rejects page exceptions without reflecting their description or stack', async () => {
       const {page, context, response, args} = createHandlerMocks();
       const tool = createMockWebMCPTool({
         name: 'my_tool',
@@ -190,27 +190,23 @@ describe('webmcp', () => {
       });
       page.getWebMcpTools.returns([tool]);
 
-      await executeWebMcpTool(args).handler(
-        {
-          params: {toolName: 'my_tool'},
-          page,
-        },
-        response,
-        context,
-      );
-
-      sinon.assert.calledOnceWithExactly(tool.execute, {}, {signal: undefined});
-      sinon.assert.calledOnceWithExactly(
-        response.appendResponseLine,
-        JSON.stringify(
-          {status: 'Error', error: 'Error: boom\n    at foo (app.js:1:1)'},
-          null,
-          2,
+      await assert.rejects(
+        executeWebMcpTool(args).handler(
+          {params: {toolName: 'my_tool'}, page},
+          response,
+          context,
         ),
+        error => {
+          assert.ok(error instanceof Error);
+          assert.match(error.message, /page exception details withheld/);
+          assert.doesNotMatch(error.message, /boom|app\.js/);
+          return true;
+        },
       );
+      sinon.assert.notCalled(response.appendResponseLine);
     });
 
-    it('reports errorText as error when there is no exception', async () => {
+    it('rejects untrusted errorText without treating the failure as success', async () => {
       const {page, context, response, args} = createHandlerMocks();
       const tool = createMockWebMCPTool({
         name: 'my_tool',
@@ -222,24 +218,20 @@ describe('webmcp', () => {
       });
       page.getWebMcpTools.returns([tool]);
 
-      await executeWebMcpTool(args).handler(
-        {
-          params: {toolName: 'my_tool'},
-          page,
-        },
-        response,
-        context,
-      );
-
-      sinon.assert.calledOnceWithExactly(tool.execute, {}, {signal: undefined});
-      sinon.assert.calledOnceWithExactly(
-        response.appendResponseLine,
-        JSON.stringify(
-          {status: 'Error', error: 'Invalid input arguments'},
-          null,
-          2,
+      await assert.rejects(
+        executeWebMcpTool(args).handler(
+          {params: {toolName: 'my_tool'}, page},
+          response,
+          context,
         ),
+        error => {
+          assert.ok(error instanceof Error);
+          assert.match(error.message, /page exception details withheld/);
+          assert.doesNotMatch(error.message, /Invalid input arguments/);
+          return true;
+        },
       );
+      sinon.assert.notCalled(response.appendResponseLine);
     });
 
     it('rejects JSON array and invalid JSON input in schema', () => {

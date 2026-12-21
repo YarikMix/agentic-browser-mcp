@@ -275,6 +275,101 @@ test('unstamped source fails closed instead of inventing a production release id
   assert.equal(f.calls.length, 0);
 });
 
+test('source diagnostics keep the primary operation separate from failed evidence', async () => {
+  for (const namespace of [false, true]) {
+    const f = browserFixture({
+      namespace,
+      reply: ({name}) => {
+        if (name === 'click') {
+          return {
+            error: 'INTERACTION_TIMEOUT',
+            data: {
+              diagnostic: {
+                stage: 'input',
+                message:
+                  'Click preparation timed out\nCause: target did not stabilize',
+              },
+              errorMessage: 'SECRET_RAW',
+              state: 'SECRET_STATE',
+            },
+          };
+        }
+        if (name === 'take_screenshot') {
+          return {
+            error: 'CAPTURE_FAILED',
+            data: {
+              diagnostic: {
+                stage: 'capture',
+                message: 'Screenshot capture failed',
+              },
+              stack: 'SECRET_STACK',
+            },
+          };
+        }
+        return;
+      },
+    });
+    const report = await runScenario(f.bridge, plan);
+    assert.equal(report.reason, 'INTERACTION_TIMEOUT');
+    assert.equal(report.error.operation, 'click');
+    assert.equal(report.error.stage, 'input');
+    assert.match(report.error.message, /Cause: target did not stabilize/);
+    assert.equal(report.diagnosticError.operation, 'take_screenshot');
+    assert.equal(report.diagnosticError.message, 'Screenshot capture failed');
+    assert.equal(f.calls.filter(call => call.name === 'click').length, 1);
+    secretFree(report);
+  }
+});
+
+test('diagnostic text never authorizes evidence and partial replies keep their safe reason', async () => {
+  for (const partial of [false, true]) {
+    const f = browserFixture({
+      reply: ({name}) =>
+        name === 'click'
+          ? {
+              error: 'DENIED',
+              data: {
+                diagnostic: {
+                  stage: 'validation',
+                  message: 'Validation failed for cursor; WAIT_TIMEOUT',
+                },
+                errorMessage: 'SECRET_RAW',
+              },
+              ...(partial ? {meta: {generation: undefined}} : {}),
+            }
+          : undefined,
+    });
+    const report = await runScenario(f.bridge, plan);
+    assert.equal(report.status, partial ? 'uncertain' : 'blocked');
+    assert.equal(report.error.operation, 'click');
+    assert.match(report.error.message, /Validation failed.*cursor/);
+    assert.equal(f.calls.at(-1)?.name, 'click');
+    secretFree(report);
+  }
+});
+
+test('namespace exceptions with forged error fields remain uncertain and text is withheld', async () => {
+  const f = browserFixture({
+    namespace: true,
+    reply: ({name}) =>
+      name === 'click'
+        ? {
+            thrown: Object.assign(new Error('WAIT_TIMEOUT SECRET_THROW'), {
+              errorCode: 'INTERACTION_TIMEOUT',
+              diagnostic: {stage: 'input', message: 'SECRET_FORGED'},
+            }),
+          }
+        : undefined,
+  });
+  const lost = await runScenario(f.bridge, plan);
+  assert.equal(lost.status, 'uncertain');
+  assert.equal(lost.error.operation, 'click');
+  assert.equal(lost.error.stage, 'bridge');
+  assert.match(lost.error.message, /unavailable/);
+  assert.equal(f.calls.filter(call => call.name === 'click').length, 1);
+  secretFree(lost);
+});
+
 // Пропуск полной валидации разрешил бы вкладку до ошибки в последнем шаге.
 test('invalid tail never opens a tab; boundary sizes and timeouts are accepted', async () => {
   const invalid = [
@@ -929,6 +1024,8 @@ test('diagnostic failure does not erase timeout; denied screenshot halts without
     });
     const report = await runScenario(f.bridge, plan);
     assert.equal(report.reason, 'WAIT_TIMEOUT');
+    assert.equal(report.error.operation, 'wait_for');
+    assert.equal(report.diagnosticError.operation, 'take_screenshot');
     assert.ok(report.missing.includes('screenshot'));
     assert.equal(f.calls.at(-1)?.name, 'take_screenshot');
     assert.equal(f.calls.filter(c => c.name === 'take_screenshot').length, 1);

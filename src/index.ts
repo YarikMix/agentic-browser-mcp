@@ -44,7 +44,7 @@ import type {AnyToolDefinition} from './tools/ToolDefinition.js';
 import {createTools} from './tools/tools.js';
 import {logCruxDisclaimer} from './utils/disclaimers.js';
 import {parseDurationMs} from './utils/duration.js';
-import {getErrorMessage} from './utils/errorHandling.js';
+import {getErrorMessage, safeToolError} from './utils/errorHandling.js';
 import {IdleTimer} from './utils/IdleTimer.js';
 import {logger} from './utils/logger.js';
 import {TaskRunner} from './utils/TaskRunner.js';
@@ -486,7 +486,7 @@ export class McpServer {
 
   #ensureContext(): Promise<McpContext> {
     if (this.#closing) {
-      return Promise.reject(new Error('MCP server is closed'));
+      return Promise.reject(safeToolError('MCP server is closed'));
     }
     if (this.#context) {
       return Promise.resolve(this.#context);
@@ -523,7 +523,7 @@ export class McpServer {
           } catch (err) {
             logger?.('Failed to dispose context', err);
           }
-          throw new Error('MCP server is closed');
+          throw safeToolError('MCP server is closed');
         }
         context.setRoots(this.#combinedRoots());
         this.#context = context;
@@ -538,7 +538,7 @@ export class McpServer {
 
   async #getContext(): Promise<McpContext> {
     if (this.#closing) {
-      throw new Error('MCP server is closed');
+      throw safeToolError('MCP server is closed');
     }
     if (this.#lastClientRoots === undefined) {
       // Nothing listed yet, so this call has to wait – bounded, since every

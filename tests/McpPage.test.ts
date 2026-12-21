@@ -28,6 +28,7 @@ import {
   ElementLookupError,
 } from '../src/tools/ToolDefinition.js';
 import type {TextSnapshotNode} from '../src/types.js';
+import {formatToolDiagnostic} from '../src/utils/errorHandling.js';
 
 import {
   createMockAuthenticatorId,
@@ -2987,11 +2988,16 @@ describe('McpPage', () => {
       await assert.rejects(
         () =>
           mcpPage.executeThirdPartyDeveloperTool('webmcp_tool', {}, response),
-        /Execution failed in page/,
+        error => {
+          assert.ok(error instanceof Error);
+          assert.match(error.message, /page exception details withheld/);
+          assert.doesNotMatch(error.message, /Execution failed in page/);
+          return true;
+        },
       );
     });
 
-    it('throws the exception description when the WebMCP tool throws in executeThirdPartyDeveloperTool()', async () => {
+    it('withholds the exception description when the WebMCP tool throws in executeThirdPartyDeveloperTool()', async () => {
       const {mcpPage, pptrPage} = await createMcpPage();
       const mockTool = createMockWebMCPTool({
         name: 'webmcp_tool',
@@ -3015,7 +3021,12 @@ describe('McpPage', () => {
       await assert.rejects(
         () =>
           mcpPage.executeThirdPartyDeveloperTool('webmcp_tool', {}, response),
-        {message: 'Error: boom\n    at foo (app.js:1:1)'},
+        error => {
+          assert.ok(error instanceof Error);
+          assert.match(error.message, /page exception details withheld/);
+          assert.doesNotMatch(error.message, /boom|app\.js/);
+          return true;
+        },
       );
     });
 
@@ -3113,8 +3124,21 @@ describe('McpPage', () => {
     async function assertFailsWithCdpError(
       promise: Promise<unknown>,
     ): Promise<void> {
-      await assert.rejects(promise, {
-        message: `Failed to configure WebAuthn for page 1: ${CDP_ERROR}`,
+      await assert.rejects(promise, error => {
+        assert.ok(error instanceof Error);
+        assert.equal(
+          error.message,
+          'Failed to configure WebAuthn for the page.',
+        );
+        assert.ok(error.cause instanceof Error);
+        assert.equal(error.cause.message, CDP_ERROR);
+        const diagnostic = formatToolDiagnostic(error, 'execution');
+        assert.match(
+          diagnostic.message,
+          /Failed to configure WebAuthn.*Cause:.*withheld/s,
+        );
+        assert.doesNotMatch(diagnostic.message, new RegExp(CDP_ERROR));
+        return true;
       });
     }
 

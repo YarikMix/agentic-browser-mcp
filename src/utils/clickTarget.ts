@@ -4,6 +4,8 @@
 
 import type {ElementHandle} from '../third_party/browser.js';
 
+import {safeToolError} from './errorHandling.js';
+
 // Функция сериализуется целиком и выполняется в документе исходного узла.
 export async function observeInputTarget(
   node: Element,
@@ -133,7 +135,7 @@ export async function waitForClickTarget(
       return;
     }
     if (state === 'INTERACTION_STALE_UID') {
-      throw new Error('Click target detached before input.');
+      throw safeToolError('Click target detached before input.');
     }
     if (!centered && (state === 'scroll' || state === 'INTERACTION_OBSCURED')) {
       centered = true;

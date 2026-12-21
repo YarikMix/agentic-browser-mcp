@@ -8,6 +8,7 @@ import {
 } from '../formatters/constants.js';
 import {zod} from '../third_party/index.js';
 import {byteSizeRangeSchema} from '../utils/bytes.js';
+import {toolError} from '../utils/errorHandling.js';
 
 import {ToolCategory} from './categories.js';
 import {
@@ -288,9 +289,7 @@ export const closeHeapSnapshot: BrowserlessToolFactory = defineBrowserlessTool(
     handler: async (request, response, context) => {
       const closed = await context.closeHeapSnapshot(request.params.filePath);
       if (!closed) {
-        throw new Error(
-          `Failed to close heap snapshot: ${request.params.filePath} was not loaded.`,
-        );
+        throw toolError`Failed to close heap snapshot: ${request.params.filePath} was not loaded.`;
       }
       response.appendResponseLine(
         `Closed heap snapshot: ${request.params.filePath}`,

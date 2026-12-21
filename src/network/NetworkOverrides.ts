@@ -6,6 +6,7 @@
 
 import type {McpPage} from '../McpPage.js';
 import type {Target} from '../third_party/browser.js';
+import {safeToolError} from '../utils/errorHandling.js';
 
 import type {
   NetworkOverrideInput,
@@ -38,16 +39,16 @@ export class NetworkOverrides {
 
   #assertCanOverride(page: McpPage): void {
     if (this.#disposed) {
-      throw new Error('Network overrides disposed');
+      throw safeToolError('Network overrides disposed');
     }
     if (this.#released.has(page.target)) {
-      throw new Error('Network override page released');
+      throw safeToolError('Network override page released');
     }
     if (page.isClosed()) {
-      throw new Error('Network override page is closed');
+      throw safeToolError('Network override page is closed');
     }
     if (this.options.hasNetworkRestrictions) {
-      throw new Error(
+      throw safeToolError(
         'Network overrides cannot be used with an allowlist or blocklist',
       );
     }

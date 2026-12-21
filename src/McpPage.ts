@@ -65,7 +65,11 @@ import type {
   PrefersReducedMotion,
   TextSnapshotNode,
 } from './types.js';
-import {getErrorMessage} from './utils/errorHandling.js';
+import {
+  markToolError,
+  safeToolError,
+  toolError,
+} from './utils/errorHandling.js';
 import {logger} from './utils/logger.js';
 import type {Logpoint, LogpointOptions} from './utils/logpoint.js';
 import {
@@ -270,18 +274,14 @@ export class McpPage implements ContextPage {
 
   get pptrPage(): Page {
     if (!this.#pptrPage) {
-      throw new Error(
-        `McpPage (id=${this.id}) is not initialized. Call init() first.`,
-      );
+      throw toolError`McpPage (id=${this.id}) is not initialized. Call init() first.`;
     }
     return this.#pptrPage;
   }
 
   get networkCollector(): NetworkCollector {
     if (!this.#networkCollector) {
-      throw new Error(
-        `McpPage (id=${this.id}) is not initialized. Call init() first.`,
-      );
+      throw toolError`McpPage (id=${this.id}) is not initialized. Call init() first.`;
     }
     return this.#networkCollector;
   }
@@ -292,9 +292,7 @@ export class McpPage implements ContextPage {
 
   get consoleCollector(): ConsoleCollector {
     if (!this.#consoleCollector) {
-      throw new Error(
-        `McpPage (id=${this.id}) is not initialized. Call init() first.`,
-      );
+      throw toolError`McpPage (id=${this.id}) is not initialized. Call init() first.`;
     }
     return this.#consoleCollector;
   }
@@ -349,7 +347,7 @@ export class McpPage implements ContextPage {
 
   async init(options?: {emulateFocus?: boolean}): Promise<void> {
     if (this.#disposed) {
-      throw new Error(`McpPage (id=${this.id}) has already been disposed.`);
+      throw toolError`McpPage (id=${this.id}) has already been disposed.`;
     }
     if (!this.#initPromise) {
       this.#initPromise = this.#doInit().catch(err => {
@@ -378,9 +376,7 @@ export class McpPage implements ContextPage {
     if (!this.#pptrPage) {
       const page = (await this.target.page()) ?? (await this.target.asPage());
       if (!page) {
-        throw new Error(
-          `Failed to initialize Puppeteer Page for target ${this.target.url()}`,
-        );
+        throw toolError`Failed to initialize Puppeteer Page for target ${this.target.url()}`;
       }
       if (this.#disposed) {
         return;
@@ -473,9 +469,7 @@ export class McpPage implements ContextPage {
       }
       const devtoolsUniverse = this.devtoolsUniverse;
       if (!devtoolsUniverse) {
-        throw new Error(
-          `DevTools universe is not available for page ${this.id ?? '?'}.`,
-        );
+        throw toolError`DevTools universe is not available for page ${this.id ?? '?'}.`;
       }
       this.#logpointManager = new LogpointManager(devtoolsUniverse);
     }
@@ -498,7 +492,7 @@ export class McpPage implements ContextPage {
       DevTools.WebAuthnModel.WebAuthnModel,
     );
     if (!model) {
-      throw new Error(`WebAuthn is not available for page ${this.id}.`);
+      throw toolError`WebAuthn is not available for page ${this.id}.`;
     }
     const options = config.enabled
       ? this.#resolveWebAuthnOptions(config)
@@ -516,10 +510,9 @@ export class McpPage implements ContextPage {
           // Already gone, e.g. another client disabled the environment.
         }
       }
-      throw new Error(
-        `Failed to configure WebAuthn for page ${this.id}: ${getErrorMessage(error)}`,
-        {cause: error},
-      );
+      throw safeToolError('Failed to configure WebAuthn for the page.', {
+        cause: error,
+      });
     }
   }
 
@@ -533,9 +526,7 @@ export class McpPage implements ContextPage {
       config.isUserVerified ?? current?.isUserVerified ?? true;
     if (protocol === 'u2f') {
       if (config.hasResidentKey || config.hasUserVerification) {
-        throw new Error(
-          `protocol 'u2f' does not support hasResidentKey or hasUserVerification. Set them to false or omit them.`,
-        );
+        throw toolError`protocol 'u2f' does not support hasResidentKey or hasUserVerification. Set them to false or omit them.`;
       }
       return {
         protocol,
@@ -640,9 +631,7 @@ export class McpPage implements ContextPage {
   throwIfDialogOpen(): void {
     const dialog = this.getDialog();
     if (dialog) {
-      throw new Error(
-        `A dialog is open (${dialog.type()}: ${dialog.message()}).`,
-      );
+      throw toolError`A dialog is open (${dialog.type()}: ${dialog.message()}).`;
     }
   }
 
@@ -948,12 +937,13 @@ export class McpPage implements ContextPage {
 
   async capturePopupClick(uid: string): Promise<string> {
     if (this.#config.resolved.javascriptEvaluation === false) {
-      throw new Error(
+      throw safeToolError(
         'Background popup capture requires JavaScript evaluation.',
       );
     }
     let sourceDocument: RealmJSHandle<Document> | undefined;
     let errorMessage: string | undefined;
+    let safeErrorMessage: string | undefined;
     let resolvingUid = false;
     try {
       const previous = this.#popupCapture;
@@ -964,7 +954,7 @@ export class McpPage implements ContextPage {
       resolvingUid = false;
       const frame = this.pptrPage.mainFrame();
       if (!(frame instanceof CdpFrame) || handle.frame !== frame) {
-        errorMessage =
+        errorMessage = safeErrorMessage =
           'Background popup capture requires a top-document button.';
         throw new Error();
       }
@@ -993,7 +983,7 @@ export class McpPage implements ContextPage {
           ) ||
           (await sourceDocument.evaluate(() => location.origin === 'null'))
         ) {
-          errorMessage =
+          errorMessage = safeErrorMessage =
             'Background popup capture cannot reproduce sandbox policies of sandboxed, opaque or opener-backed sources.';
           throw new Error();
         }
@@ -1021,7 +1011,7 @@ export class McpPage implements ContextPage {
               node.form !== null,
           ))
         ) {
-          errorMessage =
+          errorMessage = safeErrorMessage =
             'Background popup capture cannot safely mediate an existing window capture-phase submit handler.';
           throw new Error();
         }
@@ -1209,9 +1199,13 @@ export class McpPage implements ContextPage {
       if (resolvingUid && error instanceof ElementLookupError) {
         throw error;
       }
-      throw new Error(
-        errorMessage ??
-          'Background popup capture outcome is uncertain. Inspect tabs; do not repeat the click.',
+      throw markToolError(
+        new Error(
+          errorMessage ??
+            'Background popup capture outcome is uncertain. Inspect tabs; do not repeat the click.',
+        ),
+        safeErrorMessage ??
+          'Background popup capture outcome is uncertain; page error details withheld. Inspect tabs; do not repeat the click.',
       );
     } finally {
       await sourceDocument?.dispose().catch(() => {});
@@ -1223,7 +1217,9 @@ export class McpPage implements ContextPage {
     this.#popupCapture = undefined;
     if (!capture || capture.url !== url) {
       void capture?.document.dispose();
-      throw new Error('No matching live source document for background popup.');
+      throw safeToolError(
+        'No matching live source document for background popup.',
+      );
     }
     return capture.document;
   }
@@ -1263,13 +1259,16 @@ export class McpPage implements ContextPage {
 
   async #getNetworkOverrideManagerForChanges(): Promise<NetworkOverrideManager> {
     if (this.#isRunningPerformanceTrace) {
-      throw new Error(
+      throw safeToolError(
         'Cannot change network mocks while a performance trace is running.',
       );
     }
     await this.init();
     if (!this.#networkOverrideManager) {
-      throw new Error(`McpPage (id=${this.id}) is not initialized.`);
+      throw markToolError(
+        new Error(`McpPage (id=${this.id}) is not initialized.`),
+        'McpPage is not initialized.',
+      );
     }
     return this.#networkOverrideManager;
   }
@@ -1293,14 +1292,12 @@ export class McpPage implements ContextPage {
       .tools()
       .find(t => t.name === toolName && isDebuggingWebMcpTool(t));
     if (webmcpTool) {
-      const {status, output, errorText, exception} = await webmcpTool.execute(
-        params,
-        {signal: options?.signal},
-      );
+      const {status, output} = await webmcpTool.execute(params, {
+        signal: options?.signal,
+      });
       if (status !== 'Completed') {
-        const error = exception?.description ?? exception?.value ?? errorText;
-        throw new Error(
-          error ? String(error) : `Tool execution failed: ${status}`,
+        throw safeToolError(
+          'Third-party tool execution failed; page exception details withheld.',
         );
       }
       if (output !== undefined) {
@@ -1530,16 +1527,22 @@ export class McpPage implements ContextPage {
 
   async getElementByUid(uid: string): Promise<ElementHandle<Element>> {
     if (!this.textSnapshot) {
-      throw new ElementLookupError(
-        `No snapshot found for page ${this.id ?? '?'}. Use take_snapshot to capture one.`,
-        'INTERACTION_STALE_UID',
+      throw markToolError(
+        new ElementLookupError(
+          `No snapshot found for page ${this.id ?? '?'}. Use take_snapshot to capture one.`,
+          'INTERACTION_STALE_UID',
+        ),
+        'No snapshot found for the page. Use take_snapshot to capture one.',
       );
     }
     const node = this.textSnapshot.idToNode.get(uid);
     if (!node) {
-      throw new ElementLookupError(
-        `Element uid "${uid}" not found on page ${this.id}.`,
-        'INTERACTION_STALE_UID',
+      throw markToolError(
+        new ElementLookupError(
+          `Element uid "${uid}" not found on page ${this.id}.`,
+          'INTERACTION_STALE_UID',
+        ),
+        'Element UID not found on the page. Use take_snapshot to capture one.',
       );
     }
     return await this.#resolveElementHandle(node, uid);
@@ -1554,10 +1557,16 @@ export class McpPage implements ContextPage {
     try {
       handle = await node.elementHandle();
     } catch (error) {
-      throw new Error(message, {cause: error});
+      throw markToolError(
+        new Error(message, {cause: error}),
+        'Element no longer exists on the page.',
+      );
     }
     if (!handle) {
-      throw new ElementLookupError(message, 'INTERACTION_UNAVAILABLE');
+      throw markToolError(
+        new ElementLookupError(message, 'INTERACTION_UNAVAILABLE'),
+        'Element handle is unavailable; the element no longer exists on the page.',
+      );
     }
     return handle;
   }
@@ -1611,26 +1620,20 @@ export class McpPage implements ContextPage {
 
   async getCssStylesForUid(uid: string): Promise<ElementCssStyles> {
     if (!this.textSnapshot) {
-      throw new Error(
-        `No snapshot found for page ${this.id ?? '?'}. Use take_snapshot to capture one.`,
-      );
+      throw toolError`No snapshot found for page ${this.id ?? '?'}. Use take_snapshot to capture one.`;
     }
     const node = this.textSnapshot.idToNode.get(uid);
     if (!node) {
-      throw new Error(`Element uid "${uid}" not found on page ${this.id}.`);
+      throw toolError`Element uid "${uid}" not found on page ${this.id}.`;
     }
 
     const backendNodeId = node.backendNodeId;
     if (!isBackendNodeId(backendNodeId)) {
-      throw new Error(
-        `Failed to resolve backend node ID for element with uid "${uid}".`,
-      );
+      throw toolError`Failed to resolve backend node ID for element with uid "${uid}".`;
     }
 
     if (!this.#devtoolsUniverse) {
-      throw new Error(
-        `DevTools universe is not available for page ${this.id ?? '?'}.`,
-      );
+      throw toolError`DevTools universe is not available for page ${this.id ?? '?'}.`;
     }
 
     const targetManager = this.#devtoolsUniverse.universe.context.get(
@@ -1652,16 +1655,12 @@ export class McpPage implements ContextPage {
     }
 
     if (!domNode || !cssModel) {
-      throw new Error(
-        `Element with uid "${uid}" was detached or no longer exists on the page. Please take a new snapshot with take_snapshot.`,
-      );
+      throw toolError`Element with uid "${uid}" was detached or no longer exists on the page. Please take a new snapshot with take_snapshot.`;
     }
 
     const targetElement = domNode.enclosingElementOrSelf();
     if (!targetElement) {
-      throw new Error(
-        `Element with uid "${uid}" is not an element node and has no parent element.`,
-      );
+      throw toolError`Element with uid "${uid}" is not an element node and has no parent element.`;
     }
 
     const [matchedStyles, computedStyles] = await Promise.all([
@@ -1669,9 +1668,7 @@ export class McpPage implements ContextPage {
       cssModel.getComputedStyle(targetElement.id),
     ]);
     if (!matchedStyles) {
-      throw new Error(
-        `Could not retrieve matched styles for element with uid "${uid}".`,
-      );
+      throw toolError`Could not retrieve matched styles for element with uid "${uid}".`;
     }
     if (!computedStyles) {
       logger?.(
@@ -1769,7 +1766,7 @@ export class McpPage implements ContextPage {
     // Skip network emulation if blocklist/allowlist is configured, as it conflicts with blocking rules in Puppeteer.
     if (this.#hasNetworkBlockOrAllowlist) {
       if (options.networkConditions !== undefined) {
-        throw new Error(
+        throw safeToolError(
           'Network throttling is not supported when network blocking (allowlist/blocklist) is configured.',
         );
       }
