@@ -76,9 +76,11 @@ for_agents_test_module("root_tests") {
   public_inputs = [
     "../scripts/build-info.d.mts",
     "../scripts/lint-fork.d.mts",
+    "../src/agentChrome/startup.d.mts",
     "../src/ownership/session-state.d.mts",
   ]
   public_deps = [
+    "..:agent_chrome_startup",
     "..:fork_test_modules",
     "..:omp_session_state",
   ]

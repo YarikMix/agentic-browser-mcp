@@ -29,6 +29,49 @@ test('validates the actual macOS lsof field stream before accepting an agent lis
   assert.doesNotMatch(JSON.stringify(result), /123|Users|WebMCP/);
 });
 
+for (const [name, proxyCommand] of [
+  ['after profile', command.replace(' --enable-features', ' --proxy-server=http://127.0.0.1:9090 --enable-features')],
+  ['before port', command.replace(' --remote-debugging-port', ' --proxy-server=http://127.0.0.1:9090 --remote-debugging-port')],
+  ['canonical profile alias', command.replace(profile, '/tmp/agent-alias') + ' --proxy-server=http://127.0.0.1:9090'],
+]) {
+  test(`accepts only the agent loopback proxy: ${name}`, async () => {
+    const accepted = await recovery.assertAgentListener(system({
+      processInfo: async () => ({uid: 501, executable, command: proxyCommand}),
+      canonicalPath: async value => value === '/tmp/agent-alias' ? profile : value,
+    }));
+    assert.equal(accepted.available, true);
+    assert.doesNotMatch(JSON.stringify(accepted), /PRIVATE|Users|proxy-server/);
+  });
+}
+
+for (const [name, proxyCommand, info, lock] of [
+  ['different port', `${command} --proxy-server=http://127.0.0.1:9091`],
+  ['different host', `${command} --proxy-server=http://localhost:9090`],
+  ['different scheme', `${command} --proxy-server=https://127.0.0.1:9090`],
+  ['userinfo', `${command} --proxy-server=http://PRIVATE@127.0.0.1:9090`],
+  ['host suffix', `${command} --proxy-server=http://127.0.0.1:9090.PRIVATE`],
+  ['path suffix', `${command} --proxy-server=http://127.0.0.1:9090/PRIVATE`],
+  ['duplicate', `${command} --proxy-server=http://127.0.0.1:9090 --proxy-server=http://127.0.0.1:9090`],
+  ['unknown extra flag', `${command} --proxy-server=http://127.0.0.1:9090 --PRIVATE=value`],
+  ['wrong CDP port', `${command.replace('9333', '9334')} --proxy-server=http://127.0.0.1:9090`],
+  ['missing CDP port', `${command.replace(' --remote-debugging-port=9333', '')} --proxy-server=http://127.0.0.1:9090`],
+  ['foreign profile', `${command.replace(profile, `${home}/PRIVATE`)} --proxy-server=http://127.0.0.1:9090`],
+  ['foreign uid', `${command} --proxy-server=http://127.0.0.1:9090`, {uid: 502}],
+  ['foreign executable', `${command} --proxy-server=http://127.0.0.1:9090`, {executable: '/PRIVATE/Beta'}],
+  ['conflicting lock', `${command} --proxy-server=http://127.0.0.1:9090`, {}, {pid: 124, local: true}],
+  ['nonlocal lock', `${command} --proxy-server=http://127.0.0.1:9090`, {}, {pid: 123, local: false}],
+]) {
+  test(`rejects altered, duplicate and foreign proxy configurations: ${name}`, async () => {
+    const rejected = await recovery.assertAgentListener(system({
+      processInfo: async () => ({uid: 501, executable, command: proxyCommand, ...info}),
+      profileLock: async () => lock ?? {pid: 123, local: true},
+    }));
+    assert.equal(rejected.available, false);
+    assert.equal(rejected.check.code, 'cdp_listener_unverified');
+    assert.doesNotMatch(JSON.stringify(rejected), /PRIVATE|Users|proxy-server/);
+  });
+}
+
 for (const [name, info] of [
   ['foreign uid', {uid: 502}],
   ['unknown uid', {uid: null}],

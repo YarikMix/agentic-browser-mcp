@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 
-import {ensureAgentChrome, isNativeAgentChrome} from '../../../src/agentChrome/startup.mjs';
+import * as startup from '../../../src/agentChrome/startup.mjs';
 import {DoctorSystem} from '../../../src/agentChrome/system.mjs';
 
 import {agentSystem, listenerOutput, deferredService, httpService} from './fixtures.mjs';
+
+const {ensureAgentChrome, isNativeAgentChrome} = startup;
 
 const wsPath = '/devtools/browser/12345678-1234-4123-8123-123456789abc';
 const result = (stdout = '', code = 0) => ({stdout, code, failed: false, timedOut: false});
@@ -82,9 +84,46 @@ test('verified healthy browser returns private WS without taking a lease', async
 
 test('foreign listener refuses attach and launch with sanitized reason', async t => {
   const f = await startupFixture(t, {ready: true, foreign: true});
-  await assert.rejects(f.run(), error => /AGENT_CHROME_LISTENER_UNVERIFIED/.test(error.message) && !/Users|devtools|PRIVATE/.test(error.message) && error.cause === undefined);
+  await assert.rejects(f.run(), error => {
+    assert.equal(error.message, 'AGENT_CHROME_LISTENER_UNVERIFIED');
+    assert.equal(startup.getAgentChromeDiagnostic?.(error), 'AGENT_CHROME_LISTENER_UNVERIFIED: Не удалось подтвердить, что порт 9333 принадлежит агентскому Chrome Beta.');
+    assert.equal(startup.getAgentChromeDiagnostic?.(new Error(error.message)), undefined);
+    assert.equal(error.cause, undefined);
+    return true;
+  });
   assert.equal(f.kicks().length, 0);
 });
+
+test('dependency impostors are sanitized even when they use a startup code', async t => {
+  const f = await startupFixture(t);
+  const impostor = new Error('AGENT_CHROME_TIMEOUT');
+  await assert.rejects(f.run({locks: {async tryAcquire() {throw impostor;}}}), error => {
+    assert.equal(error.message, 'AGENT_CHROME_CHECK_FAILED');
+    assert.match(startup.getAgentChromeDiagnostic?.(error) ?? '', /^AGENT_CHROME_CHECK_FAILED: .+/);
+    assert.equal(startup.getAgentChromeDiagnostic?.(impostor), undefined);
+    return true;
+  });
+  assert.equal(f.kicks().length, 0);
+});
+
+for (const [options, overrides, code] of [
+  [{foreignJob: true}, {}, 'JOB_UNSAFE'],
+  [{}, {deadline: 0}, 'TIMEOUT'],
+  [{}, {isAborted: () => true}, 'CANCELLED'],
+  [{kickstart: async () => result('PRIVATE_FAILURE', 1)}, {}, 'KICKSTART_FAILED'],
+]) {
+  test(`verified ${code} refusal exposes only a safe diagnostic`, async t => {
+    const f = await startupFixture(t, options);
+    await assert.rejects(f.run(overrides), error => {
+      assert.equal(error.message, `AGENT_CHROME_${code}`);
+      const diagnostic = startup.getAgentChromeDiagnostic?.(error);
+      assert.ok(diagnostic?.startsWith(`AGENT_CHROME_${code}: `));
+      assert.doesNotMatch(diagnostic, /PRIVATE|Users|devtools/);
+      assert.equal(error.cause, undefined);
+      return true;
+    });
+  });
+}
 
 test('cold refusal rechecks under lease and kicks exactly once', async t => {
   const f = await startupFixture(t);

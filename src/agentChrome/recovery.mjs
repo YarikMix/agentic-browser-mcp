@@ -165,7 +165,7 @@ const knownFlags = new Set([
   '--disable-features=LocalNetworkAccessChecks',
 ]);
 
-async function inspectProcess(system, pid) {
+async function inspectProcess(system, pid, agentProfile) {
   const info = await system.processInfo(pid);
   if (
     !info ||
@@ -203,7 +203,10 @@ async function inspectProcess(system, pid) {
       if (!/^\d+$/.test(port)) {
         return null;
       }
-    } else if (!knownFlags.has(flag)) {
+    } else if (
+      flag !== '--proxy-server=http://127.0.0.1:9090' &&
+      !knownFlags.has(flag)
+    ) {
       return null;
     }
   }
@@ -211,6 +214,12 @@ async function inspectProcess(system, pid) {
     return null;
   }
   profile = await system.canonicalPath(profile);
+  if (
+    seen.has('--proxy-server') &&
+    (profile !== agentProfile || port !== '9333')
+  ) {
+    return null;
+  }
   const lock = await system.profileLock(profile);
   if (!lock?.local || lock.pid !== pid) {
     return null;
@@ -271,7 +280,7 @@ export async function assertAgentListener(system) {
     const profile = await system.canonicalPath(
       path.join(system.home(), 'chrome-agents'),
     );
-    const info = await inspectProcess(system, pid);
+    const info = await inspectProcess(system, pid, profile);
     const lock = await system.profileLock(profile);
     if (
       !info ||
@@ -464,7 +473,7 @@ export async function inspectRecovery(system) {
         );
       }
       for (const pid of pids) {
-        const info = await inspectProcess(system, Number(pid));
+        const info = await inspectProcess(system, Number(pid), profile);
         if (!info) {
           return denied(
             'beta_running',

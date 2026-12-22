@@ -152,6 +152,31 @@ for (const [name, directory, expected] of [
   });
 }
 
+for (const [name, directory, portFlag, lock, inProgress] of [
+  ['agent matching lock', `${home}/chrome-agents`, '--remote-debugging-port=9333', {local: true, pid: 123}, true],
+  ['canonical agent alias', '/tmp/agent-alias', '--remote-debugging-port=9333', {local: true, pid: 123}, true],
+  ['agent conflicting lock', `${home}/chrome-agents`, '--remote-debugging-port=9333', {local: true, pid: 124}, false],
+  ['agent missing lock', `${home}/chrome-agents`, '--remote-debugging-port=9333', null, false],
+  ['agent nonlocal lock', `${home}/chrome-agents`, '--remote-debugging-port=9333', {local: false, pid: 123}, false],
+  ['agent wrong port', `${home}/chrome-agents`, '--remote-debugging-port=9334', {local: true, pid: 123}, false],
+  ['agent missing port', `${home}/chrome-agents`, '', {local: true, pid: 123}, false],
+  ['other profile matching lock', `${home}/other profile`, '--remote-debugging-port=9333', {local: true, pid: 123}, false],
+  ['prefix profile matching lock', `${home}/chrome-agents-other`, '--remote-debugging-port=9333', {local: true, pid: 123}, false],
+]) {
+  test(`proxy never permits cold launch: ${name}`, async t => {
+    scenario.pgrep = result('123\n');
+    const executable = '/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta';
+    t.mock.method(system, 'canonicalPath', async value => value === '/tmp/agent-alias' ? `${home}/chrome-agents` : value);
+    t.mock.method(system, 'profileLock', async candidate => candidate === directory || candidate === `${home}/chrome-agents` && directory === '/tmp/agent-alias' ? lock : null);
+    t.mock.method(system, 'processInfo', async () => ({uid: 501, executable,
+      command: `${executable} --user-data-dir=${directory} --proxy-server=http://127.0.0.1:9090 --enable-features=WebMCP ${portFlag}`.trim()}));
+    const inspected = await inspectRecovery(system);
+    assert.equal(inspected.eligible, false);
+    assert.equal(inspected.inProgress, inProgress);
+    assert.doesNotMatch(JSON.stringify(inspected), /PRIVATE|Users|proxy-server/);
+  });
+}
+
 test('flattened other-profile text without matching lock never permits recovery', async t => {
   scenario.pgrep = result('123\n');
   const executable = '/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta';

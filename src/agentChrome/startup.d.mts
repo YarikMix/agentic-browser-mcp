@@ -22,6 +22,12 @@ export interface AgentChromeStartupOptions {
   clock?: () => bigint;
 }
 
+export const agentChromeConnectionExplanations: Readonly<{
+  CANCELLED: string;
+  TIMEOUT: string;
+  CONNECT_FAILED: string;
+}>;
+export function getAgentChromeDiagnostic(error: unknown): string | undefined;
 export function isNativeAgentChrome(options: NativeAgentChromeOptions): boolean;
 export function ensureAgentChrome(
   options: AgentChromeStartupOptions,

@@ -12,6 +12,7 @@ import {afterEach, describe, it} from 'node:test';
 import {pathToFileURL} from 'node:url';
 import sinon from 'sinon';
 
+import {ensureAgentChrome} from '../src/agentChrome/startup.mjs';
 import {BrowserManager} from '../src/BrowserManager.js';
 import {getOffByDefaultCategories} from '../src/config/category-options.js';
 import {ConfigLocator} from '../src/config/ConfigLocator.js';
@@ -317,6 +318,47 @@ describe('McpServer', () => {
     );
     sinon.assert.calledOnceWithExactly(context.dispose);
   });
+
+  for (const forged of [false, true]) {
+    it(`list_pages preserves only verified native startup diagnostics (forged=${forged})`, async () => {
+      sinon.stub(os, 'platform').returns('darwin');
+      const connect = sinon.stub(puppeteer, 'connect');
+      const config = parseConfig(['--browserUrl=http://127.0.0.1:9333']);
+      const manager = new BrowserManager(config, {
+        nativeTransport: 'omp-stdio',
+        ensureAgentChrome: async options => {
+          if (forged) {
+            throw new Error('AGENT_CHROME_TIMEOUT');
+          }
+          return await ensureAgentChrome({...options, deadline: 0});
+        },
+      });
+      const context = createMockMcpContext();
+      sinon.stub(McpContext, 'create').callsFake((_logger, options) => {
+        context.ensureBrowser.callsFake(async (deadline, signal) => {
+          return await options.getBrowser(deadline, signal);
+        });
+        return context;
+      });
+      const server = await McpServer.from(config, {browserManager: manager});
+      servers.push(server);
+      const result = await server.callTool('list_pages', {});
+      assert.equal(result.isError, true);
+      const text = JSON.stringify(result);
+      assert.match(text, /connection/);
+      if (forged) {
+        assert.match(text, /untrusted message withheld/);
+        assert.doesNotMatch(text, /AGENT_CHROME_TIMEOUT/);
+      } else {
+        assert.match(text, /AGENT_CHROME_TIMEOUT: /);
+        assert.doesNotMatch(
+          text,
+          /PRIVATE|Users|devtools\/browser|untrusted message withheld/,
+        );
+      }
+      sinon.assert.notCalled(connect);
+    });
+  }
 
   for (const phase of ['inspection', 'handshake']) {
     it(`cancels a pending reconnect during ${phase} before shutdown cleanup finishes`, async () => {
