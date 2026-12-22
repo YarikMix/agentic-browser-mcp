@@ -628,10 +628,19 @@ describe('script', () => {
         os.tmpdir(),
         'missing-evaluate-script-source.js',
       );
-      context.loadResource.rejects(new Error('File not found'));
+      const failure = new Error('File not found');
+      context.loadResource.rejects(failure);
       await assert.rejects(
         evaluateScript(args).handler({params: {sourcePath}}, response, context),
-        /Unable to read script source.*File not found/,
+        error => {
+          assert.ok(error instanceof Error);
+          assert.equal(
+            error.message,
+            `Unable to read script source from ${sourcePath}`,
+          );
+          assert.equal(error.cause, failure);
+          return true;
+        },
       );
       sinon.assert.calledOnceWithExactly(
         context.loadResource,

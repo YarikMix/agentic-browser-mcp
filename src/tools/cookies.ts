@@ -90,7 +90,7 @@ export const deleteCookies: ToolFactory = defineTool(() => ({
     const json = JSON.stringify(result);
     response.appendResponseLine(json);
     if (result.status !== 'deleted' && result.status !== 'not_found') {
-      throw new Error('Cookie deletion was not verified.');
+      throw new Error(json);
     }
   },
 }));

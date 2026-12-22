@@ -445,7 +445,10 @@ export class ToolHandler {
       });
     } catch (error) {
       signal.throwIfAborted();
-      response.setError(error, 'connection');
+      response.setError(
+        isCookieTool(tool) ? new Error('COOKIE_OPERATION_FAILED') : error,
+        'connection',
+      );
       return await response.handle(
         context,
         this.#dataFormat(this.#config.resolved),

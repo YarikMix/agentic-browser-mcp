@@ -189,7 +189,10 @@ const blocked = reason => {
 
 function cleanDiagnostic(message) {
   return message
-    .replace(/(?:\x1b\]|\x9d)[^\x07\x1b\x9c\r\n]*(?:\x07|\x1b\\|\x9c|(?=\r?\n|$))/g, '')
+    .replace(
+      /(?:\x1b\]|\x9d)[^\x07\x1b\x9c\r\n]*(?:\x07|\x1b\\|\x9c|(?=\r?\n|$))/g,
+      '',
+    )
     .replace(/(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g, '')
     .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '');
 }
@@ -240,14 +243,21 @@ export function formatThrownError(error) {
         const constructor = dataField(error, 'constructor');
         if (typeof constructor === 'function') {
           const className = dataField(constructor, 'name');
-          if (typeof className === 'string' && className) label = className;
+          if (typeof className === 'string' && className) {
+            label = className;
+          }
         }
       }
-      const primitive = message === null ||
+      const primitive =
+        message === null ||
         (typeof message !== 'object' && typeof message !== 'function');
-      parts.push(`${label}: ${primitive ? String(message) : '[message unavailable]'}`);
+      parts.push(
+        `${label}: ${primitive ? String(message) : '[message unavailable]'}`,
+      );
       const cause = dataField(error, 'cause');
-      if (cause === undefined) break;
+      if (cause === undefined) {
+        break;
+      }
       error = cause;
     } else {
       parts.push(String(error));
@@ -264,14 +274,24 @@ function failureDiagnostic(operation, data, stage = 'tool', response) {
   let message;
   if (typeof sourceMessage === 'string' && sourceMessage.trim()) {
     message = sourceMessage;
-    if (typeof sourceStage === 'string' && /^[a-z][a-z0-9_-]{0,63}$/.test(sourceStage)) stage = sourceStage;
+    if (
+      typeof sourceStage === 'string' &&
+      /^[a-z][a-z0-9_-]{0,63}$/.test(sourceStage)
+    ) {
+      stage = sourceStage;
+    }
   }
   const errorMessage = dataField(data, 'errorMessage');
-  if (!message && typeof errorMessage === 'string' && errorMessage.trim()) message = errorMessage;
+  if (!message && typeof errorMessage === 'string' && errorMessage.trim()) {
+    message = errorMessage;
+  }
   if (!message && response?.error) {
     const blocks = response.content;
     if (Array.isArray(blocks)) {
-      message = blocks.filter(part => part?.type === 'text' && typeof part.text === 'string').map(part => part.text).join('\n');
+      message = blocks
+        .filter(part => part?.type === 'text' && typeof part.text === 'string')
+        .map(part => part.text)
+        .join('\n');
     } else if (typeof blocks === 'string') {
       message = blocks;
     }
@@ -280,8 +300,13 @@ function failureDiagnostic(operation, data, stage = 'tool', response) {
   return {
     operation,
     stage,
-    message: cleanDiagnostic(message || 'Failure reason unavailable; the call returned no error diagnostic.'),
-    ...(typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(code) ? {code} : {}),
+    message: cleanDiagnostic(
+      message ||
+        'Failure reason unavailable; the call returned no error diagnostic.',
+    ),
+    ...(typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(code)
+      ? {code}
+      : {}),
   };
 }
 
@@ -454,7 +479,11 @@ export async function runScenario(tools, input) {
       });
     } catch (error) {
       // Namespace 19.5 теряет details при throw: текст не восстанавливает права/тип.
-      const diagnostic = {operation: name, stage: 'bridge', message: formatThrownError(error)};
+      const diagnostic = {
+        operation: name,
+        stage: 'bridge',
+        message: formatThrownError(error),
+      };
       if (dataField(error, 'name') === 'AbortError') {
         throw new Stop('blocked', 'CANCELLED', false, diagnostic);
       }
@@ -467,7 +496,12 @@ export async function runScenario(tools, input) {
     }
     const data = value.data;
     const stop = (status, reason, ordinary = false) => {
-      throw new Stop(status, reason, ordinary, failureDiagnostic(name, data, 'tool', value));
+      throw new Stop(
+        status,
+        reason,
+        ordinary,
+        failureDiagnostic(name, data, 'tool', value),
+      );
     };
     const meta = data?.agentBrowser;
     if (!object(data) || !object(meta) || !text(meta.generation)) {
@@ -863,7 +897,8 @@ export async function runScenario(tools, input) {
         : {
             operation: lastCall ?? 'prepare',
             stage: 'scenario',
-            message: error instanceof Stop ? report.reason : formatThrownError(error),
+            message:
+              error instanceof Stop ? report.reason : formatThrownError(error),
           };
     report.screenshot = {reason: 'stopped'};
     if (error instanceof Stop && error.ordinary && page) {
@@ -876,7 +911,10 @@ export async function runScenario(tools, input) {
             : {
                 operation: lastCall ?? 'evidence',
                 stage: 'evidence',
-                message: diagnostic instanceof Stop ? diagnostic.reason : formatThrownError(diagnostic),
+                message:
+                  diagnostic instanceof Stop
+                    ? diagnostic.reason
+                    : formatThrownError(diagnostic),
               };
         // Первичная ошибка остаётся причиной, неполнота диагностики — отдельным фактом.
         missing(lastCall === 'take_screenshot' ? 'screenshot' : 'diagnostics');

@@ -90,7 +90,7 @@ import {
   getTempFilePath,
   resolveCanonicalPath,
 } from './utils/files.js';
-import {escapeForLog} from './utils/logger.js';
+import {escapeForLog, redactUrlForLogging} from './utils/logger.js';
 import {
   fetchWithValidatedRedirects,
   validateUrlNotBlocked,
@@ -1766,7 +1766,10 @@ export class McpContext implements Context, BrowserlessContext {
       policy: this.#config.resolved,
     });
     if (!response.ok) {
-      throw new Error('Failed to load resource: ' + (response.url || url.href));
+      throw new Error(
+        'Failed to load resource: ' +
+          redactUrlForLogging(response.url || url.href),
+      );
     }
     return await response.text();
   }

@@ -8,9 +8,9 @@ import sinon from 'sinon';
 
 import type {McpPage} from '../../src/McpPage.js';
 import {zod} from '../../src/third_party/index.js';
-import {formatToolDiagnostic} from '../../src/utils/errorHandling.js';
 import {listPages, navigatePage, selectPage} from '../../src/tools/pages.js';
 import {executeWebMcpTool} from '../../src/tools/webmcp.js';
+import {formatToolDiagnostic} from '../../src/utils/errorHandling.js';
 import {createHandlerMocks, createMockWebMCPTool} from '../mocks.js';
 import {html, withMcpContext} from '../utils.js';
 

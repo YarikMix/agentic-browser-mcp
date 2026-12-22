@@ -78,7 +78,9 @@ const failure = (code, stage = 'pool', message = code) => {
 const fail = (code, diagnostic) => {
   const error = Object.assign(new Error(code), {code});
   setupFailures.add(error);
-  if (diagnostic) setupDiagnostics.set(error, diagnostic);
+  if (diagnostic) {
+    setupDiagnostics.set(error, diagnostic);
+  }
   throw error;
 };
 const object = value =>
@@ -230,10 +232,25 @@ function setupValue(result, bootstrap = false) {
     let message;
     if (!bootstrap) {
       message = sourceDiagnostic(result.structuredContent?.diagnostic)?.message;
-      if (!message && typeof result.structuredContent?.errorMessage === 'string') message = result.structuredContent.errorMessage;
-      if (!message) message = result.content?.filter(part => part.type === 'text' && typeof part.text === 'string').map(part => part.text).join('\n');
+      if (
+        !message &&
+        typeof result.structuredContent?.errorMessage === 'string'
+      ) {
+        message = result.structuredContent.errorMessage;
+      }
+      if (!message) {
+        message = result.content
+          ?.filter(
+            part => part.type === 'text' && typeof part.text === 'string',
+          )
+          .map(part => part.text)
+          .join('\n');
+      }
     }
-    fail(setupCodes.has(code) ? code : 'BROWSER_BOOTSTRAP_FAILED', message && formatThrownError(message));
+    fail(
+      setupCodes.has(code) ? code : 'BROWSER_BOOTSTRAP_FAILED',
+      message && formatThrownError(message),
+    );
   }
   if (object(result.structuredContent)) {
     const value = result.structuredContent;
@@ -538,7 +555,10 @@ function sourceDiagnostic(value) {
     return;
   }
   return {
-    stage: typeof stage === 'string' && /^[a-z][a-z0-9_-]{0,63}$/.test(stage) ? stage : 'tool',
+    stage:
+      typeof stage === 'string' && /^[a-z][a-z0-9_-]{0,63}$/.test(stage)
+        ? stage
+        : 'tool',
     message: formatThrownError(message),
   };
 }
@@ -582,12 +602,20 @@ function safeFailure(tool, code, trusted, result) {
     if (typeof message !== 'string' || !message.trim()) {
       const blocks = result.details?.rawContent ?? result.content;
       message = Array.isArray(blocks)
-        ? blocks.filter(part => part?.type === 'text' && typeof part.text === 'string').map(part => part.text).join('\n')
+        ? blocks
+            .filter(
+              part => part?.type === 'text' && typeof part.text === 'string',
+            )
+            .map(part => part.text)
+            .join('\n')
         : undefined;
     }
     diagnostic = {
       stage: 'tool',
-      message: formatThrownError(message || 'Failure reason unavailable; the call returned no error diagnostic.'),
+      message: formatThrownError(
+        message ||
+          'Failure reason unavailable; the call returned no error diagnostic.',
+      ),
     };
   }
   let message = `${tool} (${diagnostic.stage}): ${diagnostic.message}`;
@@ -880,7 +908,11 @@ export class BrowserSessionPool {
         fail('BROWSER_BOOTSTRAP_FAILED');
       }
     } catch (error) {
-      const reason = setupFailures.has(error) ? error : Object.assign(new Error('BROWSER_BOOTSTRAP_FAILED'), {code: 'BROWSER_BOOTSTRAP_FAILED'});
+      const reason = setupFailures.has(error)
+        ? error
+        : Object.assign(new Error('BROWSER_BOOTSTRAP_FAILED'), {
+            code: 'BROWSER_BOOTSTRAP_FAILED',
+          });
       setupFailures.add(reason);
       this.#invalidate(entry, reason);
       throw reason;
@@ -1125,7 +1157,9 @@ export class BrowserSessionPool {
         if (!entry.alive || !entry.connection.transport.connected) {
           this.#invalidate(entry);
         }
-        return resultFor(failure('BROWSER_CALL_UNCERTAIN', 'bridge', formatThrownError(error)));
+        return resultFor(
+          failure('BROWSER_CALL_UNCERTAIN', 'bridge', formatThrownError(error)),
+        );
       }
       const reason = entry?.controller.signal.aborted
         ? entry.controller.signal.reason
@@ -1136,7 +1170,9 @@ export class BrowserSessionPool {
             ? reason.code
             : 'BROWSER_BOOTSTRAP_FAILED',
           'setup',
-          setupFailures.has(reason) ? setupDiagnostics.get(reason) : formatThrownError(reason),
+          setupFailures.has(reason)
+            ? setupDiagnostics.get(reason)
+            : formatThrownError(reason),
         ),
       );
     } finally {

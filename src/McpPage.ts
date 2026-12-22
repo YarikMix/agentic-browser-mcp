@@ -1104,7 +1104,7 @@ export class McpPage implements ContextPage {
           let calls = 0;
           let url = '';
           let error = '';
-          let pageError: unknown;
+          let pageError: Error | undefined;
           let forwardedSubmit: SubmitEvent | undefined;
           let submits = 0;
           const capture = (...args: unknown[]): null => {
@@ -1158,7 +1158,10 @@ export class McpPage implements ContextPage {
             }
           };
           const guardError = (event: ErrorEvent): void => {
-            pageError = event.error ?? new Error(event.message);
+            pageError =
+              event.error instanceof Error
+                ? event.error
+                : new Error(event.message, {cause: event.error});
             event.preventDefault();
           };
           let installed = false;

@@ -230,7 +230,10 @@ test('bridge throws return full causes without replay', async () => {
         .length,
       1,
     );
-    assert.equal(result.details.structuredContent.diagnostic.message, 'TypeError: bridge WAIT_TIMEOUT\nCause: Error: last-cause');
+    assert.equal(
+      result.details.structuredContent.diagnostic.message,
+      'TypeError: bridge WAIT_TIMEOUT\nCause: Error: last-cause',
+    );
     assert.doesNotMatch(text(result), /SECRET_STACK|FORGED_FIELD/);
   } finally {
     await pool.close();
@@ -244,23 +247,43 @@ test('setup exceptions expose causes but bootstrap exceptions preserve credentia
     const call = f.bridge.callTool;
     f.bridge.callTool = async (...args) => {
       if (args[1] === (bootstrap ? 'tab_session' : 'get_server_version')) {
-        throw Object.assign(new TypeError(bootstrap ? 'PRIVATE_BOOTSTRAP' : 'setup failure'), {
-          cause: new Error(bootstrap ? 'PRIVATE_TOKEN' : 'setup cause'),
-          code: 'SESSION_IN_USE',
-          stack: 'SECRET_STACK',
-        });
+        throw Object.assign(
+          new TypeError(bootstrap ? 'PRIVATE_BOOTSTRAP' : 'setup failure'),
+          {
+            cause: new Error(bootstrap ? 'PRIVATE_TOKEN' : 'setup cause'),
+            code: 'SESSION_IN_USE',
+            stack: 'SECRET_STACK',
+          },
+        );
       }
       return await call(...args);
     };
     const pool = await f.pool();
     try {
-      const result = await pool.execute('host-root', 'list_pages', {}, callContext());
-      assert.equal(result.details.structuredContent.errorCode, 'BROWSER_BOOTSTRAP_FAILED');
+      const result = await pool.execute(
+        'host-root',
+        'list_pages',
+        {},
+        callContext(),
+      );
+      assert.equal(
+        result.details.structuredContent.errorCode,
+        'BROWSER_BOOTSTRAP_FAILED',
+      );
       assert.equal(result.details.structuredContent.diagnostic.stage, 'setup');
-      if (bootstrap) assert.doesNotMatch(text(result), /PRIVATE_/);
-      else assert.equal(result.details.structuredContent.diagnostic.message, 'TypeError: setup failure\nCause: Error: setup cause');
+      if (bootstrap) {
+        assert.doesNotMatch(text(result), /PRIVATE_/);
+      } else {
+        assert.equal(
+          result.details.structuredContent.diagnostic.message,
+          'TypeError: setup failure\nCause: Error: setup cause',
+        );
+      }
       assert.doesNotMatch(text(result), /SECRET_STACK|SESSION_IN_USE/);
-      assert.equal((await f.trace()).filter(c => c.params?.name === 'list_pages').length, 0);
+      assert.equal(
+        (await f.trace()).filter(c => c.params?.name === 'list_pages').length,
+        0,
+      );
     } finally {
       await pool.close();
       await f.close();
@@ -272,16 +295,44 @@ test('returned setup diagnostics remain text while bootstrap fields stay private
   for (const bootstrap of [false, true]) {
     const f = await fixture();
     const call = f.bridge.callTool;
-    f.bridge.callTool = async (...args) => args[1] === (bootstrap ? 'tab_session' : 'get_server_version')
-      ? {isError: true, content: [{type: 'text', text: 'PRIVATE_LOWER'}], structuredContent: {diagnostic: {stage: 'setup', message: bootstrap ? 'PRIVATE_BOOTSTRAP' : 'Error: returned setup'}, errorMessage: 'PRIVATE_NEIGHBOUR', errorCode: 'SESSION_IN_USE'}}
-      : await call(...args);
+    f.bridge.callTool = async (...args) =>
+      args[1] === (bootstrap ? 'tab_session' : 'get_server_version')
+        ? {
+            isError: true,
+            content: [{type: 'text', text: 'PRIVATE_LOWER'}],
+            structuredContent: {
+              diagnostic: {
+                stage: 'setup',
+                message: bootstrap
+                  ? 'PRIVATE_BOOTSTRAP'
+                  : 'Error: returned setup',
+              },
+              errorMessage: 'PRIVATE_NEIGHBOUR',
+              errorCode: 'SESSION_IN_USE',
+            },
+          }
+        : await call(...args);
     const pool = await f.pool();
     try {
-      const result = await pool.execute('host-root', 'list_pages', {}, callContext());
-      assert.equal(result.details.structuredContent.errorCode, 'SESSION_IN_USE');
-      assert.equal(result.details.structuredContent.diagnostic.message, bootstrap ? 'SESSION_IN_USE' : 'Error: returned setup');
+      const result = await pool.execute(
+        'host-root',
+        'list_pages',
+        {},
+        callContext(),
+      );
+      assert.equal(
+        result.details.structuredContent.errorCode,
+        'SESSION_IN_USE',
+      );
+      assert.equal(
+        result.details.structuredContent.diagnostic.message,
+        bootstrap ? 'SESSION_IN_USE' : 'Error: returned setup',
+      );
       assert.doesNotMatch(text(result), /PRIVATE_/);
-      assert.equal((await f.trace()).filter(c => c.params?.name === 'list_pages').length, 0);
+      assert.equal(
+        (await f.trace()).filter(c => c.params?.name === 'list_pages').length,
+        0,
+      );
     } finally {
       await pool.close();
       await f.close();
@@ -293,11 +344,27 @@ test('returned fallback messages preserve full text without granting typed statu
   const f = await fixture();
   const pool = await f.pool();
   try {
-    const listed = await pool.execute('host-root', 'list_pages', {}, callContext());
+    const listed = await pool.execute(
+      'host-root',
+      'list_pages',
+      {},
+      callContext(),
+    );
     const generation = listed.details.structuredContent.agentBrowser.generation;
     for (const sample of [
-      {structuredContent: {diagnostic: {stage: 'input', message: 'Error: ' + 'x'.repeat(1200) + '\nCause: Error: tail'}}, want: 'Error: ' + 'x'.repeat(1200) + '\nCause: Error: tail'},
-      {structuredContent: {errorMessage: 'Error: original WAIT_TIMEOUT'}, want: 'Error: original WAIT_TIMEOUT'},
+      {
+        structuredContent: {
+          diagnostic: {
+            stage: 'input',
+            message: 'Error: ' + 'x'.repeat(1200) + '\nCause: Error: tail',
+          },
+        },
+        want: 'Error: ' + 'x'.repeat(1200) + '\nCause: Error: tail',
+      },
+      {
+        structuredContent: {errorMessage: 'Error: original WAIT_TIMEOUT'},
+        want: 'Error: original WAIT_TIMEOUT',
+      },
       {
         structuredContent: {
           diagnostic: {
@@ -315,9 +382,24 @@ test('returned fallback messages preserve full text without granting typed statu
       },
       {structuredContent: {}, want: 'raw WAIT_TIMEOUT'},
     ]) {
-      await f.control({responseTool: 'click', response: {isError: true, content: [{type: 'text', text: 'raw WAIT_TIMEOUT'}], structuredContent: sample.structuredContent}});
-      const result = await pool.execute('host-root', 'click', {pageId: 1, browserGeneration: generation}, callContext());
-      assert.equal(result.details.structuredContent.diagnostic.message, sample.want);
+      await f.control({
+        responseTool: 'click',
+        response: {
+          isError: true,
+          content: [{type: 'text', text: 'raw WAIT_TIMEOUT'}],
+          structuredContent: sample.structuredContent,
+        },
+      });
+      const result = await pool.execute(
+        'host-root',
+        'click',
+        {pageId: 1, browserGeneration: generation},
+        callContext(),
+      );
+      assert.equal(
+        result.details.structuredContent.diagnostic.message,
+        sample.want,
+      );
       assert.equal(result.details.structuredContent.errorCode, undefined);
     }
   } finally {
@@ -1247,7 +1329,10 @@ test('generation-bound errors keep typed status without leaking native content; 
       bound.details.structuredContent.agentBrowser.generation,
       generation,
     );
-    assert.match(bound.details.structuredContent.diagnostic.message, /SECRET_MESSAGE/);
+    assert.match(
+      bound.details.structuredContent.diagnostic.message,
+      /SECRET_MESSAGE/,
+    );
     assert.doesNotMatch(text(bound), /SECRET_FIELD|SECRET_NATIVE_ERROR/);
     const direct = await pool.execute(
       'host-root',
@@ -1345,8 +1430,14 @@ test('input reasons use only compatible typed evidence and never expose native m
           expectedCode,
           `${tool}/${code}`,
         );
-        assert.equal(bound.details.structuredContent.diagnostic.message, 'SECRET_NATIVE INTERACTION_STALE_UID');
-        assert.doesNotMatch(JSON.stringify(bound), /SECRET_UID|SECRET_VALUE|SECRET_URL|SECRET_STACK/);
+        assert.equal(
+          bound.details.structuredContent.diagnostic.message,
+          'SECRET_NATIVE INTERACTION_STALE_UID',
+        );
+        assert.doesNotMatch(
+          JSON.stringify(bound),
+          /SECRET_UID|SECRET_VALUE|SECRET_URL|SECRET_STACK/,
+        );
         if (compatible) {
           assert.ok(
             bound.content[0].text.includes(`${tool} (tool):`),
@@ -1361,7 +1452,10 @@ test('input reasons use only compatible typed evidence and never expose native m
             /caused|did not happen|not filled|retry/i,
           );
         } else if (expectedCode === undefined) {
-          assert.match(bound.content[0].text, /SECRET_NATIVE INTERACTION_STALE_UID/);
+          assert.match(
+            bound.content[0].text,
+            /SECRET_NATIVE INTERACTION_STALE_UID/,
+          );
           assert.ok(bound.content[0].text.includes(tool));
         }
         const direct = await pool.execute(
@@ -1441,8 +1535,14 @@ test('only failed generation-bound evaluate_script syntax errors receive the saf
       );
       const serialized = text(bound);
       if (sample.isError) {
-        assert.match(bound.details.structuredContent.diagnostic.message, /SECRET_MESSAGE/);
-        assert.doesNotMatch(serialized, /SECRET_STACK|SECRET_FIELD|SECRET_NATIVE_STACK/);
+        assert.match(
+          bound.details.structuredContent.diagnostic.message,
+          /SECRET_MESSAGE/,
+        );
+        assert.doesNotMatch(
+          serialized,
+          /SECRET_STACK|SECRET_FIELD|SECRET_NATIVE_STACK/,
+        );
         assert.equal(bound.details.structuredContent.errorCode, sample.code);
         assert.match(bound.content[0].text, /SECRET_MESSAGE/);
         assert.ok(bound.content[0].text.includes(sample.tool));
@@ -2951,8 +3051,13 @@ for (const code of [
           callContext(),
         );
         assert.equal(result.isError, true);
-        assert.deepEqual(result.content, [{type: 'text', text: 'BROWSER_BOOTSTRAP_FAILED'}]);
-        assert.equal(result.details.structuredContent.errorCode, 'BROWSER_BOOTSTRAP_FAILED');
+        assert.deepEqual(result.content, [
+          {type: 'text', text: 'BROWSER_BOOTSTRAP_FAILED'},
+        ]);
+        assert.equal(
+          result.details.structuredContent.errorCode,
+          'BROWSER_BOOTSTRAP_FAILED',
+        );
         assert.doesNotMatch(
           JSON.stringify(result),
           /FIXTURE_RESUME_SECRET|fixture-state/,

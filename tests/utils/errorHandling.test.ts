@@ -100,8 +100,7 @@ describe('raw tool diagnostics', () => {
 
   it('terminates cyclic prototype traversal without losing the original message', () => {
     let lookups = 0;
-    let cyclic: object;
-    cyclic = new Proxy(
+    const cyclic: object = new Proxy(
       {message: 'cyclic prototype'},
       {
         getPrototypeOf() {

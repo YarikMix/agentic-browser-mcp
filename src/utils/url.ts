@@ -249,7 +249,8 @@ export function validateUrlPatterns(
     try {
       parsed = new URLPattern(raw);
     } catch (error) {
-      throw new Error(`Invalid ${flagName} "${raw}"`, {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`Invalid ${flagName} "${raw}": ${message}`, {
         cause: error,
       });
     }

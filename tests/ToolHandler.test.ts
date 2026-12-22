@@ -637,7 +637,7 @@ describe('ToolHandler', () => {
         assert.equal(
           result.structuredContent &&
             Reflect.get(result.structuredContent, 'errorCode'),
-          structured && failure === 'text' ? 'WAIT_TIMEOUT' : undefined,
+          failure === 'text' ? 'WAIT_TIMEOUT' : undefined,
         );
       });
     }
@@ -733,9 +733,9 @@ describe('ToolHandler', () => {
           const result = await resultPromise;
           assert.equal(result.isError, failure === 'dialog' ? undefined : true);
           let expectedCode: string | undefined;
-          if (structured && failure === 'locator') {
+          if (failure === 'locator') {
             expectedCode = 'INTERACTION_TIMEOUT';
-          } else if (structured && failure === 'denied') {
+          } else if (failure === 'denied') {
             expectedCode = 'TAB_LIST_REQUIRED';
           }
           assert.equal(
@@ -1295,7 +1295,7 @@ describe('ToolHandler', () => {
     }
   }
 
-  it('redacts ownership tokens before logging without mutating handler parameters', async () => {
+  it('omits ownership parameters from logs without mutating handler input', async () => {
     using dir = createTempDir('ownership-tool-log-');
     const logPath = path.join(dir.path, 'tool.log');
     const code = `
@@ -1338,7 +1338,8 @@ describe('ToolHandler', () => {
     const text = await readFile(logPath, 'utf8');
     assert.equal(text.includes('resume-secret-marker'), false);
     assert.equal(text.includes('transfer-secret-marker'), false);
-    assert.match(text, /\[redacted\]/);
+    assert.match(text, /token_test request/);
+    assert.doesNotMatch(text, /resumeToken|transferToken/);
     assert.deepStrictEqual(JSON.parse(output), {
       resumeToken: 'resume-secret-marker',
       transferToken: 'transfer-secret-marker',
@@ -3029,7 +3030,10 @@ describe('ToolHandler', () => {
       const result = await handler.handle({url: 'https://example.com'});
       assert.strictEqual(result.isError, true);
       assert.deepStrictEqual(result.content, [
-        {type: 'text', text: 'Tool navigate is only available with --slim.'},
+        {
+          type: 'text',
+          text: 'Error: Tool navigate is only available with --slim.',
+        },
       ]);
     });
 
@@ -3042,7 +3046,7 @@ describe('ToolHandler', () => {
       assert.deepStrictEqual(result.content, [
         {
           type: 'text',
-          text: 'Tool navigate_page is not available with --slim.',
+          text: 'Error: Tool navigate_page is not available with --slim.',
         },
       ]);
     });

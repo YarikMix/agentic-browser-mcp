@@ -16,7 +16,6 @@ import {
 } from '../../src/third_party/browser.js';
 import {zod} from '../../src/third_party/index.js';
 import {ToolHandler} from '../../src/ToolHandler.js';
-import {formatToolDiagnostic} from '../../src/utils/errorHandling.js';
 import {
   click,
   hover,
@@ -32,6 +31,7 @@ import {
   ElementLookupError,
   type ResponseErrorCode,
 } from '../../src/tools/ToolDefinition.js';
+import {formatToolDiagnostic} from '../../src/utils/errorHandling.js';
 import {
   createHandlerMocks,
   createMockDialog,

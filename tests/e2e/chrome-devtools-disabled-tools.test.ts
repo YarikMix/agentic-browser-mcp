@@ -101,9 +101,9 @@ describe('chrome-devtools', {concurrency: true}, () => {
     );
     assert.match(
       initScriptResult.stdout,
-      /timeout: invalid_type: expected number/,
+      /timeout: invalid_type: .*expected number/,
     );
-    assert.match(initScriptResult.stdout, /unrecognized_keys: initScript/);
+    assert.match(initScriptResult.stdout, /unrecognized_keys: .*initScript/);
     assert.doesNotMatch(initScriptResult.stdout, /alert\(1\)/);
   });
 });
