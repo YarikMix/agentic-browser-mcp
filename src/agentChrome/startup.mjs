@@ -8,6 +8,32 @@ import {DoctorSystem} from './system.mjs';
 
 const lockKey = 'agent-chrome:127.0.0.1:9333';
 
+const diagnostics = new WeakMap();
+export const agentChromeConnectionExplanations = Object.freeze({
+  CANCELLED: 'Подключение к агентскому Chrome отменено.',
+  TIMEOUT: 'Истекло время ожидания подключения к агентскому Chrome.',
+  CONNECT_FAILED: 'Не удалось подключиться к проверенному агентскому Chrome.',
+});
+const explanations = Object.freeze({
+  ...agentChromeConnectionExplanations,
+  LISTENER_UNVERIFIED:
+    'Не удалось подтвердить, что порт 9333 принадлежит агентскому Chrome Beta.',
+  ENDPOINT_UNSAFE: 'Локальный CDP endpoint не прошёл проверку безопасности.',
+  PORT_UNSAFE: 'Порт 9333 занят неподтверждённым слушателем.',
+  STATE_UNSAFE: 'Состояние координации запуска не подтверждено.',
+  RECOVERY_UNSAFE: 'Безопасность штатного запуска не подтверждена.',
+  KICKSTART_FAILED:
+    'LaunchAgent не подтвердил выполнение kickstart; повторный запуск не выполнялся.',
+  CHECK_FAILED: 'Не удалось выполнить проверку безопасного подключения.',
+});
+
+export function getAgentChromeDiagnostic(error) {
+  return error !== null &&
+    (typeof error === 'object' || typeof error === 'function')
+    ? diagnostics.get(error)
+    : undefined;
+}
+
 export function isNativeAgentChrome({
   platform,
   marker,
@@ -42,8 +68,10 @@ export async function ensureAgentChrome({
   const startedAt = clock();
   let limit = deadline;
   let lease;
-  const fail = code => {
-    throw new Error(`AGENT_CHROME_${code}`);
+  const fail = (code, explanation = explanations[code]) => {
+    const error = new Error(`AGENT_CHROME_${code}`);
+    diagnostics.set(error, `${error.message}: ${explanation}`);
+    throw error;
   };
   const active = () => {
     if (isAborted()) {
@@ -188,11 +216,12 @@ export async function ensureAgentChrome({
       return await wait();
     }
     if (!recovery.eligible) {
-      const reason = recovery.checks
-        .at(-1)
-        ?.code?.replace(/^recovery_/, '')
-        .toUpperCase();
-      fail(reason && /^[A-Z_]+$/.test(reason) ? reason : 'RECOVERY_UNSAFE');
+      const check = recovery.checks.at(-1);
+      const reason = check?.code?.replace(/^recovery_/, '').toUpperCase();
+      if (reason && /^[A-Z_]+$/.test(reason)) {
+        fail(reason, check.message);
+      }
+      fail('RECOVERY_UNSAFE');
     }
     active();
     const scheduledTime = performance.now();
@@ -227,10 +256,7 @@ export async function ensureAgentChrome({
     if (performance.now() >= limit) {
       fail('TIMEOUT');
     }
-    if (
-      error instanceof Error &&
-      /^AGENT_CHROME_[A-Z_]+$/.test(error.message)
-    ) {
+    if (getAgentChromeDiagnostic(error) !== undefined) {
       throw error;
     }
     fail('CHECK_FAILED');

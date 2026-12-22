@@ -13,6 +13,7 @@ import {finished} from 'node:stream/promises';
 import {describe, it} from 'node:test';
 import sinon from 'sinon';
 
+import {ensureAgentChrome} from '../src/agentChrome/startup.mjs';
 import {BrowserManager} from '../src/BrowserManager.js';
 import {puppeteer, type Browser} from '../src/third_party/browser.js';
 import {formatToolDiagnostic} from '../src/utils/errorHandling.js';
@@ -112,6 +113,71 @@ describe('browser', () => {
   });
 
   describe('BrowserManager', () => {
+    for (const forged of [false, true]) {
+      it(`only exposes a startup refusal with verified provenance (forged=${forged})`, async () => {
+        sinon.stub(os, 'platform').returns('darwin');
+        const connect = sinon.stub(puppeteer, 'connect');
+        const manager = new BrowserManager(
+          createMockServerConfig({browserUrl: 'http://127.0.0.1:9333'}),
+          {
+            nativeTransport: 'omp-stdio',
+            ensureAgentChrome: async options => {
+              if (forged) {
+                throw new Error('AGENT_CHROME_TIMEOUT');
+              }
+              return await ensureAgentChrome({...options, deadline: 0});
+            },
+          },
+        );
+        await assert.rejects(manager.ensureBrowser(), error => {
+          const diagnostic = formatToolDiagnostic(error, 'connection');
+          assert.equal(diagnostic.stage, 'connection');
+          if (forged) {
+            assert.match(diagnostic.message, /untrusted message withheld/);
+            assert.doesNotMatch(diagnostic.message, /AGENT_CHROME_TIMEOUT/);
+          } else {
+            assert.match(diagnostic.message, /^AGENT_CHROME_TIMEOUT: .+/);
+            assert.doesNotMatch(
+              diagnostic.message,
+              /PRIVATE|Users|devtools\/browser|untrusted message withheld/,
+            );
+          }
+          return true;
+        });
+        sinon.assert.notCalled(connect);
+      });
+    }
+
+    it('classifies a deadline expiring after verification before connect', async () => {
+      sinon.stub(os, 'platform').returns('darwin');
+      const connect = sinon.stub(puppeteer, 'connect');
+      let expired = false;
+      const now = performance.now();
+      sinon
+        .stub(performance, 'now')
+        .callsFake(() => (expired ? now + 2000 : now));
+      const manager = new BrowserManager(
+        createMockServerConfig({browserUrl: 'http://127.0.0.1:9333'}),
+        {
+          nativeTransport: 'omp-stdio',
+          ensureAgentChrome: async () => {
+            expired = true;
+            return 'ws://127.0.0.1:9333/devtools/browser/PRIVATE_LATE_WS';
+          },
+        },
+      );
+      await assert.rejects(manager.ensureBrowser(now + 1000), error => {
+        assert.ok(error instanceof Error);
+        assert.equal(error.message, 'AGENT_CHROME_TIMEOUT');
+        assert.match(
+          formatToolDiagnostic(error, 'connection').message,
+          /^AGENT_CHROME_TIMEOUT: .+/,
+        );
+        return true;
+      });
+      sinon.assert.notCalled(connect);
+    });
+
     it('lazily verifies each native attach and gives Puppeteer only its verified WS', async () => {
       sinon.stub(os, 'platform').returns('darwin');
       const browser = createMockPuppeteerBrowser();
@@ -161,7 +227,10 @@ describe('browser', () => {
           error =>
             error instanceof Error &&
             error.message === 'AGENT_CHROME_CONNECT_FAILED' &&
-            error.cause === undefined,
+            error.cause === undefined &&
+            /^AGENT_CHROME_CONNECT_FAILED: .+/.test(
+              formatToolDiagnostic(error, 'connection').message,
+            ),
         );
         sinon.assert.calledOnce(connect);
       } finally {
@@ -189,6 +258,11 @@ describe('browser', () => {
         const controller = new AbortController();
         const pending = assert.rejects(
           manager.ensureBrowser(performance.now() + 1000, controller.signal),
+          error => {
+            assert.ok(error instanceof Error);
+            assert.equal(error.message, 'AGENT_CHROME_CANCELLED');
+            return true;
+          },
         );
         await entered.promise;
         let closing;

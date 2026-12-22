@@ -9,7 +9,9 @@ import os from 'node:os';
 import path from 'node:path';
 
 import {
+  agentChromeConnectionExplanations,
   ensureAgentChrome,
+  getAgentChromeDiagnostic,
   isNativeAgentChrome,
 } from './agentChrome/startup.mjs';
 import {BROWSER_CONNECTION_TIMEOUT_MS} from './config/browser-options.js';
@@ -556,14 +558,22 @@ export class BrowserManager {
 
     let autoConnect = false;
     if (nativeAgent) {
-      connectOptions.browserWSEndpoint = await (
-        this.#options.ensureAgentChrome ?? ensureAgentChrome
-      )({
-        locks: new FileLocks(DEFAULT_TAB_OWNERSHIP_DIR),
-        files: new OwnershipFiles(DEFAULT_TAB_OWNERSHIP_DIR),
-        deadline,
-        isAborted,
-      });
+      try {
+        connectOptions.browserWSEndpoint = await (
+          this.#options.ensureAgentChrome ?? ensureAgentChrome
+        )({
+          locks: new FileLocks(DEFAULT_TAB_OWNERSHIP_DIR),
+          files: new OwnershipFiles(DEFAULT_TAB_OWNERSHIP_DIR),
+          deadline,
+          isAborted,
+        });
+      } catch (error) {
+        const diagnostic = getAgentChromeDiagnostic(error);
+        if (error instanceof Error && diagnostic !== undefined) {
+          markToolError(error, diagnostic);
+        }
+        throw error;
+      }
     } else if (wsEndpoint) {
       connectOptions.browserWSEndpoint = wsEndpoint;
     } else if (browserURL) {
@@ -632,10 +642,21 @@ export class BrowserManager {
         : JSON.stringify(redactConnectOptionsForLogging(connectOptions)),
     );
     const puppeteer = await loadPuppeteer();
-    try {
-      if (nativeAgent && (isAborted() || performance.now() >= deadline)) {
-        throw safeToolError('AGENT_CHROME_CANCELLED');
+    if (nativeAgent) {
+      if (isAborted()) {
+        throw markToolError(
+          new Error('AGENT_CHROME_CANCELLED'),
+          `AGENT_CHROME_CANCELLED: ${agentChromeConnectionExplanations.CANCELLED}`,
+        );
       }
+      if (performance.now() >= deadline) {
+        throw markToolError(
+          new Error('AGENT_CHROME_TIMEOUT'),
+          `AGENT_CHROME_TIMEOUT: ${agentChromeConnectionExplanations.TIMEOUT}`,
+        );
+      }
+    }
+    try {
       const connected = await this.#connectWithRetry(
         puppeteer,
         {
@@ -665,7 +686,10 @@ export class BrowserManager {
       return connected;
     } catch (err) {
       if (nativeAgent) {
-        throw safeToolError('AGENT_CHROME_CONNECT_FAILED');
+        throw markToolError(
+          new Error('AGENT_CHROME_CONNECT_FAILED'),
+          `AGENT_CHROME_CONNECT_FAILED: ${agentChromeConnectionExplanations.CONNECT_FAILED}`,
+        );
       }
       const permissionError = devToolsActivePortPermissionError(err);
       if (permissionError) {
