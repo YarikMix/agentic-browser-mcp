@@ -570,7 +570,7 @@ describe('emulation', () => {
       assert.strictEqual(geoResult.success, false);
       assert.strictEqual(
         geoResult.error.issues[0].message,
-        'Invalid geolocation "0x0". Expected \'<latitude>,<longitude>\'.',
+        'Error: Invalid geolocation "0x0". Expected \'<latitude>,<longitude>\'.',
       );
 
       const nonNumericGeoResult = schema.safeParse({
@@ -584,7 +584,7 @@ describe('emulation', () => {
       ]);
       assert.strictEqual(
         nonNumericGeoResult.error.issues[0].message,
-        'Expected a number',
+        'invalid_format: Expected a number',
       );
 
       const viewportResult = schema.safeParse({pageId: 1, viewport: '0x0'});
@@ -595,7 +595,7 @@ describe('emulation', () => {
       ]);
       assert.strictEqual(
         viewportResult.error.issues[0].message,
-        'Too small: expected number to be >0',
+        'too_small: Too small: expected number to be >0',
       );
 
       const nonNumericViewportResult = schema.safeParse({
@@ -609,7 +609,7 @@ describe('emulation', () => {
       ]);
       assert.strictEqual(
         nonNumericViewportResult.error.issues[0].message,
-        'Expected an integer',
+        'invalid_format: Expected an integer',
       );
 
       const fractionalViewportResult = schema.safeParse({
@@ -623,7 +623,7 @@ describe('emulation', () => {
       ]);
       assert.strictEqual(
         fractionalViewportResult.error.issues[0].message,
-        'Expected an integer',
+        'invalid_format: Expected an integer',
       );
 
       const invalidTagResult = schema.safeParse({
@@ -636,7 +636,7 @@ describe('emulation', () => {
       ]);
       assert.strictEqual(
         invalidTagResult.error.issues[0].message,
-        'Invalid viewport option "bogus". Expected "mobile", "touch", or "landscape" in \'<width>x<height>x<devicePixelRatio>[,mobile][,touch][,landscape]\'.',
+        'invalid_value: Invalid viewport option "bogus". Expected "mobile", "touch", or "landscape" in \'<width>x<height>x<devicePixelRatio>[,mobile][,touch][,landscape]\'.',
       );
 
       const emptyTagResult = schema.safeParse({
@@ -647,7 +647,7 @@ describe('emulation', () => {
       assert.deepStrictEqual(emptyTagResult.error.issues[0].path, ['viewport']);
       assert.strictEqual(
         emptyTagResult.error.issues[0].message,
-        'Invalid viewport option "". Expected "mobile", "touch", or "landscape" in \'<width>x<height>x<devicePixelRatio>[,mobile][,touch][,landscape]\'.',
+        'invalid_value: Invalid viewport option "". Expected "mobile", "touch", or "landscape" in \'<width>x<height>x<devicePixelRatio>[,mobile][,touch][,landscape]\'.',
       );
 
       const invalidJsonResult = schema.safeParse({
@@ -655,9 +655,9 @@ describe('emulation', () => {
         extraHttpHeaders: 'notjson',
       });
       assert.strictEqual(invalidJsonResult.success, false);
-      assert.strictEqual(
+      assert.match(
         invalidJsonResult.error.issues[0].message,
-        'Invalid JSON for headers',
+        /^Error: Invalid JSON for headers\nCause: SyntaxError:/,
       );
 
       const nonObjectHeadersResult = schema.safeParse({
@@ -667,7 +667,7 @@ describe('emulation', () => {
       assert.strictEqual(nonObjectHeadersResult.success, false);
       assert.strictEqual(
         nonObjectHeadersResult.error.issues[0].message,
-        'Invalid JSON for headers: Headers must be a JSON object',
+        'Error: Invalid JSON for headers: Headers must be a JSON object',
       );
     });
 
@@ -689,7 +689,7 @@ describe('emulation', () => {
         assert.strictEqual(result.success, false);
         assert.strictEqual(
           result.error.issues[0].message,
-          `Header "${headerName}" must have a string value`,
+          `Error: Header "${headerName}" must have a string value`,
         );
       }
     });

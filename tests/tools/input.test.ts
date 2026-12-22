@@ -31,6 +31,7 @@ import {
   ElementLookupError,
   type ResponseErrorCode,
 } from '../../src/tools/ToolDefinition.js';
+import {formatToolDiagnostic} from '../../src/utils/errorHandling.js';
 import {
   createHandlerMocks,
   createMockDialog,
@@ -47,6 +48,52 @@ import {
 
 describe('input', () => {
   const server = serverHooks();
+
+  it('fill_form preserves nested locator failure', async () => {
+    const {args, page, context, response} = createHandlerMocks();
+    const {handle, locator} = createMockElementHandle();
+    page.getElementByUid.resolves(handle);
+    locator.fill.rejects(
+      new TypeError('Locator.fill LOG_CANARY', {
+        cause: new Error('last-cause'),
+      }),
+    );
+    await assert.rejects(
+      fillForm(args).handler(
+        {params: {elements: [{uid: 'field', value: 'value'}]}, page},
+        response,
+        context,
+      ),
+      error => {
+        const message = formatToolDiagnostic(error, 'execution').message;
+        assert.match(message, /Locator.fill[\s\S]*last-cause/);
+        return true;
+      },
+    );
+    sinon.assert.calledOnce(locator.fill);
+  });
+
+  it('click preserves native error without replay', async () => {
+    const {args, page, context, response} = createHandlerMocks();
+    const {handle} = createMockElementHandle();
+    page.getElementByUid.resolves(handle);
+    handle.click.rejects(
+      new TypeError('native click failure', {
+        cause: new Error('last-cause'),
+      }),
+    );
+    await assert.rejects(
+      click(args).handler({params: {uid: 'target'}, page}, response, context),
+      error => {
+        assert.match(
+          formatToolDiagnostic(error, 'execution').message,
+          /TypeError: native click failure\nCause: Error: last-cause/,
+        );
+        return true;
+      },
+    );
+    sinon.assert.calledOnce(handle.click);
+  });
 
   describe('typed interaction evidence', () => {
     for (const sample of [
@@ -647,7 +694,7 @@ describe('input', () => {
       );
     });
 
-    it('does not replay or disclose a rejected native click', async () => {
+    it('does not replay and preserves a rejected native click', async () => {
       const {page, context, response, args} = createHandlerMocks();
       const {handle} = createMockElementHandle();
       page.getElementByUid.resolves(handle);
@@ -661,7 +708,10 @@ describe('input', () => {
           context,
         ),
         error => {
-          assert.doesNotMatch(String(error), /SECRET_OVERLAY/);
+          assert.match(
+            formatToolDiagnostic(error, 'execution').message,
+            /SECRET_OVERLAY/,
+          );
           return true;
         },
       );
@@ -3327,7 +3377,7 @@ describe('input', () => {
       assert.strictEqual(invalidPressKey.success, false);
       assert.match(
         invalidPressKey.error.issues[0].message,
-        /^NotAKey is invalid\. Valid keys are: /,
+        /^Error: NotAKey is invalid\. Valid keys are: /,
       );
 
       const typeTextSchema = zod.object(typeText(args).schema);
@@ -3365,7 +3415,7 @@ describe('input', () => {
       assert.strictEqual(invalidSubmitKey.success, false);
       assert.match(
         invalidSubmitKey.error.issues[0].message,
-        /^NotAKey is invalid\. Valid keys are: /,
+        /^Error: NotAKey is invalid\. Valid keys are: /,
       );
     });
 

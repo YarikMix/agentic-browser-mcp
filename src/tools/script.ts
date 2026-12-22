@@ -10,11 +10,6 @@ import {pathToFileURL} from 'node:url';
 import type {ParsedArguments} from '../config/mcp-options.js';
 import type {Frame, JSHandle, Page, WebWorker} from '../third_party/browser.js';
 import {loadBrowser, zod} from '../third_party/index.js';
-import {
-  safeToolError,
-  safeDiagnostic,
-  markToolError,
-} from '../utils/errorHandling.js';
 
 import {ToolCategory} from './categories.js';
 import {
@@ -138,24 +133,22 @@ Example with arguments: \`(el) => el.innerText\`
         const source = await resolveScriptSource(fnString, sourcePath, context);
         signal?.throwIfAborted();
         if (format === 'script' && uidArgs && uidArgs.length > 0) {
-          throw safeToolError('args cannot be used when format is "script".');
+          throw new Error('args cannot be used when format is "script".');
         }
 
         if (cliArgs.categoryExtensions && serviceWorkerId) {
           if (dialogAction !== undefined) {
-            throw safeToolError(
+            throw new Error(
               'dialogAction cannot be used with a service worker.',
             );
           }
           if (uidArgs && uidArgs.length > 0) {
-            throw safeToolError(
+            throw new Error(
               'args (element uids) cannot be used when evaluating in a service worker.',
             );
           }
           if (pageId) {
-            throw safeToolError(
-              'specify either a pageId or a serviceWorkerId.',
-            );
+            throw new Error('specify either a pageId or a serviceWorkerId.');
           }
 
           const worker = await getWebWorker(context, serviceWorkerId);
@@ -168,7 +161,7 @@ Example with arguments: \`(el) => el.innerText\`
         }
 
         if (cliArgs.categoryExtensions && cliArgs.pageIdRouting && !pageId) {
-          throw safeToolError('specify either a pageId or a serviceWorkerId.');
+          throw new Error('specify either a pageId or a serviceWorkerId.');
         }
 
         const mcpPage =
@@ -237,12 +230,12 @@ const resolveScriptSource = async (
 ): Promise<string> => {
   if (inlineSource !== undefined) {
     if (sourcePath !== undefined) {
-      throw safeToolError('Specify exactly one of function or sourcePath.');
+      throw new Error('Specify exactly one of function or sourcePath.');
     }
     return inlineSource;
   }
   if (sourcePath === undefined) {
-    throw safeToolError('Specify exactly one of function or sourcePath.');
+    throw new Error('Specify exactly one of function or sourcePath.');
   }
 
   const resourceUrl = sourcePath.startsWith('file:')
@@ -251,14 +244,9 @@ const resolveScriptSource = async (
   try {
     return await context.loadResource(resourceUrl);
   } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : String(error);
-    throw markToolError(
-      new Error(
-        `Unable to read script source from ${sourcePath}: ${errorMessage}`,
-        {cause: error},
-      ),
-      safeDiagnostic`Unable to read script source from ${sourcePath}: ${errorMessage}`,
-    );
+    throw new Error(`Unable to read script source from ${sourcePath}`, {
+      cause: error,
+    });
   }
 };
 
@@ -324,31 +312,38 @@ const evaluate = async (
       .evaluateHandle<[], () => (...args: unknown[]) => unknown>(preparedSource)
       .catch(error => rejectPreparation(error, preparedSource));
     signal?.throwIfAborted();
-    // Normalize non-Error values inside the page callback (serialized by Puppeteer) so CDP preserves the message.
+    // Нормализуем отказ внутри страницы, не вызывая пользовательский код объекта.
     return await evaluatable.evaluate(
       async (fn, ...args) => {
         try {
           return JSON.stringify(await fn(...args));
         } catch (err) {
-          if (
-            err instanceof Error ||
-            (typeof err === 'object' &&
-              err !== null &&
-              'message' in err &&
-              typeof err.message === 'string')
-          ) {
+          if (err instanceof Error) {
             throw err;
           }
-          let message: string;
-          try {
-            message =
-              typeof err === 'object' && err !== null
-                ? JSON.stringify(err)
-                : String(err);
-          } catch {
-            message = String(err);
+          if (
+            err !== null &&
+            (typeof err === 'object' || typeof err === 'function')
+          ) {
+            let message = '[message unavailable]';
+            try {
+              const descriptor = Object.getOwnPropertyDescriptor(
+                err,
+                'message',
+              );
+              if (
+                descriptor &&
+                'value' in descriptor &&
+                typeof descriptor.value === 'string'
+              ) {
+                message = descriptor.value;
+              }
+            } catch {
+              // Даже Proxy не должен вытеснить исходный отказ.
+            }
+            throw new Error(message);
           }
-          throw new Error(message);
+          throw new Error(String(err));
         }
       },
       fn,
@@ -409,7 +404,7 @@ const getPageOrFrame = async (
   let pageOrFrame: Page | Frame;
   // We can't evaluate the element handle across frames
   if (frames.size > 1) {
-    throw safeToolError(
+    throw new Error(
       "Elements from different frames can't be evaluated together.",
     );
   } else {
@@ -426,12 +421,12 @@ const getWebWorker = async (
   const serviceWorker = context.getWorkerById(serviceWorkerId);
 
   if (!serviceWorker || serviceWorker.type !== 'service_worker') {
-    throw safeToolError('Service worker not found.');
+    throw new Error('Service worker not found.');
   }
 
   const worker = await serviceWorker.worker();
   if (!worker) {
-    throw safeToolError('Service worker target not found.');
+    throw new Error('Service worker target not found.');
   }
 
   return worker;

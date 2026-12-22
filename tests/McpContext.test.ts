@@ -1341,7 +1341,8 @@ describe('McpContext', () => {
                   error.message.includes(foreignSession.sessionId),
                   false,
                 );
-                assert.equal(error.cause, undefined);
+                assert.ok(error.cause instanceof OwnershipError);
+                assert.equal(error.cause.code, 'TAB_OWNED_BY_OTHER');
                 return true;
               },
             );
@@ -1470,7 +1471,7 @@ describe('McpContext', () => {
       });
     });
 
-    it('preserves the target and redacts navigation failures without retrying', async () => {
+    it('preserves the target and navigation cause without retrying', async () => {
       server.addHtmlRoute('/source', '<h1>Source</h1>');
       server.addHtmlRoute('/preview', '<h1>Preview</h1>');
       await withMcpContext(async (_response, context) => {
@@ -1481,15 +1482,12 @@ describe('McpContext', () => {
         let popup: Page | undefined;
         let navigate: sinon.SinonStub | undefined;
         let close: sinon.SinonSpy | undefined;
+        const failure = new Error(
+          'Navigation failed: net::ERR_CONNECTION_REFUSED',
+        );
         sinon.stub(browserContext, 'newPage').callsFake(async options => {
           popup = await newPage(options);
-          navigate = sinon
-            .stub(popup, 'goto')
-            .rejects(
-              new Error(
-                'Navigation failed https://user:password@preview.test/?token=secret',
-              ),
-            );
+          navigate = sinon.stub(popup, 'goto').rejects(failure);
           close = sinon.spy(popup, 'close');
           return popup;
         });
@@ -1508,7 +1506,7 @@ describe('McpContext', () => {
               assert.ok(error instanceof Error);
               assert.match(error.message, /uncertain.*page \d+/i);
               assert.equal(/secret|password/.test(error.message), false);
-              assert.equal(error.cause, undefined);
+              assert.equal(error.cause, failure);
               return true;
             },
           );
@@ -2931,6 +2929,44 @@ describe('McpContext', () => {
         'Should contain the temp root',
       );
     });
+  });
+
+  it('does not log configured root URIs or filesystem errors when a root cannot be resolved', async () => {
+    const taskRunner = new TaskRunner();
+    const getBrowser = sinon.stub<[], Promise<Browser>>();
+    const context = McpContext.create(
+      undefined,
+      {
+        config: createMockServerConfig({performanceCrux: false}),
+        heapSnapshotManager: new HeapSnapshotManager(taskRunner),
+        taskRunner,
+        tabOwnership: createMockTabOwnershipContext(),
+        getBrowser,
+      },
+      Locator,
+    );
+    const rootPath = path.resolve(os.homedir(), 'ROOT_URI_CANARY');
+    const targetPath = path.join(rootPath, 'document.txt');
+    const rootUri = pathToFileURL(rootPath).href;
+    context.setRoots([{uri: rootUri, name: 'workspace'}]);
+    const realpath = sinon.stub(fs, 'realpath').callThrough();
+    realpath.withArgs(targetPath).resolves(targetPath);
+    realpath.withArgs(rootPath).rejects(new Error('LOG_CANARY'));
+    const warn = sinon.stub(console, 'warn');
+    try {
+      await assert.rejects(context.validatePath(targetPath), /Access denied/);
+      const logOutput = warn
+        .getCalls()
+        .map(call => call.args.join(' '))
+        .join('\n');
+      assert.match(logOutput, /Could not resolve configured root/);
+      assert.doesNotMatch(logOutput, /LOG_CANARY|ROOT_URI_CANARY/);
+      sinon.assert.notCalled(getBrowser);
+    } finally {
+      warn.restore();
+      realpath.restore();
+      context.dispose();
+    }
   });
 
   it('validatePath allows paths within roots', async () => {

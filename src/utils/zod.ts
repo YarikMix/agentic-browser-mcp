@@ -4,7 +4,7 @@
 
 import {zod} from '../third_party/index.js';
 
-import {formatValidationIssue, safeToolError} from './errorHandling.js';
+import {formatToolDiagnostic} from './errorHandling.js';
 
 export function zodTransform<Input, Output>(
   transform: (arg: Input) => Output,
@@ -17,15 +17,18 @@ export function zodTransform<Input, Output>(
         for (const issue of error.issues) {
           ctx.addIssue({
             code: 'custom',
-            message: issue.message,
+            message:
+              issue.code === 'custom'
+                ? issue.message
+                : `${issue.code}: ${issue.message}`,
             path: issue.path,
-            params: {diagnostic: safeToolError(formatValidationIssue(issue))},
+            params: issue.code === 'custom' ? issue.params : undefined,
           });
         }
       } else {
         ctx.addIssue({
           code: 'custom',
-          message: error instanceof Error ? error.message : String(error),
+          message: formatToolDiagnostic(error, 'validation').message,
           params: {diagnostic: error},
         });
       }

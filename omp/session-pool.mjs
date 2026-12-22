@@ -22,6 +22,7 @@ import path from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 
 import {publicTools} from './catalog.mjs';
+import {formatThrownError} from './scenario.mjs';
 
 const native = {
   callTool,
@@ -49,15 +50,12 @@ const setupCodes = new Set([
   'BROWSER_BOOTSTRAP_FAILED',
 ]);
 const poolFailures = new WeakSet();
-const failure = (code, stage = 'pool') => {
-  let message =
-    code || 'Failure reason unavailable; bridge exception text withheld.';
+const setupFailures = new WeakSet();
+const setupDiagnostics = new WeakMap();
+const failure = (code, stage = 'pool', message = code) => {
   if (code === 'TAB_LIST_REQUIRED') {
     message =
       'TAB_LIST_REQUIRED: Call list_pages for a fresh page list before using page references.';
-  } else if (stage === 'bridge') {
-    message =
-      'Call outcome is unknown; a confirmed bridge response is unavailable. Exception text withheld.';
   }
   const result = {
     isError: true,
@@ -77,8 +75,13 @@ const failure = (code, stage = 'pool') => {
   poolFailures.add(result);
   return result;
 };
-const fail = code => {
-  throw Object.assign(new Error(code), {code});
+const fail = (code, diagnostic) => {
+  const error = Object.assign(new Error(code), {code});
+  setupFailures.add(error);
+  if (diagnostic) {
+    setupDiagnostics.set(error, diagnostic);
+  }
+  throw error;
 };
 const object = value =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -223,19 +226,31 @@ async function confirmCookieDeletion(params, callContext, signal) {
   }
 }
 
-function setupValue(result) {
+function setupValue(result, bootstrap = false) {
   if (result.isError) {
-    for (const part of result.content ?? []) {
-      if (part.type !== 'text') {
-        continue;
+    const code = result.structuredContent?.errorCode;
+    let message;
+    if (!bootstrap) {
+      message = sourceDiagnostic(result.structuredContent?.diagnostic)?.message;
+      if (
+        !message &&
+        typeof result.structuredContent?.errorMessage === 'string'
+      ) {
+        message = result.structuredContent.errorMessage;
       }
-      for (const code of setupCodes) {
-        if (part.text.includes(code)) {
-          fail(code);
-        }
+      if (!message) {
+        message = result.content
+          ?.filter(
+            part => part.type === 'text' && typeof part.text === 'string',
+          )
+          .map(part => part.text)
+          .join('\n');
       }
     }
-    fail('BROWSER_BOOTSTRAP_FAILED');
+    fail(
+      setupCodes.has(code) ? code : 'BROWSER_BOOTSTRAP_FAILED',
+      message && formatThrownError(message),
+    );
   }
   if (object(result.structuredContent)) {
     const value = result.structuredContent;
@@ -536,29 +551,19 @@ function sourceDiagnostic(value) {
   }
   const stage = Object.getOwnPropertyDescriptor(value, 'stage')?.value;
   const message = Object.getOwnPropertyDescriptor(value, 'message')?.value;
-  if (
-    typeof stage !== 'string' ||
-    !/^[a-z][a-z0-9_-]{0,63}$/.test(stage) ||
-    typeof message !== 'string' ||
-    !message.trim()
-  ) {
+  if (typeof message !== 'string' || !message.trim()) {
     return;
   }
-  const clean = message
-    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
-    .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '');
-  let count = 0;
-  for (const part of new Intl.Segmenter(undefined, {
-    granularity: 'grapheme',
-  }).segment(clean)) {
-    if (++count === 1024) {
-      return {stage, message: clean.slice(0, part.index) + '…'};
-    }
-  }
-  return {stage, message: clean};
+  return {
+    stage:
+      typeof stage === 'string' && /^[a-z][a-z0-9_-]{0,63}$/.test(stage)
+        ? stage
+        : 'tool',
+    message: formatThrownError(message),
+  };
 }
 
-function safeFailure(tool, code, trusted, source) {
+function safeFailure(tool, code, trusted, result) {
   let allowed = false;
   if (code === 'INTERACTION_TIMEOUT') {
     allowed = uidInputTools.includes(tool) || rawInputTools.includes(tool);
@@ -590,11 +595,29 @@ function safeFailure(tool, code, trusted, source) {
       (!uidInputTools.includes(tool) && !rawInputTools.includes(tool)))
       ? code
       : undefined;
-  const diagnostic = sourceDiagnostic(source) ?? {
-    stage: 'tool',
-    message:
-      'Failure reason unavailable; the server supplied no safe diagnostic.',
-  };
+  const data = result.details?.structuredContent;
+  let diagnostic = sourceDiagnostic(data?.diagnostic);
+  if (!diagnostic) {
+    let message = data?.errorMessage;
+    if (typeof message !== 'string' || !message.trim()) {
+      const blocks = result.details?.rawContent ?? result.content;
+      message = Array.isArray(blocks)
+        ? blocks
+            .filter(
+              part => part?.type === 'text' && typeof part.text === 'string',
+            )
+            .map(part => part.text)
+            .join('\n')
+        : undefined;
+    }
+    diagnostic = {
+      stage: 'tool',
+      message: formatThrownError(
+        message ||
+          'Failure reason unavailable; the call returned no error diagnostic.',
+      ),
+    };
+  }
   let message = `${tool} (${diagnostic.stage}): ${diagnostic.message}`;
   if (hint) {
     message += `\nHint: ${hint}`;
@@ -666,7 +689,7 @@ export class BrowserSessionPool {
         toolName,
         result.details?.structuredContent?.errorCode,
         poolFailures.has(result),
-        result.details?.structuredContent?.diagnostic,
+        result,
       );
       result = {
         isError: true,
@@ -872,6 +895,7 @@ export class BrowserSessionPool {
           },
           {signal: entry.controller.signal},
         ),
+        true,
       );
       if (
         Object.keys(result).sort().join(',') !== 'sessionId,status' ||
@@ -884,8 +908,14 @@ export class BrowserSessionPool {
         fail('BROWSER_BOOTSTRAP_FAILED');
       }
     } catch (error) {
-      this.#invalidate(entry, error);
-      throw error;
+      const reason = setupFailures.has(error)
+        ? error
+        : Object.assign(new Error('BROWSER_BOOTSTRAP_FAILED'), {
+            code: 'BROWSER_BOOTSTRAP_FAILED',
+          });
+      setupFailures.add(reason);
+      this.#invalidate(entry, reason);
+      throw reason;
     } finally {
       entry.bootstrapSettled = true;
       if (!entry.alive) {
@@ -1127,17 +1157,22 @@ export class BrowserSessionPool {
         if (!entry.alive || !entry.connection.transport.connected) {
           this.#invalidate(entry);
         }
-        return resultFor(failure('BROWSER_CALL_UNCERTAIN', 'bridge'));
+        return resultFor(
+          failure('BROWSER_CALL_UNCERTAIN', 'bridge', formatThrownError(error)),
+        );
       }
       const reason = entry?.controller.signal.aborted
         ? entry.controller.signal.reason
         : error;
       return resultFor(
         failure(
-          setupCodes.has(reason?.code)
+          setupFailures.has(reason) && setupCodes.has(reason.code)
             ? reason.code
             : 'BROWSER_BOOTSTRAP_FAILED',
           'setup',
+          setupFailures.has(reason)
+            ? setupDiagnostics.get(reason)
+            : formatThrownError(reason),
         ),
       );
     } finally {

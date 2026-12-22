@@ -39,8 +39,9 @@ import {
 import {ToolHandler} from '../src/ToolHandler.js';
 import {ToolCategory} from '../src/tools/categories.js';
 import type {ToolDefinition} from '../src/tools/ToolDefinition.js';
-import {safeToolError} from '../src/utils/errorHandling.js';
+import {formatValidationIssue} from '../src/utils/errorHandling.js';
 import {saveLogsToFile} from '../src/utils/logger.js';
+import {zodTransform} from '../src/utils/zod.js';
 
 import {
   createMockDialog,
@@ -289,7 +290,7 @@ describe('McpServer', () => {
     const result = await server.callTool('list_pages', {});
     assert.equal(result.isError, true);
     assert.deepStrictEqual(result.content, [
-      {type: 'text', text: 'MCP server is closed'},
+      {type: 'text', text: 'Error: MCP server is closed'},
     ]);
     sinon.assert.notCalled(createContext);
     sinon.assert.notCalled(context.dispose);
@@ -308,7 +309,7 @@ describe('McpServer', () => {
     const result = await callPromise;
     assert.equal(result.isError, true);
     assert.deepStrictEqual(result.content, [
-      {type: 'text', text: 'MCP server is closed'},
+      {type: 'text', text: 'Error: MCP server is closed'},
     ]);
     await closePromise;
     sinon.assert.calledOnceWithExactly(
@@ -347,10 +348,13 @@ describe('McpServer', () => {
       const text = JSON.stringify(result);
       assert.match(text, /connection/);
       if (forged) {
-        assert.match(text, /untrusted message withheld/);
-        assert.doesNotMatch(text, /AGENT_CHROME_TIMEOUT/);
+        assert.match(text, /Error: AGENT_CHROME_TIMEOUT/);
+        assert.equal(
+          Reflect.get(result.structuredContent ?? {}, 'errorCode'),
+          undefined,
+        );
       } else {
-        assert.match(text, /AGENT_CHROME_TIMEOUT: /);
+        assert.match(text, /Error: AGENT_CHROME_TIMEOUT/);
         assert.doesNotMatch(
           text,
           /PRIVATE|Users|devtools\/browser|untrusted message withheld/,
@@ -477,7 +481,7 @@ describe('McpServer', () => {
     const createContext = sinon
       .stub(McpContext, 'create')
       .onFirstCall()
-      .throws(safeToolError('context init failed'))
+      .throws(new Error('context init failed'))
       .onSecondCall()
       .returns(context);
     const {server, config} = await createTestServer([], {mockContext: false});
@@ -485,7 +489,7 @@ describe('McpServer', () => {
     const failed = await server.callTool('list_pages', {});
     assert.equal(failed.isError, true);
     assert.deepStrictEqual(failed.content, [
-      {type: 'text', text: 'context init failed'},
+      {type: 'text', text: 'Error: context init failed'},
     ]);
     const result = await server.callTool('list_pages', {});
 
@@ -585,9 +589,38 @@ describe('McpServer', () => {
       assert.strictEqual(firstBlock.type, 'text');
       assert.match(
         firstBlock.text,
-        /^Input validation error: Invalid arguments for tool navigate_page:/,
+        /^Error: Input validation error: Invalid arguments for tool navigate_page:/,
       );
       sinon.assert.notCalled(browserManager.ensureBrowser);
+    });
+
+    it('preserves each validation rule, path and own diagnostic without the parent error', () => {
+      const cause = new TypeError('validation inner', {
+        cause: new Error('last-cause'),
+      });
+      const input = zod.object({
+        count: zod.number().positive(),
+        note: zod.string().refine(() => false, {
+          message: 'note rejected',
+          params: {diagnostic: cause},
+        }),
+      });
+      const schema = zod.object({
+        value: zod
+          .unknown()
+          .transform(zodTransform(value => input.parse(value))),
+      });
+      const parsed = schema.safeParse({value: {count: 0, note: 'value'}});
+      if (parsed.success) {
+        assert.fail('Invalid input must fail validation');
+      }
+      const message = parsed.error.issues.map(formatValidationIssue).join('\n');
+      assert.match(message, /\/value\/count: custom: too_small:/);
+      assert.match(
+        message,
+        /\/value\/note: custom: note rejected\nCause: TypeError: validation inner\nCause: Error: last-cause/,
+      );
+      assert.doesNotMatch(message, /ZodError:|\[message unavailable\]/);
     });
 
     it('returns a validation error when transform validation fails', async () => {
@@ -595,19 +628,16 @@ describe('McpServer', () => {
       const cases: Array<[Record<string, unknown>, RegExp]> = [
         [
           {pageId: 1, geolocation: '0x0'},
-          /geolocation: custom: Invalid geolocation "\[value withheld\]"\. Expected '<latitude>,<longitude>'/,
+          /geolocation: custom: [\s\S]*Invalid geolocation "0x0"\. Expected '<latitude>,<longitude>'/,
         ],
         [
           {pageId: 1, geolocation: 'abc,11.5'},
-          /geolocation\/latitude: custom: .*invalid_format: expected regex format/,
+          /geolocation[\s\S]*latitude[\s\S]*invalid_format: Expected a number/,
         ],
-        [
-          {pageId: 1, viewport: '0x0'},
-          /viewport\/width: custom: .*too_small: minimum 0/,
-        ],
+        [{pageId: 1, viewport: '0x0'}, /viewport[\s\S]*width[\s\S]*too_small/],
         [
           {pageId: 1, viewport: '1280.5x720'},
-          /viewport\/width: custom: .*invalid_format: expected regex format/,
+          /viewport[\s\S]*width[\s\S]*invalid_format: Expected an integer/,
         ],
         [
           {pageId: 1, viewport: '1280x720,bogus'},
@@ -615,7 +645,7 @@ describe('McpServer', () => {
         ],
         [
           {pageId: 1, extraHttpHeaders: 'notjson'},
-          /extraHttpHeaders: custom: Invalid JSON for headers/,
+          /extraHttpHeaders: custom: [\s\S]*Invalid JSON for headers/,
         ],
       ];
 
@@ -628,10 +658,9 @@ describe('McpServer', () => {
         assert.strictEqual(firstBlock.type, 'text');
         assert.match(
           firstBlock.text,
-          /^Input validation error: Invalid arguments for tool emulate:/,
+          /^Error: Input validation error: Invalid arguments for tool emulate:/,
         );
         assert.match(firstBlock.text, expectedPattern);
-        assert.doesNotMatch(firstBlock.text, /0x0|abc,11|bogus|notjson/);
       }
       sinon.assert.notCalled(browserManager.ensureBrowser);
     });
@@ -947,7 +976,7 @@ describe('McpServer', () => {
           assert.equal(invalid.isError, true);
           const block = invalid.content[0];
           assert.strictEqual(block.type, 'text');
-          assert.match(block.text, /^Input validation error:/);
+          assert.match(block.text, /^Error: Input validation error:/);
           await server.callTool(name, params);
         }
 
@@ -1086,7 +1115,7 @@ describe('McpServer', () => {
     it('reports a core ownership rejection through the existing response pipeline', async () => {
       const {server, context} = await createTestServer();
       context.clearNetworkOverrides.rejects(
-        safeToolError('Page is not owned by this MCP context'),
+        new Error('Page is not owned by this MCP context'),
       );
 
       const result = await server.callTool('clear_network_overrides', {
@@ -1141,7 +1170,10 @@ describe('McpServer', () => {
       for (const {name, params} of inputs) {
         assert.ok(!names.includes(name));
         assert.deepEqual((await server.callTool(name, params)).content, [
-          {type: 'text', text: `Tool ${name} is not available with --slim.`},
+          {
+            type: 'text',
+            text: `Error: Tool ${name} is not available with --slim.`,
+          },
         ]);
       }
       sinon.assert.notCalled(browserManager.ensureBrowser);
@@ -1157,7 +1189,10 @@ describe('McpServer', () => {
 
       assert.strictEqual(result.isError, true);
       assert.deepStrictEqual(result.content, [
-        {type: 'text', text: 'Tool navigate is only available with --slim.'},
+        {
+          type: 'text',
+          text: 'Error: Tool navigate is only available with --slim.',
+        },
       ]);
     });
 
@@ -1170,7 +1205,7 @@ describe('McpServer', () => {
       assert.deepStrictEqual(result.content, [
         {
           type: 'text',
-          text: 'Tool list_pages is not available with --slim.',
+          text: 'Error: Tool list_pages is not available with --slim.',
         },
       ]);
     });
@@ -1478,7 +1513,7 @@ describe('McpServer', () => {
         assert.strictEqual(firstBlock.type, 'text');
         assert.match(
           firstBlock.text,
-          /^Input validation error: Invalid arguments for tool list_console_messages: .*pageId/,
+          /^Error: Input validation error: Invalid arguments for tool list_console_messages: .*pageId/,
         );
       } finally {
         await client.close();
@@ -1692,7 +1727,7 @@ describe('McpServer', () => {
       sinon.assert.calledOnceWithExactly(disposeStub);
       sinon.assert.calledOnceWithExactly(
         consoleError,
-        `Failed to watch ${configFile.path}: watch limit reached`,
+        `Failed to watch ${configFile.path}`,
       );
     });
 
@@ -1813,7 +1848,7 @@ describe('McpServer', () => {
 
       assert.strictEqual(watched.config.resolved.memoryDebugging, true);
       sinon.assert.notCalled(watched.context.onConfigChanged);
-      const expectedError = `Keeping the previous configuration, failed to reload ${configFile.path}: Invalid JSON config file: Config must be a JSON object`;
+      const expectedError = `Keeping the previous configuration, failed to reload ${configFile.path}`;
       sinon.assert.calledOnceWithExactly(consoleError, expectedError);
       sinon.assert.calledOnceWithMatch(
         watched.logStream.write,
@@ -1833,7 +1868,7 @@ describe('McpServer', () => {
 
       assert.strictEqual(watched.config.resolved.categoryPwa, undefined);
       sinon.assert.notCalled(watched.context.onConfigChanged);
-      const expectedError = `Keeping the previous configuration, failed to reload ${configFile.path}: Arguments categoryPwa and browserUrl are mutually exclusive`;
+      const expectedError = `Keeping the previous configuration, failed to reload ${configFile.path}`;
       sinon.assert.calledOnceWithExactly(consoleError, expectedError);
       sinon.assert.calledOnceWithMatch(
         watched.logStream.write,

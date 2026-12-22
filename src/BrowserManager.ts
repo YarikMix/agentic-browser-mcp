@@ -27,10 +27,7 @@ import type {
 } from './third_party/browser.js';
 import {loadBrowser, Mutex} from './third_party/index.js';
 import {
-  safeDiagnostic,
   markToolError,
-  safeToolError,
-  toolError,
   devToolsActivePortPermissionError,
 } from './utils/errorHandling.js';
 import {
@@ -229,12 +226,9 @@ export class BrowserManager {
       'container, create an unprivileged user in the image and switch to it with ' +
       "USER. For the setup that Chrome's sandbox needs, see " +
       'https://pptr.dev/troubleshooting#setting-up-chrome-linux-sandbox.';
-    return markToolError(
-      new Error(`Chrome failed to start: ${launchMessage}\n\n${advice}`, {
-        cause: error,
-      }),
-      safeDiagnostic`Chrome failed to start: ${launchMessage}\n\n` + advice,
-    );
+    return new Error(`Chrome failed to start: ${launchMessage}\n\n${advice}`, {
+      cause: error,
+    });
   }
 
   /**
@@ -259,12 +253,9 @@ export class BrowserManager {
       'No X server is available to show a headed Chrome window. Start ' +
       'chrome-devtools-mcp with --headless, set DISPLAY to a running X ' +
       'server, or run chrome-devtools-mcp under xvfb-run.';
-    return markToolError(
-      new Error(`Chrome failed to start: ${launchMessage}\n\n${advice}`, {
-        cause: error,
-      }),
-      safeDiagnostic`Chrome failed to start: ${launchMessage}\n\n` + advice,
-    );
+    return new Error(`Chrome failed to start: ${launchMessage}\n\n${advice}`, {
+      cause: error,
+    });
   }
 
   /** Uses the caller's monotonic deadline for a new WebSocket handshake. */
@@ -292,7 +283,7 @@ export class BrowserManager {
     signal?: AbortSignal,
   ): Promise<Browser> {
     if (this.#closingCount > 0) {
-      throw safeToolError('Browser was closed while initializing.');
+      throw new Error('Browser was closed while initializing.');
     }
     // Captured before acquiring #mutex, not after: a caller queued here can
     // have its own timeout fire (abandonPendingAttempt()) while it's still
@@ -302,15 +293,13 @@ export class BrowserManager {
     const attempt = this.#browserAttempt;
     using guard = await this.#mutex.acquire();
     if (this.#closingCount > 0) {
-      throw safeToolError('Browser was closed while initializing.');
+      throw new Error('Browser was closed while initializing.');
     }
     if (this.#browserAttempt !== attempt) {
       // Abandoned while queued for the lock — #browser was never touched by
       // this call, so bail immediately without #closeBrowser(), which could
       // otherwise tear down a different, still-current attempt's browser.
-      throw safeToolError(
-        'Connection attempt was abandoned before it completed.',
-      );
+      throw new Error('Connection attempt was abandoned before it completed.');
     }
     if (!this.#browser?.connected) {
       await this.#initBrowser(
@@ -332,7 +321,7 @@ export class BrowserManager {
           ? 'Browser was closed while initializing.'
           : 'Connection attempt was abandoned before it completed.';
       await this.#closeBrowser();
-      throw safeToolError(reason);
+      throw new Error(reason);
     }
     return this.#browser;
   }
@@ -491,14 +480,11 @@ export class BrowserManager {
         error instanceof Error &&
         error.message.includes('The browser is already running')
       ) {
-        throw markToolError(
-          new Error(
-            `The browser is already running for ${userDataDir}. Use --isolated to run multiple browser instances.`,
-            {
-              cause: error,
-            },
-          ),
-          safeDiagnostic`The browser is already running for ${userDataDir}. Use --isolated to run multiple browser instances.`,
+        throw new Error(
+          `The browser is already running for ${userDataDir}. Use --isolated to run multiple browser instances.`,
+          {
+            cause: error,
+          },
         );
       }
       if (error instanceof Error) {
@@ -570,7 +556,10 @@ export class BrowserManager {
       } catch (error) {
         const diagnostic = getAgentChromeDiagnostic(error);
         if (error instanceof Error && diagnostic !== undefined) {
-          markToolError(error, diagnostic);
+          throw markToolError(
+            new Error(diagnostic, {cause: error}),
+            error.message,
+          );
         }
         throw error;
       }
@@ -594,11 +583,13 @@ export class BrowserManager {
               return !!line;
             });
           if (!rawPort || !rawPath) {
-            throw toolError`Invalid DevToolsActivePort '${fileContent}' found`;
+            throw new Error(
+              `Invalid DevToolsActivePort '${fileContent}' found`,
+            );
           }
           const port = parseInt(rawPort, 10);
           if (isNaN(port) || port <= 0 || port > 65535) {
-            throw toolError`Invalid port '${rawPort}' found`;
+            throw new Error(`Invalid port '${rawPort}' found`);
           }
           const browserWSEndpoint = `ws://127.0.0.1:${port}${rawPath}`;
           connectOptions.browserWSEndpoint = browserWSEndpoint;
@@ -610,27 +601,22 @@ export class BrowserManager {
           if (permissionError) {
             throw permissionError;
           }
-          throw markToolError(
-            new Error(
-              `Could not connect to Chrome in ${userDataDir}. Check if Chrome is running and remote debugging is enabled by going to chrome://inspect/#remote-debugging.`,
-              {
-                cause: error,
-              },
-            ),
-            safeDiagnostic`Could not connect to Chrome in ${userDataDir}. Check if Chrome is running and remote debugging is enabled by going to chrome://inspect/#remote-debugging.`,
+          throw new Error(
+            `Could not connect to Chrome in ${userDataDir}. Check if Chrome is running and remote debugging is enabled by going to chrome://inspect/#remote-debugging.`,
+            {
+              cause: error,
+            },
           );
         }
       } else {
         if (!channel) {
-          throw safeToolError(
-            'Channel must be provided if userDataDir is missing',
-          );
+          throw new Error('Channel must be provided if userDataDir is missing');
         }
         connectOptions.channel =
           channel === 'stable' ? 'chrome' : `chrome-${channel}`;
       }
     } else {
-      throw safeToolError(
+      throw new Error(
         'Either browserURL, wsEndpoint, channel or userDataDir must be provided',
       );
     }
@@ -645,14 +631,18 @@ export class BrowserManager {
     if (nativeAgent) {
       if (isAborted()) {
         throw markToolError(
-          new Error('AGENT_CHROME_CANCELLED'),
-          `AGENT_CHROME_CANCELLED: ${agentChromeConnectionExplanations.CANCELLED}`,
+          new Error(
+            `AGENT_CHROME_CANCELLED: ${agentChromeConnectionExplanations.CANCELLED}`,
+          ),
+          'AGENT_CHROME_CANCELLED',
         );
       }
       if (performance.now() >= deadline) {
         throw markToolError(
-          new Error('AGENT_CHROME_TIMEOUT'),
-          `AGENT_CHROME_TIMEOUT: ${agentChromeConnectionExplanations.TIMEOUT}`,
+          new Error(
+            `AGENT_CHROME_TIMEOUT: ${agentChromeConnectionExplanations.TIMEOUT}`,
+          ),
+          'AGENT_CHROME_TIMEOUT',
         );
       }
     }
@@ -667,7 +657,7 @@ export class BrowserManager {
             get handshakeTimeout() {
               const remaining = deadline - performance.now();
               if (remaining <= 0) {
-                throw safeToolError(
+                throw new Error(
                   'Browser connection timed out before starting the WebSocket handshake.',
                 );
               }
@@ -687,8 +677,11 @@ export class BrowserManager {
     } catch (err) {
       if (nativeAgent) {
         throw markToolError(
-          new Error('AGENT_CHROME_CONNECT_FAILED'),
-          `AGENT_CHROME_CONNECT_FAILED: ${agentChromeConnectionExplanations.CONNECT_FAILED}`,
+          new Error(
+            `AGENT_CHROME_CONNECT_FAILED: ${agentChromeConnectionExplanations.CONNECT_FAILED}`,
+            {cause: err},
+          ),
+          'AGENT_CHROME_CONNECT_FAILED',
         );
       }
       const permissionError = devToolsActivePortPermissionError(err);
@@ -698,7 +691,7 @@ export class BrowserManager {
       const message = autoConnect
         ? 'Could not connect to Chrome. Check if Chrome is running and remote debugging is enabled by going to chrome://inspect/#remote-debugging.'
         : 'Could not connect to Chrome. Check if Chrome is running.';
-      throw safeToolError(message, {cause: err});
+      throw new Error(message, {cause: err});
     }
   }
 
@@ -765,8 +758,8 @@ export class BrowserManager {
     if (mode === 'launched') {
       void this.#closeLaunchedBrowser(browser);
     } else {
-      void browser.disconnect().catch(err => {
-        logger?.('Failed to disconnect forgotten browser', err);
+      void browser.disconnect().catch(() => {
+        logger?.('Failed to disconnect forgotten browser');
       });
     }
   }
@@ -795,14 +788,14 @@ export class BrowserManager {
         browser.close(),
         new Promise<never>((_, reject) => {
           timer = setTimeout(
-            () => reject(safeToolError('Timed out closing browser')),
+            () => reject(new Error('Timed out closing browser')),
             5_000,
           );
           timer.unref?.();
         }),
       ]);
-    } catch (err) {
-      logger?.('Failed to close browser', err);
+    } catch {
+      logger?.('Failed to close browser');
       browser.process()?.kill('SIGKILL');
     } finally {
       clearTimeout(timer);
@@ -821,8 +814,8 @@ export class BrowserManager {
       await this.#closeLaunchedBrowser(browser);
       return;
     }
-    await browser.disconnect().catch(err => {
-      logger?.('Failed to disconnect from browser', err);
+    await browser.disconnect().catch(() => {
+      logger?.('Failed to disconnect from browser');
     });
   }
 
@@ -844,8 +837,8 @@ export class BrowserManager {
   }
 
   [Symbol.dispose](): void {
-    this.close().catch(err => {
-      logger?.('Failed to dispose BrowserManager', err);
+    this.close().catch(() => {
+      logger?.('Failed to dispose BrowserManager');
     });
   }
 

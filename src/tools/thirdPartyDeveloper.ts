@@ -3,12 +3,6 @@
 // found in the LICENSE file.
 
 import {zod, ajv, type JSONSchema7} from '../third_party/index.js';
-import {
-  diagnosticIdentifier,
-  diagnosticPath,
-  safeDiagnostic,
-  safeToolError,
-} from '../utils/errorHandling.js';
 import {zodTransform} from '../utils/zod.js';
 
 import {ToolCategory} from './categories.js';
@@ -83,41 +77,17 @@ third-party developer tools with additional functionality.`,
 function validationDetails(errors: typeof ajv.prototype.errors): string {
   return (
     (errors ?? [])
-      .slice(0, 10)
       .map(error => {
-        let detail = safeDiagnostic`${diagnosticIdentifier(error.keyword)} at ${diagnosticPath(error.schemaPath)} (input ${diagnosticPath(error.instancePath)})`;
+        let detail = `${error.keyword} at ${error.schemaPath} (input ${error.instancePath})`;
         if (error.keyword === 'required') {
-          detail += safeDiagnostic`: missing property ${diagnosticIdentifier(error.params.missingProperty)}`;
+          detail += `: missing property ${error.params.missingProperty}`;
         } else if (error.keyword === 'additionalProperties') {
-          detail += safeDiagnostic`: additional property ${diagnosticIdentifier(error.params.additionalProperty)}`;
+          detail += `: additional property ${error.params.additionalProperty}`;
         }
-        return detail;
+        return error.message ? `${detail}: ${error.message}` : detail;
       })
       .join(', ') || 'Validation failed; rule details unavailable.'
   );
-}
-
-function schemaCompilationDetails(error: unknown): string {
-  const message =
-    error !== null && typeof error === 'object'
-      ? Object.getOwnPropertyDescriptor(error, 'message')?.value
-      : undefined;
-  if (typeof message === 'string') {
-    const required =
-      /^strict mode: required property "([^"\r\n]*)" is not defined at "([^"\r\n]*)" \(strictRequired\)$/.exec(
-        message,
-      );
-    if (required) {
-      return safeDiagnostic`strict mode: required property "${diagnosticIdentifier(required[1])}" is not defined at "${diagnosticPath(required[2])}" (strictRequired)`;
-    }
-    const keyword = /^strict mode: unknown keyword: "([^"\r\n]*)"$/.exec(
-      message,
-    );
-    if (keyword) {
-      return safeDiagnostic`strict mode: unknown keyword: "${diagnosticIdentifier(keyword[1])}"`;
-    }
-  }
-  return 'Schema compilation failed; untrusted schema details withheld.';
 }
 
 export const executeThirdPartyDeveloperTool: PageToolFactory = definePageTool(
@@ -156,9 +126,7 @@ export const executeThirdPartyDeveloperTool: PageToolFactory = definePageTool(
         }
       }
       if (!tool) {
-        throw safeToolError(
-          safeDiagnostic`Tool ${diagnosticIdentifier(toolName)} not found`,
-        );
+        throw new Error(`Tool ${toolName} not found`);
       }
       // The schema comes from the inspected page, so the page must not choose
       // the meta-schema: check the schema against the fixed draft-07
@@ -179,8 +147,8 @@ export const executeThirdPartyDeveloperTool: PageToolFactory = definePageTool(
       // This also rejects a schema that is not an object or boolean, and a
       // `$schema` that is not a string.
       if (!ajvInstance.validate(DRAFT_07_META_SCHEMA, tool.inputSchema)) {
-        throw safeToolError(
-          `Invalid input schema for tool ${safeDiagnostic`${diagnosticIdentifier(toolName)}`}: ${validationDetails(ajvInstance.errors)}`,
+        throw new Error(
+          `Invalid input schema for tool ${toolName}: ${validationDetails(ajvInstance.errors)}`,
         );
       }
       const schemaVersion = tool.inputSchema.$schema;
@@ -188,23 +156,22 @@ export const executeThirdPartyDeveloperTool: PageToolFactory = definePageTool(
         schemaVersion !== undefined &&
         schemaVersion.replace(/#$/, '') !== DRAFT_07_META_SCHEMA
       ) {
-        throw safeToolError(
-          safeDiagnostic`Invalid input schema for tool ${diagnosticIdentifier(toolName)}: unsupported $schema ${schemaVersion}`,
+        throw new Error(
+          `Invalid input schema for tool ${toolName}: unsupported $schema ${schemaVersion}`,
         );
       }
       let validate;
       try {
         validate = ajvInstance.compile(tool.inputSchema);
       } catch (error) {
-        throw safeToolError(
-          `Invalid input schema for tool ${safeDiagnostic`${diagnosticIdentifier(toolName)}`}: ${schemaCompilationDetails(error)}`,
-          {cause: error},
-        );
+        throw new Error(`Invalid input schema for tool ${toolName}`, {
+          cause: error,
+        });
       }
       const valid = validate(params);
       if (!valid) {
-        throw safeToolError(
-          `Invalid parameters for tool ${safeDiagnostic`${diagnosticIdentifier(toolName)}`}: ${validationDetails(validate.errors)}`,
+        throw new Error(
+          `Invalid parameters for tool ${toolName}: ${validationDetails(validate.errors)}`,
         );
       }
 

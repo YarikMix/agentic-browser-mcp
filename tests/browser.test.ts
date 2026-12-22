@@ -16,7 +16,10 @@ import sinon from 'sinon';
 import {ensureAgentChrome} from '../src/agentChrome/startup.mjs';
 import {BrowserManager} from '../src/BrowserManager.js';
 import {puppeteer, type Browser} from '../src/third_party/browser.js';
-import {formatToolDiagnostic} from '../src/utils/errorHandling.js';
+import {
+  formatToolDiagnostic,
+  getToolErrorCode,
+} from '../src/utils/errorHandling.js';
 import {flushLogs, saveLogsToFile} from '../src/utils/logger.js';
 import {raceWithSignal} from '../src/utils/raceWithSignal.js';
 
@@ -114,7 +117,7 @@ describe('browser', () => {
 
   describe('BrowserManager', () => {
     for (const forged of [false, true]) {
-      it(`only exposes a startup refusal with verified provenance (forged=${forged})`, async () => {
+      it(`exposes startup text without trusting forged codes (forged=${forged})`, async () => {
         sinon.stub(os, 'platform').returns('darwin');
         const connect = sinon.stub(puppeteer, 'connect');
         const manager = new BrowserManager(
@@ -133,10 +136,14 @@ describe('browser', () => {
           const diagnostic = formatToolDiagnostic(error, 'connection');
           assert.equal(diagnostic.stage, 'connection');
           if (forged) {
-            assert.match(diagnostic.message, /untrusted message withheld/);
-            assert.doesNotMatch(diagnostic.message, /AGENT_CHROME_TIMEOUT/);
+            assert.equal(diagnostic.message, 'Error: AGENT_CHROME_TIMEOUT');
+            assert.equal(getToolErrorCode(error), undefined);
           } else {
-            assert.match(diagnostic.message, /^AGENT_CHROME_TIMEOUT: .+/);
+            assert.match(
+              diagnostic.message,
+              /^Error: AGENT_CHROME_TIMEOUT: .+/,
+            );
+            assert.equal(getToolErrorCode(error), 'AGENT_CHROME_TIMEOUT');
             assert.doesNotMatch(
               diagnostic.message,
               /PRIVATE|Users|devtools\/browser|untrusted message withheld/,
@@ -168,10 +175,10 @@ describe('browser', () => {
       );
       await assert.rejects(manager.ensureBrowser(now + 1000), error => {
         assert.ok(error instanceof Error);
-        assert.equal(error.message, 'AGENT_CHROME_TIMEOUT');
+        assert.match(error.message, /^AGENT_CHROME_TIMEOUT: /);
         assert.match(
           formatToolDiagnostic(error, 'connection').message,
-          /^AGENT_CHROME_TIMEOUT: .+/,
+          /^Error: AGENT_CHROME_TIMEOUT: .+/,
         );
         return true;
       });
@@ -206,7 +213,7 @@ describe('browser', () => {
       sinon.assert.notCalled(browser.close);
     });
 
-    it('does not expose the verified WS in connect logs or nested errors and never retries it', async () => {
+    it('preserves the native connect cause without logging or retrying it', async () => {
       sinon.stub(os, 'platform').returns('darwin');
       using dir = createTempDir('native-log-');
       const logPath = path.join(dir.path, 'connect.log');
@@ -226,9 +233,10 @@ describe('browser', () => {
           manager.ensureBrowser(),
           error =>
             error instanceof Error &&
-            error.message === 'AGENT_CHROME_CONNECT_FAILED' &&
-            error.cause === undefined &&
-            /^AGENT_CHROME_CONNECT_FAILED: .+/.test(
+            error.message.startsWith('AGENT_CHROME_CONNECT_FAILED: ') &&
+            error.cause instanceof Error &&
+            error.cause.message === endpoint &&
+            /^Error: AGENT_CHROME_CONNECT_FAILED: .+/.test(
               formatToolDiagnostic(error, 'connection').message,
             ),
         );
@@ -260,7 +268,7 @@ describe('browser', () => {
           manager.ensureBrowser(performance.now() + 1000, controller.signal),
           error => {
             assert.ok(error instanceof Error);
-            assert.equal(error.message, 'AGENT_CHROME_CANCELLED');
+            assert.match(error.message, /^AGENT_CHROME_CANCELLED: /);
             return true;
           },
         );
@@ -1522,7 +1530,7 @@ describe('browser', () => {
       assert.strictEqual(error.cause, targetClosed);
     });
 
-    it('retains the known root sandbox reason and advice in safe diagnostics', () => {
+    it('retains the known root sandbox reason and advice with original diagnostics', () => {
       const error = BrowserManager.rootSandboxLaunchError(
         new Error('SECRET_LAUNCH_COOKIE'),
         [],
@@ -1534,7 +1542,7 @@ describe('browser', () => {
       assert.match(diagnostic.message, /non-root user/);
       assert.match(diagnostic.message, /unprivileged user/);
       assert.match(diagnostic.message, /sandbox needs/);
-      assert.doesNotMatch(JSON.stringify(diagnostic), /SECRET_/);
+      assert.match(diagnostic.message, /Cause: Error: .*SECRET_LAUNCH_COOKIE/);
     });
 
     it('does not explain failures when not running as root', () => {
@@ -1605,7 +1613,7 @@ describe('browser', () => {
       assert.strictEqual(error.cause, missingXServer);
     });
 
-    it('retains the known missing display reason and advice in safe diagnostics', () => {
+    it('retains the known missing display reason and advice with original diagnostics', () => {
       const error = BrowserManager.missingDisplayLaunchError(
         new Error('Missing X server SECRET_LAUNCH_COOKIE'),
         false,
@@ -1616,7 +1624,7 @@ describe('browser', () => {
       assert.match(diagnostic.message, /--headless/);
       assert.match(diagnostic.message, /DISPLAY/);
       assert.match(diagnostic.message, /xvfb-run/);
-      assert.doesNotMatch(JSON.stringify(diagnostic), /SECRET_/);
+      assert.match(diagnostic.message, /Cause: Error: .*SECRET_LAUNCH_COOKIE/);
     });
 
     it('does not explain failures in headless mode', () => {

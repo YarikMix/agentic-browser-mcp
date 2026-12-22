@@ -12,7 +12,6 @@ import type {ReadonlyServerConfig} from './config/ServerConfig.js';
 import type {McpContext} from './McpContext.js';
 import type {McpPage} from './McpPage.js';
 import type {McpResponse, DataFormat} from './McpResponse.js';
-import {redactOwnershipTokens} from './ownership/redactTokens.js';
 import {ClearcutLogger} from './telemetry/ClearcutLogger.js';
 import type {Browser} from './third_party/browser.js';
 import {
@@ -39,8 +38,6 @@ import {
   formatValidationIssue,
   formatToolDiagnostic,
   getToolErrorCode,
-  markToolError,
-  safeToolError,
 } from './utils/errorHandling.js';
 import {fileUrlToPathWithPosixFallback} from './utils/files.js';
 import {logger} from './utils/logger.js';
@@ -177,7 +174,7 @@ async function validateAndResolvePathOrUrl(
       if (allowUrl) {
         return filePathOrUrl;
       }
-      throw safeToolError('This parameter expects a file path, not a URL.');
+      throw new Error('This parameter expects a file path, not a URL.');
     }
   }
   return await context.validatePath(filePathOrUrl);
@@ -239,7 +236,7 @@ async function validateToolFiles(
               updated.push(resolved);
             }
           } else {
-            throw safeToolError(
+            throw new Error(
               'Unexpected non-string value as a file path or URL',
             );
           }
@@ -259,7 +256,7 @@ function formatValidationError(toolName: string, error: zod.ZodError): Error {
     .slice(0, 10)
     .map(formatValidationIssue)
     .join(', ');
-  return safeToolError(
+  return new Error(
     `Input validation error: Invalid arguments for tool ${toolName}: ${details}`,
   );
 }
@@ -383,7 +380,7 @@ export class ToolHandler {
    */
   #connectionTimeoutError(): ToolCallTimeoutError {
     const message = `Tool "${this.#tool.name}" timed out after ${TOOL_CALL_TIMEOUT_MS}ms waiting for the browser connection to be established. The connection attempt will be retried automatically on the next tool call.`;
-    return markToolError(new ToolCallTimeoutError(message), message);
+    return new ToolCallTimeoutError(message);
   }
 
   #dataFormat(serverArgs: ParsedArguments): DataFormat {
@@ -448,7 +445,10 @@ export class ToolHandler {
       });
     } catch (error) {
       signal.throwIfAborted();
-      response.setError(error, 'connection');
+      response.setError(
+        isCookieTool(tool) ? new Error('COOKIE_OPERATION_FAILED') : error,
+        'connection',
+      );
       return await response.handle(
         context,
         this.#dataFormat(this.#config.resolved),
@@ -619,7 +619,7 @@ export class ToolHandler {
     }
 
     if (this.#disabledReason) {
-      return errorResult(safeToolError(this.#disabledReason), 'availability');
+      return errorResult(new Error(this.#disabledReason), 'availability');
     }
 
     const tool = this.#tool;
@@ -629,7 +629,7 @@ export class ToolHandler {
       if (!parseResult.success) {
         return errorResult(
           isCookieTool(tool)
-            ? safeToolError(
+            ? new Error(
                 `Input validation error: Invalid arguments for tool ${tool.name}.`,
               )
             : formatValidationError(tool.name, parseResult.error),
@@ -647,11 +647,7 @@ export class ToolHandler {
     let pageUrl: string | undefined;
     let response: McpResponse | undefined;
     try {
-      logger?.(
-        isCookieTool(tool)
-          ? `${tool.name} request`
-          : `${tool.name} request: ${JSON.stringify(redactOwnershipTokens(params), null, '  ')}`,
-      );
+      logger?.(`${tool.name} request`);
       response = createResponse(isSlimTool(tool), this.#config);
       // The execution owns the queue even when its caller stops waiting.
       const execution = isBrowserlessTool(tool)
@@ -690,23 +686,31 @@ export class ToolHandler {
         result.structuredContent = {
           diagnostic: response.diagnostic,
           errorMessage: response.diagnostic.message,
+          ...(response.errorCode ? {errorCode: response.errorCode} : {}),
         };
       }
       return result;
     } catch (err) {
       if (signal.aborted && !isCookieTool(tool)) {
-        logger?.(`${tool.name} cancelled:`, signal.reason);
+        logger?.(`${tool.name} cancelled`);
       }
       signal.throwIfAborted();
       logger?.(`${tool.name} error`);
-      if (response?.error) {
-        return errorResult(
-          response.error,
-          response.diagnostic?.stage ?? 'execution',
-        );
+      if (response?.diagnostic) {
+        const diagnostic = response.diagnostic;
+        const code = response.errorCode;
+        return {
+          content: [{type: 'text', text: diagnostic.message}],
+          structuredContent: {
+            errorMessage: diagnostic.message,
+            diagnostic,
+            ...(code ? {errorCode: code} : {}),
+          },
+          isError: true,
+        };
       }
       return errorResult(
-        isCookieTool(tool) ? safeToolError('COOKIE_OPERATION_FAILED') : err,
+        isCookieTool(tool) ? new Error('COOKIE_OPERATION_FAILED') : err,
         'response',
       );
     } finally {

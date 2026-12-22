@@ -576,9 +576,9 @@ describe('e2e', {concurrency: true}, () => {
         assert.strictEqual(result.isError, true);
         assert.match(getFirstText(result), /Call handle_dialog/);
         assert.match(getFirstText(result), /Error: A dialog is open/);
-        assert.doesNotMatch(
+        assert.match(
           JSON.stringify(result.structuredContent),
-          /test dialog/,
+          /A dialog is open \(alert: test dialog\)/,
         );
       });
     });
@@ -612,10 +612,7 @@ describe('e2e', {concurrency: true}, () => {
         );
 
         assert.strictEqual(result.isError, true);
-        assert.match(
-          getFirstText(result),
-          /A dialog is open \(\[value withheld\]: \[value withheld\]\)\./,
-        );
+        assert.match(getFirstText(result), /A dialog is open \(alert:/);
       });
     });
   });

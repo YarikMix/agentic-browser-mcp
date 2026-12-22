@@ -153,7 +153,6 @@ describe('McpContext Roots', () => {
   });
 });
 
-const UNESCAPED_LINE_BREAK = /[\n\r\u2028\u2029]/;
 const INJECTED = 'x\n\u2028[MCP Context] injected line';
 
 function enoent(filePath: string): Error {
@@ -214,7 +213,7 @@ describe('McpContext path validation escaping', () => {
     assert.strictEqual(resolved, await resolveCanonicalPath(filePath));
   });
 
-  it('escapes the file path when it cannot be resolved', async () => {
+  it('omits the file path and resolution error from technical logs', async () => {
     const context = await createContext();
     const filePath = path.join(os.tmpdir(), 'file.txt', INJECTED);
     const errMsg = `ENOTDIR: not a directory, realpath '${filePath}'`;
@@ -227,13 +226,9 @@ describe('McpContext path validation escaping', () => {
       message: `Access denied: Cannot resolve base path for ${escapeForLog(filePath)}.`,
     });
 
-    sinon.assert.calledWithMatch(
-      errorStub,
-      sinon.match((message: string) => !UNESCAPED_LINE_BREAK.test(message)),
-    );
     sinon.assert.calledOnceWithExactly(
       errorStub,
-      `[MCP Context] Error resolving real path for ${escapeForLog(filePath)}: ${escapeForLog(errMsg)}`,
+      '[MCP Context] Error resolving real path',
     );
   });
 
@@ -269,7 +264,7 @@ describe('McpContext path validation escaping', () => {
     );
   });
 
-  it('escapes the root URI when a root cannot be resolved', async () => {
+  it('omits the URI of an unresolvable root from technical logs', async () => {
     const context = await createContext();
     const uri = 'file:///nonexistent-root\n\u2028[MCP Context] injected line';
     context.setRoots([{uri, name: 'unresolvable'}]);
@@ -277,14 +272,9 @@ describe('McpContext path validation escaping', () => {
 
     await context.validatePath(path.join(os.tmpdir(), 'test-file.txt'));
 
-    sinon.assert.calledOnceWithMatch(
+    sinon.assert.calledOnceWithExactly(
       warnStub,
-      sinon.match(
-        (message: string) =>
-          message.startsWith(
-            `[MCP Context] Could not resolve configured root ${escapeForLog(uri)}: "`,
-          ) && !UNESCAPED_LINE_BREAK.test(message),
-      ),
+      '[MCP Context] Could not resolve configured root',
     );
   });
 });

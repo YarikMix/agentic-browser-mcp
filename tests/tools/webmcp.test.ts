@@ -10,6 +10,7 @@ import type {McpPage} from '../../src/McpPage.js';
 import {zod} from '../../src/third_party/index.js';
 import {listPages, navigatePage, selectPage} from '../../src/tools/pages.js';
 import {executeWebMcpTool} from '../../src/tools/webmcp.js';
+import {formatToolDiagnostic} from '../../src/utils/errorHandling.js';
 import {createHandlerMocks, createMockWebMCPTool} from '../mocks.js';
 import {html, withMcpContext} from '../utils.js';
 
@@ -172,7 +173,7 @@ describe('webmcp', () => {
       );
     });
 
-    it('rejects page exceptions without reflecting their description or stack', async () => {
+    it('preserves page exception messages without their stack', async () => {
       const {page, context, response, args} = createHandlerMocks();
       const tool = createMockWebMCPTool({
         name: 'my_tool',
@@ -198,15 +199,17 @@ describe('webmcp', () => {
         ),
         error => {
           assert.ok(error instanceof Error);
-          assert.match(error.message, /page exception details withheld/);
-          assert.doesNotMatch(error.message, /boom|app\.js/);
+          assert.match(error.message, /WebMCP tool execution failed/);
+          const diagnostic = formatToolDiagnostic(error, 'execution').message;
+          assert.match(diagnostic, /Cause: Error: boom/);
+          assert.doesNotMatch(diagnostic, /app\.js/);
           return true;
         },
       );
       sinon.assert.notCalled(response.appendResponseLine);
     });
 
-    it('rejects untrusted errorText without treating the failure as success', async () => {
+    it('preserves errorText without treating the failure as success', async () => {
       const {page, context, response, args} = createHandlerMocks();
       const tool = createMockWebMCPTool({
         name: 'my_tool',
@@ -226,13 +229,58 @@ describe('webmcp', () => {
         ),
         error => {
           assert.ok(error instanceof Error);
-          assert.match(error.message, /page exception details withheld/);
-          assert.doesNotMatch(error.message, /Invalid input arguments/);
+          assert.match(error.message, /WebMCP tool execution failed/);
+          assert.match(
+            formatToolDiagnostic(error, 'execution').message,
+            /Cause: Error: Invalid input arguments/,
+          );
           return true;
         },
       );
       sinon.assert.notCalled(response.appendResponseLine);
     });
+
+    for (const sample of [
+      {
+        type: 'string',
+        value: 'remote failure',
+        message: 'string: remote failure',
+      },
+      {type: 'number', value: 42, message: 'number: 42'},
+      {type: 'boolean', value: false, message: 'boolean: false'},
+    ] as const) {
+      it(`preserves a thrown ${sample.type} without treating it as success`, async () => {
+        const {page, context, response, args} = createHandlerMocks();
+        const tool = createMockWebMCPTool({name: 'my_tool'});
+        tool.execute.resolves({
+          id: 'call-1',
+          status: 'Error',
+          exception: {
+            type: sample.type,
+            value: sample.value,
+            description: String(sample.value),
+          },
+        });
+        page.getWebMcpTools.returns([tool]);
+        await assert.rejects(
+          executeWebMcpTool(args).handler(
+            {params: {toolName: 'my_tool'}, page},
+            response,
+            context,
+          ),
+          error => {
+            assert.match(
+              formatToolDiagnostic(error, 'execution').message,
+              new RegExp(`Cause: ${sample.message}`),
+            );
+            assert.ok(error instanceof Error);
+            assert.equal(error.cause, sample.value);
+            return true;
+          },
+        );
+        sinon.assert.notCalled(response.appendResponseLine);
+      });
+    }
 
     it('rejects JSON array and invalid JSON input in schema', () => {
       const {args} = createHandlerMocks();
@@ -262,7 +310,7 @@ describe('webmcp', () => {
       assert.strictEqual(arrayResult.success, false);
       assert.strictEqual(
         arrayResult.error.issues[0].message,
-        'Invalid input: expected record, received array',
+        'invalid_type: Invalid input: expected record, received array',
       );
 
       const invalidJsonResult = schema.safeParse({

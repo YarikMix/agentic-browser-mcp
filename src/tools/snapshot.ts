@@ -159,7 +159,10 @@ export const waitFor: PageToolFactory = definePageTool(() => ({
         response.setErrorCode('WAIT_TIMEOUT');
         const message =
           'Waiting for text timed out. Text matching is case-sensitive. DOM text must preserve spaces and newlines, whereas snapshot text may normalize whitespace. Try a shorter distinctive substring.';
-        throw markToolError(new TimeoutError(message, {cause: error}), message);
+        throw markToolError(
+          new TimeoutError(message, {cause: error}),
+          'WAIT_TIMEOUT',
+        );
       }
       throw error;
     }

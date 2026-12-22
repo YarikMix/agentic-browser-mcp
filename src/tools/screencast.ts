@@ -17,11 +17,6 @@ import type {
   VideoFormat,
 } from '../third_party/browser.js';
 import {zod} from '../third_party/index.js';
-import {
-  safeDiagnostic,
-  markToolError,
-  safeToolError,
-} from '../utils/errorHandling.js';
 
 import {ToolCategory} from './categories.js';
 import {definePageTool, type PageToolFactory} from './ToolDefinition.js';
@@ -51,12 +46,8 @@ function getLegacyExtension(filePath: string): SupportedVideoExtension {
       supportedExtension === requestedExtension.toLowerCase(),
   );
   if (!matchedExtension && requestedExtension !== '') {
-    throw markToolError(
-      new Error(
-        `Unsupported screencast file extension "${requestedExtension}". ` +
-          `Supported formats: ${supportedExtensions.join(', ')} (case-insensitive).`,
-      ),
-      safeDiagnostic`Unsupported screencast file extension "${requestedExtension}". ` +
+    throw new Error(
+      `Unsupported screencast file extension "${requestedExtension}". ` +
         `Supported formats: ${supportedExtensions.join(', ')} (case-insensitive).`,
     );
   }
@@ -130,7 +121,7 @@ export const startScreencast: PageToolFactory = definePageTool(
       const browserWindow = Boolean(request.params.browserWindow);
       if (browserWindow) {
         const unsupported = (): Error =>
-          safeToolError(
+          new Error(
             'browserWindow recording requires Chrome 159+ in an isolated direct MCP stdio process with a server-launched temporary profile and pipe transport; attach, CLI/daemon, legacy and launch overrides are not supported.',
           );
         if (
@@ -206,19 +197,21 @@ export const startScreencast: PageToolFactory = definePageTool(
             // no-op
           }
         }
-        const message = err instanceof Error ? err.message : String(err);
+        const message = err instanceof Error ? err.message : '';
         if (message.includes('ENOENT') && message.includes('ffmpeg')) {
-          throw safeToolError(
+          throw new Error(
             'ffmpeg is required for screencast recording but was not found. ' +
               'Install ffmpeg (https://ffmpeg.org/) and ensure it is available in your PATH.',
+            {cause: err},
           );
         }
         if (
           message.includes('Page.startScreenRecording') &&
           message.includes("wasn't found")
         ) {
-          throw safeToolError(
+          throw new Error(
             'The connected Chrome does not support screen recording. Update Chrome to a newer version.',
+            {cause: err},
           );
         }
         throw err;
