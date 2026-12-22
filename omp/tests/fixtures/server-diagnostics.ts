@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {readFileSync} from 'node:fs';
+import {existsSync, readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import path from 'node:path';
 import * as zod from 'zod';
@@ -17,7 +17,7 @@ const ts = require('@typescript/old/lib/typescript.js');
 
 // GN собирает тяжёлые browser-импорты отдельно. Здесь исполняются исходные тела
 // bootstrap/handler/response; подменены только неиспользуемые browser-границы.
-export function sourceBootstrapHandler(stateDirectory: string) {
+function sourceModules(sourceRoot = root) {
   const sources: Record<string, true> = {
     'src/utils/errorHandling.ts': true,
     'src/ownership/TabSession.ts': true,
@@ -29,6 +29,7 @@ export function sourceBootstrapHandler(stateDirectory: string) {
     'src/tools/ToolDefinition.ts': true,
     'src/tools/categories.ts': true,
     'src/tools/pages.ts': true,
+    'src/tools/snapshot.ts': true,
     'src/utils/TaskRunner.ts': true,
     'src/utils/raceWithSignal.ts': true,
     'src/utils/raceWithTimeout.ts': true,
@@ -39,7 +40,7 @@ export function sourceBootstrapHandler(stateDirectory: string) {
   function load(file: string) {
     const relative = path.relative(root, file);
     if (relative === 'src/third_party/index.ts') {
-      return {zod, DisposableStack};
+      return {zod, DisposableStack, loadBrowser: async () => ({TimeoutError})};
     }
     if (relative === 'src/third_party/browser.ts') {
       return {DevTools: {I18n: {ByteUtilities: {}}}};
@@ -49,6 +50,9 @@ export function sourceBootstrapHandler(stateDirectory: string) {
     }
     if (relative === 'src/telemetry/ClearcutLogger.ts') {
       return {ClearcutLogger: {get() {}}};
+    }
+    if (relative === 'src/config/browser-options.ts') {
+      return {BROWSER_CONNECTION_TIMEOUT_MS: 1000};
     }
     if (relative === 'src/config/category-options.ts') {
       return {categoryToFlagName: () => 'categoryNavigation'};
@@ -61,13 +65,17 @@ export function sourceBootstrapHandler(stateDirectory: string) {
     }
     const module: {exports: Record<string, unknown>} = {exports: {}};
     cache.set(file, module);
-    const js = ts.transpileModule(readFileSync(file, 'utf8'), {
-      compilerOptions: {
-        module: ts.ModuleKind.CommonJS,
-        target: ts.ScriptTarget.ES2023,
-        esModuleInterop: true,
+    const frozenFile = path.join(sourceRoot, relative);
+    const js = ts.transpileModule(
+      readFileSync(existsSync(frozenFile) ? frozenFile : file, 'utf8'),
+      {
+        compilerOptions: {
+          module: ts.ModuleKind.CommonJS,
+          target: ts.ScriptTarget.ES2023,
+          esModuleInterop: true,
+        },
       },
-    }).outputText;
+    ).outputText;
     new Function('require', 'module', 'exports', js)(
       (name: string) =>
         name.startsWith('.')
@@ -78,6 +86,25 @@ export function sourceBootstrapHandler(stateDirectory: string) {
     );
     return module.exports;
   }
+  return load;
+}
+
+class TimeoutError extends Error {}
+
+export function sourceResponseRuntime(sourceRoot = root) {
+  const load = sourceModules(sourceRoot);
+  return {
+    ...load(path.join(root, 'src/ToolHandler.ts')),
+    ...load(path.join(root, 'src/McpResponse.ts')),
+    ...load(path.join(root, 'src/SlimMcpResponse.ts')),
+    ...load(path.join(root, 'src/tools/snapshot.ts')),
+    ...load(path.join(root, 'src/utils/errorHandling.ts')),
+    TimeoutError,
+  };
+}
+
+export function sourceBootstrapHandler(stateDirectory: string) {
+  const load = sourceModules();
   const {TabSession} = load(path.join(root, 'src/ownership/TabSession.ts'));
   const {ToolHandler} = load(path.join(root, 'src/ToolHandler.ts'));
   const {tabSession} = load(path.join(root, 'src/tools/pages.ts'));

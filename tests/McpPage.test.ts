@@ -2990,14 +2990,17 @@ describe('McpPage', () => {
           mcpPage.executeThirdPartyDeveloperTool('webmcp_tool', {}, response),
         error => {
           assert.ok(error instanceof Error);
-          assert.match(error.message, /page exception details withheld/);
-          assert.doesNotMatch(error.message, /Execution failed in page/);
+          assert.match(error.message, /Third-party tool execution failed/);
+          assert.match(
+            formatToolDiagnostic(error, 'execution').message,
+            /Cause: Error: Execution failed in page/,
+          );
           return true;
         },
       );
     });
 
-    it('withholds the exception description when the WebMCP tool throws in executeThirdPartyDeveloperTool()', async () => {
+    it('preserves the exception message without its stack when the WebMCP tool throws in executeThirdPartyDeveloperTool()', async () => {
       const {mcpPage, pptrPage} = await createMcpPage();
       const mockTool = createMockWebMCPTool({
         name: 'webmcp_tool',
@@ -3023,11 +3026,41 @@ describe('McpPage', () => {
           mcpPage.executeThirdPartyDeveloperTool('webmcp_tool', {}, response),
         error => {
           assert.ok(error instanceof Error);
-          assert.match(error.message, /page exception details withheld/);
-          assert.doesNotMatch(error.message, /boom|app\.js/);
+          assert.match(error.message, /Third-party tool execution failed/);
+          const diagnostic = formatToolDiagnostic(error, 'execution').message;
+          assert.match(diagnostic, /Cause: Error: boom/);
+          assert.doesNotMatch(diagnostic, /app\.js/);
           return true;
         },
       );
+    });
+
+    it('preserves a thrown number when its remote object also has a description', async () => {
+      const {mcpPage, pptrPage} = await createMcpPage();
+      const tool = createMockWebMCPTool({
+        name: 'number_tool',
+        annotations: {debugging: true},
+      });
+      tool.execute.resolves({
+        id: 'call-1',
+        status: 'Error',
+        exception: {type: 'number', value: 42, description: '42'},
+      });
+      pptrPage.webmcp.tools.returns([tool]);
+      const response = createMockMcpResponse();
+      await assert.rejects(
+        mcpPage.executeThirdPartyDeveloperTool('number_tool', {}, response),
+        error => {
+          assert.ok(error instanceof Error);
+          assert.equal(error.cause, 42);
+          assert.match(
+            formatToolDiagnostic(error, 'execution').message,
+            /Cause: number: 42/,
+          );
+          return true;
+        },
+      );
+      sinon.assert.notCalled(response.appendResponseLine);
     });
 
     it('excludes debugging WebMCP tools from getWebMcpTools()', async () => {
@@ -3135,9 +3168,9 @@ describe('McpPage', () => {
         const diagnostic = formatToolDiagnostic(error, 'execution');
         assert.match(
           diagnostic.message,
-          /Failed to configure WebAuthn.*Cause:.*withheld/s,
+          /Error: Failed to configure WebAuthn.*Cause: Error:/s,
         );
-        assert.doesNotMatch(diagnostic.message, new RegExp(CDP_ERROR));
+        assert.match(diagnostic.message, new RegExp(CDP_ERROR));
         return true;
       });
     }

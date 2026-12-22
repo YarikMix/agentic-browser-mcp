@@ -362,7 +362,7 @@ export class TabSession {
         if (error instanceof SessionStateError) {
           const safe = new SessionStateError(error.code);
           safe.message = `${safe.code}: ${safe.message}`;
-          throw markToolError(safe, safe.message, safe.code);
+          throw markToolError(safe, safe.code);
         }
         throw new OwnershipError(
           error instanceof OwnershipError

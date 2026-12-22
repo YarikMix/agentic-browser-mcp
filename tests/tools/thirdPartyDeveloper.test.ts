@@ -464,7 +464,7 @@ describe('thirdPartyDeveloperTools', () => {
       assert.strictEqual(arrayResult.success, false);
       assert.strictEqual(
         arrayResult.error.issues[0].message,
-        'Invalid input: expected record, received array',
+        'invalid_type: Invalid input: expected record, received array',
       );
 
       const invalidJsonResult = schema.safeParse({
@@ -666,9 +666,15 @@ describe('thirdPartyDeveloperTools', () => {
             response,
             context,
           ),
-          {
-            message:
-              /Invalid input schema for tool sample_read.*unknown keyword/,
+          error => {
+            assert.ok(error instanceof Error);
+            assert.match(
+              error.message,
+              /Invalid input schema for tool sample_read/,
+            );
+            assert.ok(error.cause instanceof Error);
+            assert.match(error.cause.message, /strict mode: unknown keyword/);
+            return true;
           },
         );
         sinon.assert.notCalled(page.executeThirdPartyDeveloperTool);

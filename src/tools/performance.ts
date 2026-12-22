@@ -8,7 +8,6 @@ import type {ParsedArguments} from '../config/mcp-options.js';
 import {NetworkOverridesFormatter} from '../formatters/NetworkOverridesFormatter.js';
 import type {InsightName, TraceResult} from '../processors/PerformanceTrace.js';
 import {loadBrowser, zod} from '../third_party/index.js';
-import {toolError} from '../utils/errorHandling.js';
 import {logger} from '../utils/logger.js';
 
 import {ToolCategory} from './categories.js';
@@ -361,7 +360,9 @@ async function stopTracingAndAppendOutput(
       context.storeTraceRecording(result);
       response.attachTraceSummary(result);
     } else {
-      throw toolError`There was an unexpected error parsing the trace: ${result.error}`;
+      throw new Error(
+        `There was an unexpected error parsing the trace: ${result.error}`,
+      );
     }
   } finally {
     page.setIsRunningPerformanceTrace(false);

@@ -9,7 +9,7 @@ import type {ParsedArguments} from '../config/mcp-options.js';
 import type {OwnershipCommand} from '../ownership/types.js';
 import type {CdpPage} from '../third_party/browser.js';
 import {zod} from '../third_party/index.js';
-import {safeToolError} from '../utils/errorHandling.js';
+import {formatToolDiagnostic} from '../utils/errorHandling.js';
 import {logger} from '../utils/logger.js';
 import {validateUrl} from '../utils/url.js';
 
@@ -94,9 +94,7 @@ export const tabSession: BrowserlessToolFactory = defineBrowserlessTool(() => ({
         resumeToken !== undefined ||
         includeResumeToken !== undefined
       ) {
-        throw safeToolError(
-          'Bootstrap requires client and conversationId only.',
-        );
+        throw new Error('Bootstrap requires client and conversationId only.');
       }
       response.appendResponseLine(
         JSON.stringify(
@@ -106,13 +104,11 @@ export const tabSession: BrowserlessToolFactory = defineBrowserlessTool(() => ({
       return;
     }
     if (client !== undefined || conversationId !== undefined) {
-      throw safeToolError(
-        'Only bootstrap accepts a client conversation identity.',
-      );
+      throw new Error('Only bootstrap accepts a client conversation identity.');
     }
     if (action === 'info') {
       if (resumeToken !== undefined) {
-        throw safeToolError('Session info does not accept a resume token.');
+        throw new Error('Session info does not accept a resume token.');
       }
       response.appendResponseLine(
         JSON.stringify(
@@ -122,7 +118,7 @@ export const tabSession: BrowserlessToolFactory = defineBrowserlessTool(() => ({
       return;
     }
     if (!resumeToken?.trim() || includeResumeToken === true) {
-      throw safeToolError(
+      throw new Error(
         'Resume requires a nonempty resume token and does not accept includeResumeToken=true.',
       );
     }
@@ -162,20 +158,20 @@ export const managePageOwnership: ToolFactory = defineTool(() => ({
       request.params,
     );
     if (action !== 'accept' && transferToken !== undefined) {
-      throw safeToolError('Only accept permits a transfer token.');
+      throw new Error('Only accept permits a transfer token.');
     }
     let command: OwnershipCommand;
     switch (action) {
       case 'adopt':
       case 'release':
         if (confirm !== true) {
-          throw safeToolError('Adopt and release require confirm=true.');
+          throw new Error('Adopt and release require confirm=true.');
         }
         command = {action, confirm: true};
         break;
       case 'accept':
         if (!transferToken?.trim()) {
-          throw safeToolError('Accept requires a nonempty transfer token.');
+          throw new Error('Accept requires a nonempty transfer token.');
         }
         command = {action, transferToken};
         break;
@@ -421,7 +417,7 @@ export const navigatePage: PageToolFactory = definePageTool(
         };
 
         if (!request.params.type && !request.params.url) {
-          throw safeToolError('Either URL or a type is required.');
+          throw new Error('Either URL or a type is required.');
         }
 
         if (!request.params.type) {
@@ -451,7 +447,7 @@ export const navigatePage: PageToolFactory = definePageTool(
               switch (request.params.type) {
                 case 'url':
                   if (!request.params.url) {
-                    throw safeToolError(
+                    throw new Error(
                       'A URL is required for navigation of type=url.',
                     );
                   }
@@ -462,7 +458,7 @@ export const navigatePage: PageToolFactory = definePageTool(
                     );
                   } catch (error) {
                     response.appendResponseLine(
-                      `Unable to navigate in the selected page: ${error.message}.`,
+                      `Unable to navigate in the selected page: ${formatToolDiagnostic(error, 'execution').message}.`,
                     );
                   }
                   break;
@@ -474,7 +470,7 @@ export const navigatePage: PageToolFactory = definePageTool(
                     );
                   } catch (error) {
                     response.appendResponseLine(
-                      `Unable to navigate back in the selected page: ${error.message}.`,
+                      `Unable to navigate back in the selected page: ${formatToolDiagnostic(error, 'execution').message}.`,
                     );
                   }
                   break;
@@ -486,7 +482,7 @@ export const navigatePage: PageToolFactory = definePageTool(
                     );
                   } catch (error) {
                     response.appendResponseLine(
-                      `Unable to navigate forward in the selected page: ${error.message}.`,
+                      `Unable to navigate forward in the selected page: ${formatToolDiagnostic(error, 'execution').message}.`,
                     );
                   }
                   break;
@@ -501,7 +497,7 @@ export const navigatePage: PageToolFactory = definePageTool(
                     );
                   } catch (error) {
                     response.appendResponseLine(
-                      `Unable to reload the selected page: ${error.message}.`,
+                      `Unable to reload the selected page: ${formatToolDiagnostic(error, 'execution').message}.`,
                     );
                   }
                   break;
@@ -522,8 +518,8 @@ export const navigatePage: PageToolFactory = definePageTool(
           if (initScriptId) {
             await page.pptrPage
               .removeScriptToEvaluateOnNewDocument(initScriptId)
-              .catch(error => {
-                logger?.(`Failed to remove init script`, error);
+              .catch(() => {
+                logger?.(`Failed to remove init script`);
               });
           }
         }
@@ -604,16 +600,16 @@ export const handleDialog: PageToolFactory = definePageTool(() => ({
     const page = request.page;
     const dialog = page.getDialog();
     if (!dialog) {
-      throw safeToolError('No open dialog found');
+      throw new Error('No open dialog found');
     }
 
     switch (request.params.action) {
       case 'accept': {
         try {
           await dialog.accept(request.params.promptText);
-        } catch (err) {
+        } catch {
           // Likely already handled by the user outside of MCP.
-          logger?.(err);
+          logger?.('Browser operation failed');
         }
         response.appendResponseLine('Successfully accepted the dialog');
         break;
@@ -621,9 +617,9 @@ export const handleDialog: PageToolFactory = definePageTool(() => ({
       case 'dismiss': {
         try {
           await dialog.dismiss();
-        } catch (err) {
+        } catch {
           // Likely already handled.
-          logger?.(err);
+          logger?.('Browser operation failed');
         }
         response.appendResponseLine('Successfully dismissed the dialog');
         break;

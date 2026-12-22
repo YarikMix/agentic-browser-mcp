@@ -14,139 +14,148 @@ export interface ToolDiagnostic {
   message: string;
 }
 
-// Доверие хранится вне исключения: поля страницы не могут выдать себя за шаблон сервера.
-const safeMessages = new WeakMap<object, string>();
-const safeCodes = new WeakMap<object, string>();
-const safeParts = new WeakMap<object, string>();
-const graphemes = new Intl.Segmenter(undefined, {granularity: 'grapheme'});
-const errorTypes = [
-  TypeError,
-  SyntaxError,
-  RangeError,
-  ReferenceError,
-  URIError,
-  EvalError,
-  Error,
-];
-
-function limitDiagnostic(message: string): string {
-  const clean = message
-    .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
-    .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '');
-  let count = 0;
-  for (const part of graphemes.segment(clean)) {
-    if (++count === 1024) {
-      return clean.slice(0, part.index) + '…';
-    }
-  }
-  return clean;
+interface RemoteException {
+  type: string;
+  subtype?: string;
+  value?: unknown;
+  description?: string;
+  className?: string;
 }
 
-/** Только структурные идентификаторы, никогда значения аргументов или страницы. */
-export function diagnosticIdentifier(value: unknown): object {
-  const part = Object.freeze({});
-  let text = '[identifier withheld]';
+export function getRemoteExceptionCause(
+  exception: RemoteException | undefined,
+  errorText: string | undefined,
+): unknown {
+  const value = exception?.value;
   if (
-    typeof value === 'string' &&
-    /^(?:[a-z_$][a-zA-Z0-9_$.-]{0,79}|\d+_\d+)$/.test(value)
+    value === null ||
+    (value !== undefined &&
+      typeof value !== 'object' &&
+      typeof value !== 'function')
   ) {
-    text = value;
-  } else if (typeof value === 'number' && Number.isSafeInteger(value)) {
-    text = String(value);
+    return value;
   }
-  safeParts.set(part, text);
-  return part;
+  if (exception?.type === 'undefined') {
+    return undefined;
+  }
+  if (
+    exception?.type === 'object' &&
+    exception.subtype === 'error' &&
+    exception.description !== undefined
+  ) {
+    const error = new Error(
+      exception.description.replace(/\n\s+at [\s\S]*$/, ''),
+    );
+    error.name = exception.className ?? 'Error';
+    const prefix = error.name + ': ';
+    if (error.message.startsWith(prefix)) {
+      error.message = error.message.slice(prefix.length);
+    }
+    return error;
+  }
+  return value ?? new Error(errorText ?? 'Execution failed.');
 }
 
-/** Путь схемы передаёт структуру без значений, URL и произвольных ключей. */
-export function diagnosticPath(value: unknown): object {
-  const part = Object.freeze({});
-  const path = typeof value === 'string' ? value : '';
-  const valid = /^(?:#)?(?:\/(?:[a-z_$][a-zA-Z0-9_$.-]{0,79}|\d+))*$/.test(
-    path,
-  );
-  safeParts.set(part, valid ? path || '/' : '[path withheld]');
-  return part;
+// Только подтверждённые сервером коды влияют на машинные решения.
+const confirmedCodes = new WeakMap<object, string>();
+const nativeDOMException = globalThis.DOMException;
+const domExceptionName =
+  nativeDOMException &&
+  Object.getOwnPropertyDescriptor(nativeDOMException.prototype, 'name')?.get;
+const domExceptionMessage =
+  nativeDOMException &&
+  Object.getOwnPropertyDescriptor(nativeDOMException.prototype, 'message')?.get;
+
+function cleanDiagnostic(message: string): string {
+  return message
+    .replace(
+      /(?:\x1b\]|\x9d)[^\x07\x1b\x9c\r\n]*(?:\x07|\x1b\\|\x9c|(?=\r?\n|$))/g,
+      '',
+    )
+    .replace(/(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]/g, '')
+    .replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g, '');
 }
 
-/** Вставки недоверенны по умолчанию; доверенные фрагменты создаёт только сервер. */
-export function safeDiagnostic(
-  strings: TemplateStringsArray,
-  ...values: unknown[]
-): string {
-  let result = strings[0];
-  for (let i = 0; i < values.length; i++) {
-    const value = values[i];
-    const part =
-      value !== null && typeof value === 'object'
-        ? safeParts.get(value)
-        : undefined;
-    result += (part ?? '[value withheld]') + strings[i + 1];
-  }
-  return limitDiagnostic(result);
-}
-
-/** message — литерал сервера или результат safeDiagnostic, не текст исключения. */
-export function markToolError<T extends Error>(
-  error: T,
-  message: string,
-  code?: string,
-): T {
-  safeMessages.set(error, limitDiagnostic(message));
-  if (code) {
-    safeCodes.set(error, code);
-  }
+export function markToolError<T extends Error>(error: T, code: string): T {
+  confirmedCodes.set(error, code);
   return error;
 }
 
 export function getToolErrorCode(error: unknown): string | undefined {
   return error !== null &&
     (typeof error === 'object' || typeof error === 'function')
-    ? safeCodes.get(error)
+    ? confirmedCodes.get(error)
     : undefined;
 }
 
-export function safeToolError(message: string, options?: ErrorOptions): Error {
-  return markToolError(new Error(message, options), message);
+function dataProperty(
+  object: object,
+  key: string,
+): PropertyDescriptor | undefined {
+  const seen = new Set<object>();
+  let current: object | null = object;
+  while (current && !seen.has(current)) {
+    seen.add(current);
+    const descriptor = Object.getOwnPropertyDescriptor(current, key);
+    if (descriptor) {
+      return descriptor;
+    }
+    current = Object.getPrototypeOf(current);
+  }
+  return undefined;
 }
 
-/** Сохраняет прямое сообщение, но доверяет только статическим частям шаблона. */
-export function toolError(
-  strings: TemplateStringsArray,
-  ...values: unknown[]
-): Error {
-  let message = strings[0];
-  for (let i = 0; i < values.length; i++) {
-    const value = values[i];
-    let original = '[value withheld]';
-    if (
-      value === null ||
-      ['string', 'number', 'boolean', 'undefined', 'bigint'].includes(
-        typeof value,
-      )
-    ) {
-      original = String(value);
-    } else if (typeof value === 'object') {
-      original = safeParts.get(value) ?? original;
+function hasPrototype(object: object, prototype: object): boolean {
+  const seen = new Set<object>();
+  let current: object | null = Object.getPrototypeOf(object);
+  while (current && !seen.has(current)) {
+    if (current === prototype) {
+      return true;
     }
-    message += original + strings[i + 1];
+    seen.add(current);
+    current = Object.getPrototypeOf(current);
   }
-  return markToolError(new Error(message), safeDiagnostic(strings, ...values));
+  return false;
+}
+
+function primitiveText(value: unknown): string | undefined {
+  if (
+    value === null ||
+    (typeof value !== 'object' && typeof value !== 'function')
+  ) {
+    return String(value);
+  }
+  return undefined;
 }
 
 function errorClass(error: object): string {
-  try {
-    let prototype = Object.getPrototypeOf(error);
-    for (let i = 0; prototype && i < 8; i++) {
-      for (const type of errorTypes) {
-        if (prototype === type.prototype) {
-          return type.name;
-        }
-      }
-      prototype = Object.getPrototypeOf(prototype);
+  const name = dataProperty(error, 'name');
+  if (
+    name &&
+    'value' in name &&
+    typeof name.value === 'string' &&
+    name.value !== 'Error'
+  ) {
+    return name.value;
+  }
+  const prototype = Object.getPrototypeOf(error);
+  const constructor = prototype && dataProperty(prototype, 'constructor');
+  if (
+    constructor &&
+    'value' in constructor &&
+    typeof constructor.value === 'function'
+  ) {
+    const className = Object.getOwnPropertyDescriptor(
+      constructor.value,
+      'name',
+    );
+    if (
+      className &&
+      'value' in className &&
+      typeof className.value === 'string'
+    ) {
+      return className.value || 'Object';
     }
-  } catch {
-    // Даже Proxy не должен сломать обработку исходного отказа.
   }
   return 'Object';
 }
@@ -156,49 +165,63 @@ export function formatToolDiagnostic(
   stage: string,
 ): ToolDiagnostic {
   const messages: string[] = [];
-  const seen = new Set<unknown>();
+  const seen = new Set<object>();
   let current = error;
-  for (let depth = 0; depth <= 4; depth++) {
-    if (seen.has(current)) {
-      messages.push('[cause cycle hidden]');
-      break;
-    }
-    seen.add(current);
+  while (true) {
     if (
       current === null ||
       (typeof current !== 'object' && typeof current !== 'function')
     ) {
       messages.push(
-        `${current === undefined || current === null ? 'Unknown' : typeof current}: reason unavailable; untrusted message withheld`,
+        `${current === null ? 'null' : typeof current}: ${String(current)}`,
       );
       break;
     }
-    const safe = safeMessages.get(current);
-    messages.push(
-      safe ||
-        `${errorClass(current)}: reason unavailable; untrusted message withheld`,
-    );
-    let descriptor: PropertyDescriptor | undefined;
+    const object = current;
+    if (seen.has(object)) {
+      messages.push('[cause cycle]');
+      break;
+    }
+    seen.add(object);
+    let type = 'Object';
     try {
-      descriptor = Object.getOwnPropertyDescriptor(current, 'cause');
+      if (
+        nativeDOMException &&
+        domExceptionName &&
+        domExceptionMessage &&
+        hasPrototype(object, nativeDOMException.prototype)
+      ) {
+        messages.push(
+          `${domExceptionName.call(object)}: ${domExceptionMessage.call(object)}`,
+        );
+      } else {
+        type = errorClass(object);
+        const message = dataProperty(object, 'message');
+        const text =
+          message && 'value' in message
+            ? primitiveText(message.value)
+            : undefined;
+        messages.push(`${type}: ${text ?? '[message unavailable]'}`);
+      }
+    } catch {
+      messages.push(`${type}: [message unavailable]`);
+    }
+    try {
+      const cause = dataProperty(object, 'cause');
+      if (!cause) {
+        break;
+      }
+      if (!('value' in cause)) {
+        messages.push('[cause unavailable]');
+        break;
+      }
+      current = cause.value;
     } catch {
       messages.push('[cause unavailable]');
       break;
     }
-    if (!descriptor) {
-      break;
-    }
-    if (!Object.hasOwn(descriptor, 'value')) {
-      messages.push('[cause accessor hidden]');
-      break;
-    }
-    if (depth === 4) {
-      messages.push('[cause depth limit; remaining causes hidden]');
-      break;
-    }
-    current = descriptor.value;
   }
-  return {stage, message: limitDiagnostic(messages.join('\nCause: '))};
+  return {stage, message: cleanDiagnostic(messages.join('\nCause: '))};
 }
 
 type PermissionErrorCode = 'EPERM' | 'EACCES';
@@ -252,50 +275,29 @@ export function devToolsActivePortPermissionError(
       : 'reading DevToolsActivePort was denied by file permissions. Check ' +
         'that the current user can read the Chrome profile directory, then ' +
         'try again.';
-  return markToolError(
-    new Error(`${prefix}: ${hint}`, {
-      cause: error,
-    }),
-    `Could not connect to Chrome: ${hint}`,
-  );
+  return new Error(`${prefix}: ${hint}`, {cause: error});
 }
 
-/** Текст валидатора может содержать ввод: используем структуру правила и явную метку источника. */
 export function formatValidationIssue(
   issue: zod.ZodError['issues'][number],
 ): string {
   const path = issue.path.length
     ? '/' +
       issue.path
-        .map(part =>
-          typeof part === 'string' || typeof part === 'number'
-            ? part
-            : '[hidden]',
-        )
+        .map(part => primitiveText(part) ?? '[path unavailable]')
         .join('/')
-    : '';
-  let detail = safeDiagnostic`${diagnosticPath(path)}: ${diagnosticIdentifier(issue.code)}`;
-  if (issue.code === 'unrecognized_keys') {
-    const keys = issue.keys
-      .slice(0, 10)
-      .map(key => safeDiagnostic`${diagnosticIdentifier(key)}`);
-    detail += `: ${keys.join(', ')}`;
-  } else if (issue.code === 'invalid_type') {
-    detail += safeDiagnostic`: expected ${diagnosticIdentifier(issue.expected)}`;
-  } else if (issue.code === 'too_small') {
-    detail += safeDiagnostic`: minimum ${diagnosticIdentifier(issue.minimum)}`;
-  } else if (issue.code === 'too_big') {
-    detail += safeDiagnostic`: maximum ${diagnosticIdentifier(issue.maximum)}`;
-  } else if (issue.code === 'invalid_format') {
-    detail += safeDiagnostic`: expected ${diagnosticIdentifier(issue.format)} format`;
-  } else if (issue.code === 'custom' && issue.params?.diagnostic) {
-    detail +=
-      ': ' +
-      formatToolDiagnostic(issue.params.diagnostic, 'validation').message;
-  } else {
-    detail += ' rule failed; untrusted validator text withheld';
+    : '/';
+  let detail = `${path}: ${issue.code}: ${issue.message}`;
+  if (issue.code === 'custom' && issue.params?.diagnostic !== undefined) {
+    const diagnostic = formatToolDiagnostic(
+      issue.params.diagnostic,
+      'validation',
+    );
+    if (issue.message !== diagnostic.message) {
+      detail += '\nCause: ' + diagnostic.message;
+    }
   }
-  return limitDiagnostic(detail);
+  return cleanDiagnostic(detail);
 }
 
 export function getErrorMessage(err: unknown): string {
@@ -307,9 +309,9 @@ export function toError(err: unknown): Error {
 }
 
 export function setupUnhandledRejectionHandler(onCrash: () => void): void {
-  process.on('unhandledRejection', (reason, promise) => {
-    logger?.('Unhandled promise rejection:', promise, reason);
-    console.error('Unhandled promise rejection:', reason);
+  process.on('unhandledRejection', () => {
+    logger?.('Unhandled promise rejection');
+    console.error('Unhandled promise rejection');
 
     if (process.env['CHROME_DEVTOOLS_MCP_CRASH_ON_UNCAUGHT'] === 'true') {
       onCrash();

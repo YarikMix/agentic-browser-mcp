@@ -9,7 +9,7 @@ import assert from 'node:assert';
 import {describe, it} from 'node:test';
 
 import {SlimMcpResponse} from '../src/SlimMcpResponse.js';
-import {safeToolError} from '../src/utils/errorHandling.js';
+import {markToolError} from '../src/utils/errorHandling.js';
 
 import {
   createMockMcpContext,
@@ -51,10 +51,31 @@ describe('SlimMcpResponse', () => {
     assert.strictEqual(content[0].text, 'Navigation complete');
   });
 
+  it('preserves the original type and confirmed code without repeated prefixes', async () => {
+    const response = new SlimMcpResponse(createMockServerConfig());
+    response.setError(
+      markToolError(
+        new TypeError('outer', {cause: new Error('inner')}),
+        'WAIT_TIMEOUT',
+      ),
+    );
+    const {content, structuredContent} = await response.handle(
+      createMockMcpContext(),
+    );
+    assert.deepEqual(content, [
+      {type: 'text', text: 'TypeError: outer\nCause: Error: inner'},
+    ]);
+    assert.equal(Reflect.get(structuredContent, 'errorCode'), 'WAIT_TIMEOUT');
+    assert.equal(
+      Reflect.get(structuredContent, 'errorMessage'),
+      'TypeError: outer\nCause: Error: inner',
+    );
+  });
+
   it('includes stored errors in the response text', async () => {
     const response = new SlimMcpResponse(createMockServerConfig());
     response.appendResponseLine('Navigation started');
-    response.setError(safeToolError('Navigation failed'));
+    response.setError(new Error('Navigation failed'));
 
     const {content} = await response.handle(createMockMcpContext());
 

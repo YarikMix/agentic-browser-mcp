@@ -353,11 +353,11 @@ export class McpResponse implements Response {
 
   setError(error: unknown, stage = 'execution'): void {
     this.#diagnostic = formatToolDiagnostic(error, stage);
-    this.#error = markToolError(
-      new Error(this.#diagnostic.message),
-      this.#diagnostic.message,
-      getToolErrorCode(error),
-    );
+    this.#error = new Error(this.#diagnostic.message);
+    const code = getToolErrorCode(error);
+    if (code) {
+      markToolError(this.#error, code);
+    }
   }
 
   get diagnostic(): ToolDiagnostic | undefined {
@@ -458,6 +458,10 @@ export class McpResponse implements Response {
 
   get error(): Error | undefined {
     return this.#error;
+  }
+
+  get errorCode(): string | undefined {
+    return this.#errorCode ?? getToolErrorCode(this.#error);
   }
 
   appendResponseLine(value: string): void {
@@ -2071,16 +2075,12 @@ Call ${handleDialog(this.#config.resolved).name} to handle it before continuing.
     }
 
     if (data.errorMessage) {
-      response.push(`Error: ${data.errorMessage}`);
+      response.push(data.errorMessage);
       structuredContent.errorMessage = data.errorMessage;
       structuredContent.diagnostic = this.#diagnostic;
-      if (this.#errorCode) {
-        structuredContent.errorCode = this.#errorCode;
-      } else {
-        const code = getToolErrorCode(this.#error);
-        if (code) {
-          structuredContent.errorCode = code;
-        }
+      const code = this.errorCode;
+      if (code) {
+        structuredContent.errorCode = code;
       }
     }
 

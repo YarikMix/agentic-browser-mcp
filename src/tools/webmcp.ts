@@ -3,11 +3,7 @@
 // found in the LICENSE file.
 
 import {zod} from '../third_party/index.js';
-import {
-  diagnosticIdentifier,
-  safeDiagnostic,
-  safeToolError,
-} from '../utils/errorHandling.js';
+import {getRemoteExceptionCause} from '../utils/errorHandling.js';
 import {zodTransform} from '../utils/zod.js';
 
 import {ToolCategory} from './categories.js';
@@ -60,18 +56,16 @@ export const executeWebMcpTool: PageToolFactory = definePageTool(() => ({
     const tools = request.page.getWebMcpTools();
     const tool = tools.find(t => t.name === toolName);
     if (!tool) {
-      throw safeToolError(
-        safeDiagnostic`Tool ${diagnosticIdentifier(toolName)} not found`,
-      );
+      throw new Error(`Tool ${toolName} not found`);
     }
 
     const {status, output, errorText, exception} = await tool.execute(input, {
       signal: request.signal,
     });
     if (status !== 'Completed') {
-      throw safeToolError(
-        'WebMCP tool execution failed; page exception details withheld.',
-      );
+      throw new Error('WebMCP tool execution failed.', {
+        cause: getRemoteExceptionCause(exception, errorText),
+      });
     }
     const error = exception?.description ?? exception?.value ?? errorText;
     response.appendResponseLine(

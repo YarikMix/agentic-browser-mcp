@@ -25,6 +25,7 @@ import {
 } from '../../src/tools/pages.js';
 import type {ToolDefinition} from '../../src/tools/ToolDefinition.js';
 import {createTools} from '../../src/tools/tools.js';
+import {formatToolDiagnostic} from '../../src/utils/errorHandling.js';
 import {
   createHandlerMocks,
   createMockDialog,
@@ -462,6 +463,30 @@ describe('pages', () => {
     });
   });
   describe('new_page', () => {
+    it('new_page returns original navigation error', async () => {
+      const {page, context, response, args} = createHandlerMocks();
+      context.newPage.resolves(page);
+      const error = new Error('net::ERR_CONNECTION_REFUSED', {
+        cause: new TypeError('navigation transport failed'),
+      });
+      page.pptrPage.goto.rejects(error);
+      await assert.rejects(
+        newPage(args).handler(
+          {params: {url: 'https://example.com'}},
+          response,
+          context,
+        ),
+        actual => {
+          assert.equal(actual, error);
+          assert.match(
+            formatToolDiagnostic(actual, 'execution').message,
+            /Error: net::ERR_CONNECTION_REFUSED\nCause: TypeError: navigation transport failed/,
+          );
+          return true;
+        },
+      );
+      sinon.assert.calledOnce(page.pptrPage.goto);
+    });
     it('sets the selected page and response flags', async () => {
       const {page, context, response, args} = createHandlerMocks();
       context.newPage.resolves(page);
@@ -1571,7 +1596,7 @@ describe('pages', () => {
         assert.ok(response.includePages);
         assert.strictEqual(
           response.responseLines.join('\n'),
-          'Unable to reload the selected page: Navigation timeout of 500 ms exceeded.\nDismissed a beforeunload dialog.',
+          'Unable to reload the selected page: TimeoutError: Navigation timeout of 500 ms exceeded.\nDismissed a beforeunload dialog.',
         );
       });
     });

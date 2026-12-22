@@ -3,7 +3,6 @@
 // found in the LICENSE file.
 
 import {zod} from '../third_party/index.js';
-import {toolError} from '../utils/errorHandling.js';
 
 import {ToolCategory} from './categories.js';
 import {defineTool, type ToolFactory} from './ToolDefinition.js';
@@ -86,7 +85,7 @@ export const reloadExtension: ToolFactory = defineTool(() => ({
     const {id} = request.params;
     const extension = await context.getExtension(id);
     if (!extension) {
-      throw toolError`Extension with ID ${id} not found.`;
+      throw new Error(`Extension with ID ${id} not found.`);
     }
     await context.installExtension(extension.path);
     response.appendResponseLine('Extension reloaded.');

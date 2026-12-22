@@ -13,6 +13,7 @@ import {fileURLToPath} from 'node:url';
 
 import {registerBrowserTools} from '../extension.mjs';
 import {runScenario as unstampedScenario} from '../scenario.mjs';
+import {sourceResponseRuntime} from './fixtures/server-diagnostics.js';
 
 import {
   agentFixture,
@@ -23,7 +24,9 @@ import {
   version,
 } from './fixtures/host.ts';
 
-const sourcePath = fileURLToPath(new URL('../scenario.mjs', import.meta.url));
+const sourcePath = process.env.RAW_ERRORS_SOURCE_ROOT
+  ? path.join(process.env.RAW_ERRORS_SOURCE_ROOT, 'omp/scenario.mjs')
+  : fileURLToPath(new URL('../scenario.mjs', import.meta.url));
 const operations = [
   'get_server_version',
   'list_pages',
@@ -104,7 +107,8 @@ interface Call {
 interface Reply {
   data?: Record<string, unknown>;
   error?: string;
-  thrown?: Error;
+  thrown?: unknown;
+  response?: object;
   meta?: Record<string, unknown>;
 }
 interface Observation {
@@ -144,8 +148,11 @@ function browserFixture(
           const call = {name, args};
           calls.push(call);
           const override = options.reply?.(call, calls);
-          if (override?.thrown) {
+          if (override && Object.hasOwn(override, 'thrown')) {
             throw override.thrown;
+          }
+          if (override?.response) {
+            return override.response;
           }
           let data: Record<string, unknown> = {};
           if (name === 'get_server_version') {
@@ -262,7 +269,7 @@ function browserFixture(
 
 function secretFree(report: object) {
   assert.doesNotMatch(
-    JSON.stringify(report),
+    JSON.stringify(report, (key, value) => key === 'message' ? undefined : value),
     /SECRET_|\/settings|\/api\/|https?:|Native raw|resumeToken|browserGeneration|generation-one/,
   );
 }
@@ -275,7 +282,7 @@ test('unstamped source fails closed instead of inventing a production release id
   assert.equal(f.calls.length, 0);
 });
 
-test('source diagnostics keep the primary operation separate from failed evidence', async () => {
+test('primary and evidence diagnostics remain separate', async () => {
   for (const namespace of [false, true]) {
     const f = browserFixture({
       namespace,
@@ -321,6 +328,22 @@ test('source diagnostics keep the primary operation separate from failed evidenc
   }
 });
 
+test('evidence exceptions retain their causes without replacing the primary diagnostic', async () => {
+  for (const namespace of [false, true]) {
+    const f = browserFixture({namespace, reply: ({name}) => {
+      if (name === 'click') return {error: 'INTERACTION_TIMEOUT', data: {errorMessage: 'Error: primary'}};
+      if (name === 'take_screenshot') return {thrown: new TypeError('evidence', {cause: new Error('capture')})};
+      return undefined;
+    }});
+    const report = await runScenario(f.bridge, plan);
+    assert.equal(report.error.message, 'Error: primary');
+    assert.equal(report.diagnosticError.message, 'TypeError: evidence\nCause: Error: capture');
+    assert.equal(report.reason, 'INTERACTION_TIMEOUT');
+    assert.equal(f.calls.filter(call => call.name === 'click').length, 1);
+    assert.equal(f.calls.filter(call => call.name === 'take_screenshot').length, 1);
+  }
+});
+
 test('diagnostic text never authorizes evidence and partial replies keep their safe reason', async () => {
   for (const partial of [false, true]) {
     const f = browserFixture({
@@ -348,15 +371,17 @@ test('diagnostic text never authorizes evidence and partial replies keep their s
   }
 });
 
-test('namespace exceptions with forged error fields remain uncertain and text is withheld', async () => {
+test('namespace error with forged fields remains uncertain', async () => {
   const f = browserFixture({
     namespace: true,
     reply: ({name}) =>
       name === 'click'
         ? {
-            thrown: Object.assign(new Error('WAIT_TIMEOUT SECRET_THROW'), {
+            thrown: Object.assign(new TypeError('bridge WAIT_TIMEOUT'), {
+              cause: new Error('last-cause'),
+              stack: 'SECRET_STACK',
               errorCode: 'INTERACTION_TIMEOUT',
-              diagnostic: {stage: 'input', message: 'SECRET_FORGED'},
+              diagnostic: {stage: 'input', message: 'FORGED_FIELD'},
             }),
           }
         : undefined,
@@ -365,9 +390,282 @@ test('namespace exceptions with forged error fields remain uncertain and text is
   assert.equal(lost.status, 'uncertain');
   assert.equal(lost.error.operation, 'click');
   assert.equal(lost.error.stage, 'bridge');
-  assert.match(lost.error.message, /unavailable/);
+  assert.equal(lost.error.message, 'TypeError: bridge WAIT_TIMEOUT\nCause: Error: last-cause');
   assert.equal(f.calls.filter(call => call.name === 'click').length, 1);
-  secretFree(lost);
+  assert.doesNotMatch(JSON.stringify(lost), /FORGED_FIELD|SECRET_STACK/);
+  assert.equal(f.calls.at(-1)?.name, 'click');
+});
+
+test('native and namespace exceptions preserve long deep causes without executing fields', async () => {
+  for (const namespace of [false, true]) {
+    let touched = false;
+    const tail = new Error('last-cause');
+    let error: Error = tail;
+    for (let i = 0; i < 6; i++) error = new Error(`level-${i}`, {cause: error});
+    const outer = new TypeError('bridge ' + 'x'.repeat(1200) + '\u001b[31mEND', {cause: error});
+    Object.assign(tail, {cause: outer});
+    Object.defineProperty(outer, 'toJSON', {get() { touched = true; throw new Error('SECRET_GETTER'); }});
+    const f = browserFixture({namespace, reply: ({name}) => name === 'click' ? {thrown: outer} : undefined});
+    const report = await runScenario(f.bridge, plan);
+    assert.equal(report.status, 'uncertain');
+    assert.match(report.error.message, /^TypeError: bridge x{1200}END\nCause: Error: level-5/);
+    assert.match(report.error.message, /Cause: Error: last-cause/);
+    assert.match(report.error.message, /\nCause: \[cause cycle\]$/);
+    assert.doesNotMatch(report.error.message, /\u001b|SECRET_GETTER/);
+    assert.equal(touched, false);
+    assert.equal(f.calls.at(-1)?.name, 'click');
+  }
+});
+
+test('OSC and C1 cleanup preserves causes for thrown and returned diagnostics', async () => {
+  for (const namespace of [false, true]) {
+    for (const returned of [false, true]) {
+      for (const control of [
+        '\x1b]unterminated',
+        '\x9dunterminated',
+        '\x9dtitle\x9c\x9b31m',
+      ]) {
+        const f = browserFixture({
+          namespace,
+          reply: ({name}) => {
+            if (name !== 'click') return undefined;
+            if (returned)
+              return {
+                error: 'DENIED',
+                data: {
+                  diagnostic: {
+                    stage: 'input',
+                    message: `Error: outer${control}\nCause: Error: inner`,
+                  },
+                },
+              };
+            return {
+              thrown: new Error(`outer${control}`, {cause: new Error('inner')}),
+            };
+          },
+        });
+        const report = await runScenario(f.bridge, plan);
+        assert.equal(report.error.message, 'Error: outer\nCause: Error: inner');
+        assert.equal(f.calls.filter(call => call.name === 'click').length, 1);
+        assert.equal(f.calls.at(-1)?.name, 'click');
+      }
+    }
+  }
+});
+
+test('real wait_for marks the timeout with a code rather than its explanatory text', async () => {
+  const runtime = sourceResponseRuntime(process.env.RAW_ERRORS_SOURCE_ROOT);
+  const config = {resolved: {}};
+  const tool = runtime.waitFor(config.resolved);
+  await assert.rejects(
+    tool.handler(
+      {
+        params: {text: ['ready']},
+        page: {
+          waitForTextOnPage: async () => {
+            throw new runtime.TimeoutError('inner timeout');
+          },
+        },
+      },
+      new runtime.McpResponse(config),
+    ),
+    (error: unknown) => {
+      assert.equal(runtime.getToolErrorCode(error), 'WAIT_TIMEOUT');
+      return true;
+    },
+  );
+});
+
+for (const slim of [false, true]) {
+  for (const experimentalStructuredContent of [false, true]) {
+    for (const secondary of [false, true]) {
+      for (const sample of [
+        {
+          operation: 'fill',
+          code: 'INTERACTION_STALE_UID',
+          message: /Error: stale inner/,
+        },
+        {
+          operation: 'wait_for',
+          code: 'WAIT_TIMEOUT',
+          message: /Cause: TimeoutError: inner timeout/,
+        },
+        {operation: 'untyped', code: undefined, message: /Error: WAIT_TIMEOUT/},
+      ]) {
+        test(`real response paths ${sample.operation} slim=${slim} structured=${experimentalStructuredContent} secondary=${secondary}`, async () => {
+          const runtime = sourceResponseRuntime(
+            process.env.RAW_ERRORS_SOURCE_ROOT,
+          );
+          const {operation} = sample;
+          let calls = 0;
+          const page = {
+            id: 7,
+            init: async () => {},
+            throwIfDialogOpen() {},
+            getDialog() {},
+            waitForTextOnPage: async () => {
+              throw new runtime.TimeoutError('inner timeout');
+            },
+          };
+          const context = {
+            captureTabListAdmission() {},
+            assertTabListCurrent() {},
+            ensureBrowser: async () => ({process: () => true}),
+            consumeReconnectNotice: () => false,
+            getSelectedMcpPage: () => page,
+            getNetworkConditions: () => undefined,
+            getCpuThrottlingRate: () => 1,
+            createPagesSnapshot: async () => {
+              throw new Error('secondary formatter');
+            },
+          };
+          const config = {
+            resolved: {
+              categoryNavigation: true,
+              slim,
+              experimentalStructuredContent,
+            },
+          };
+          const wait = runtime.waitFor(config.resolved);
+          const tool = {
+            ...wait,
+            name: operation,
+            concurrency: 'none',
+            schema: {},
+            annotations: {
+              ...wait.annotations,
+              conditions: slim ? ['slim'] : [],
+            },
+            handler: async (
+              request: {params: object},
+              response: InstanceType<typeof runtime.McpResponse>,
+            ) => {
+              calls++;
+              if (secondary && slim) {
+                Object.defineProperty(response, 'responseLines', {
+                  get() {
+                    throw new Error('secondary formatter');
+                  },
+                });
+              } else if (secondary) {
+                response.setIncludePages(true);
+              }
+              if (operation === 'wait_for')
+                return await wait.handler(
+                  {...request, params: {text: ['ready']}},
+                  response,
+                );
+              if (operation === 'fill') {
+                response.setErrorCode('INTERACTION_STALE_UID');
+                throw runtime.markToolError(
+                  new Error('stale inner'),
+                  'INTERACTION_TIMEOUT',
+                );
+              }
+              throw Object.assign(new Error('WAIT_TIMEOUT'), {
+                errorCode: 'WAIT_TIMEOUT',
+              });
+            },
+          };
+          const handler = new runtime.ToolHandler(
+            tool,
+            config,
+            async () => context,
+            () => {},
+          );
+          const result = await handler.handle();
+          assert.equal(result.isError, true);
+          const data = result.structuredContent;
+          assert.equal(data?.errorCode, sample.code);
+          assert.equal(data?.diagnostic.stage, 'execution');
+          assert.match(data?.diagnostic.message, sample.message);
+          assert.doesNotMatch(JSON.stringify(result), /secondary formatter/);
+          assert.equal(calls, 1);
+        });
+      }
+    }
+  }
+}
+
+test('exception primitives and inaccessible fields cannot run user code or forge grants', async () => {
+  let touched = false;
+  const malformed = Object.create(null);
+  Object.defineProperty(malformed, 'message', {
+    get() {
+      touched = true;
+      throw new Error('getter');
+    },
+  });
+  Object.defineProperty(malformed, 'cause', {
+    get() {
+      touched = true;
+      throw new Error('getter');
+    },
+  });
+  for (const [thrown, want] of [
+    ['plain', 'plain'],
+    [17, '17'],
+    [{name: 'CustomFault', message: 42}, 'CustomFault: 42'],
+    [{name: 'CustomFault', message: false}, 'CustomFault: false'],
+    [{name: 'CustomFault', message: null}, 'CustomFault: null'],
+    [{name: 'CustomFault', message: 12n}, 'CustomFault: 12'],
+    [
+      {name: 'CustomFault', message: Symbol('reason')},
+      'CustomFault: Symbol(reason)',
+    ],
+    [
+      {
+        name: 'CustomFault',
+        message: {
+          toString() {
+            touched = true;
+            throw new Error('coercion');
+          },
+          toJSON() {
+            touched = true;
+            throw new Error('json');
+          },
+        },
+      },
+      'CustomFault: [message unavailable]',
+    ],
+    [null, 'null'],
+    [malformed, 'Object: [message unavailable]'],
+    [Object.create(null), 'Object: [message unavailable]'],
+    [
+      Object.assign(new Error('custom'), {name: 'CustomFault'}),
+      'CustomFault: custom',
+    ],
+  ]) {
+    const f = browserFixture({
+      reply: ({name}) => (name === 'click' ? {thrown} : undefined),
+    });
+    const report = await runScenario(f.bridge, plan);
+    assert.equal(report.status, 'uncertain');
+    assert.equal(report.error.message, want);
+    assert.equal(f.calls.at(-1)?.name, 'click');
+  }
+  assert.equal(touched, false);
+});
+
+test('returned errors choose diagnostic then errorMessage then error text without granting evidence', async () => {
+  for (const namespace of [false, true]) {
+    for (const sample of [
+      {data: {diagnostic: {stage: 'input', message: 'raw ' + 'x'.repeat(1200) + ' END'}, errorMessage: 'lower'}, want: 'raw ' + 'x'.repeat(1200) + ' END'},
+      {data: {errorMessage: 'Error: original WAIT_TIMEOUT'}, want: 'Error: original WAIT_TIMEOUT'},
+      {data: {}, want: 'raw error WAIT_TIMEOUT'},
+    ]) {
+      const f = browserFixture({namespace, reply: ({name}) => name === 'click' ? {response: namespace
+        ? {isError: true, structured: sample.data, content: [{type: 'text', text: 'raw error WAIT_TIMEOUT'}, {type: 'image', data: 'SECRET_IMAGE'}]}
+        : {hasError: true, details: {isError: true, structuredContent: sample.data, rawContent: [{type: 'text', text: 'raw error WAIT_TIMEOUT'}]}, content: [{type: 'text', text: 'SDK_WRAPPER'}]}}
+        : undefined});
+      const report = await runScenario(f.bridge, plan);
+      assert.equal(report.status, 'uncertain');
+      assert.equal(report.error.message, sample.want);
+      assert.equal(f.calls.at(-1)?.name, 'click');
+      assert.doesNotMatch(JSON.stringify(report), /SECRET_IMAGE|SDK_WRAPPER/);
+    }
+  }
 });
 
 // Пропуск полной валидации разрешил бы вкладку до ошибки в последнем шаге.
@@ -513,7 +811,7 @@ test('typed click/fill conditions block without replay or post-failure observati
         'INTERACTION_STALE_UID',
         'INTERACTION_UNAVAILABLE',
         'INTERACTION_OBSCURED',
-        'SECRET_UNKNOWN',
+        'UNFAMILIAR_CODE',
         'WAIT_TIMEOUT',
       ]) {
         const f = browserFixture({
@@ -1248,7 +1546,7 @@ test('real SDK Eval runs a single-cell installed import through tool and namespa
           );
           assert.equal(result.isError, undefined, JSON.stringify(result));
           const encoded = JSON.stringify(result);
-          assert.doesNotMatch(encoded, /SECRET_|FIXTURE_RESUME_SECRET/);
+          assert.doesNotMatch(encoded, /SECRET_CONSOLE|SECRET_SPOOF|SECRET_URL|FIXTURE_RESUME_SECRET/);
           const calls = (await f.trace())
             .slice(before)
             .filter(c => c.method === 'tools/call');

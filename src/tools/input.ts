@@ -13,12 +13,6 @@ import {loadBrowser, zod} from '../third_party/index.js';
 import type {TextSnapshotNode} from '../types.js';
 import {validateBackgroundPopupUrl} from '../utils/backgroundPopup.js';
 import {observeInputTarget, waitForClickTarget} from '../utils/clickTarget.js';
-import {
-  diagnosticIdentifier,
-  safeDiagnostic,
-  safeToolError,
-  toolError,
-} from '../utils/errorHandling.js';
 import {parseKey, throwIfInvalidKey} from '../utils/keyboard.js';
 import {logger} from '../utils/logger.js';
 import {raceWithSignal} from '../utils/raceWithSignal.js';
@@ -83,18 +77,18 @@ async function handleActionError(
   page: ContextPage,
 ): Promise<void> {
   if (page.getDialog()) {
-    logger?.('action interrupted by a dialog', error);
+    logger?.('action interrupted by a dialog');
     return;
   }
 
-  logger?.('failed to act using a locator', error);
+  logger?.('failed to act using a locator');
   const {TimeoutError} = await loadBrowser();
-  let message = safeDiagnostic`Failed to interact with the element with uid ${diagnosticIdentifier(uid)}.`;
+  let message = `Failed to interact with the element with uid ${uid}.`;
   if (error instanceof TimeoutError) {
     message +=
       ' The element did not become interactive within the configured timeout.';
   }
-  throw safeToolError(message, {cause: error});
+  throw new Error(message, {cause: error});
 }
 
 function handleInputLookupError(
@@ -166,8 +160,7 @@ async function handleInputError(
         {
           timeoutMs: 200,
           signal,
-          createError: () =>
-            safeToolError('Interaction observation unavailable.'),
+          createError: () => new Error('Interaction observation unavailable.'),
         },
       );
       if (observed && observed !== 'moving' && observed !== 'scroll') {
@@ -220,7 +213,7 @@ async function waitForEventsAfterRawInput(
     if (!page.getDialog()) {
       throw error;
     }
-    logger?.('action interrupted by a dialog', error);
+    logger?.('action interrupted by a dialog');
     return undefined;
   }
 }
@@ -317,12 +310,12 @@ export const click: PageToolFactory = definePageTool<typeof clickSchema>(
     handler: async (request, response, context) => {
       if (request.params.backgroundPopupUrl !== undefined) {
         if (request.params.dblClick || request.params.button === 'right') {
-          throw safeToolError(
+          throw new Error(
             'backgroundPopupUrl requires a single left activation.',
           );
         }
         if (args.javascriptEvaluation === false) {
-          throw safeToolError(
+          throw new Error(
             'backgroundPopupUrl requires JavaScript evaluation to be enabled.',
           );
         }
@@ -431,17 +424,11 @@ export const click: PageToolFactory = definePageTool<typeof clickSchema>(
         }
       } catch (error) {
         if (pointerPhase === 'preparing' && request.page.getDialog()) {
-          throw safeToolError('A dialog interrupted click preparation.');
+          throw new Error('A dialog interrupted click preparation.', {
+            cause: error,
+          });
         }
-        const {TimeoutError} = await loadBrowser();
-        // Нативный отказ может содержать разметку перекрывающего элемента.
-        const failure =
-          !pointerPhase || error instanceof TimeoutError
-            ? error
-            : safeToolError(
-                'Click failed. Check the target before continuing.',
-              );
-        await handleActionError(failure, uid, request.page);
+        await handleActionError(error, uid, request.page);
         response.appendResponseLine(
           `The element was ${verb} and it opened a dialog.`,
         );
@@ -610,7 +597,7 @@ async function selectOption(
     }
   }
   if (!optionFound) {
-    throw toolError`Could not find option with text "${value}"`;
+    throw new Error(`Could not find option with text "${value}"`);
   }
 }
 
@@ -689,7 +676,9 @@ async function fillFormElements(
                   }),
                 );
             } else {
-              throw toolError`Checkboxes, radio boxes and toggles require "true" or "false" value, but ${value} was used`;
+              throw new Error(
+                `Checkboxes, radio boxes and toggles require "true" or "false" value, but ${value} was used`,
+              );
             }
           } else {
             // Increase timeout for longer input values.
@@ -1006,8 +995,11 @@ export const uploadFile: PageToolFactory = definePageTool(() => ({
               }),
             ),
         ]);
-      } catch {
-        throw toolError`Failed to upload file. The element could not accept the file directly, and clicking it did not trigger a file chooser.`;
+      } catch (error) {
+        throw new Error(
+          'Failed to upload file. The element could not accept the file directly, and clicking it did not trigger a file chooser.',
+          {cause: error},
+        );
       } finally {
         observation.abort();
       }

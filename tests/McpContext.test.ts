@@ -2933,6 +2933,44 @@ describe('McpContext', () => {
     });
   });
 
+  it('does not log configured root URIs or filesystem errors when a root cannot be resolved', async () => {
+    const taskRunner = new TaskRunner();
+    const getBrowser = sinon.stub<[], Promise<Browser>>();
+    const context = McpContext.create(
+      undefined,
+      {
+        config: createMockServerConfig({performanceCrux: false}),
+        heapSnapshotManager: new HeapSnapshotManager(taskRunner),
+        taskRunner,
+        tabOwnership: createMockTabOwnershipContext(),
+        getBrowser,
+      },
+      Locator,
+    );
+    const rootPath = path.resolve(os.homedir(), 'ROOT_URI_CANARY');
+    const targetPath = path.join(rootPath, 'document.txt');
+    const rootUri = pathToFileURL(rootPath).href;
+    context.setRoots([{uri: rootUri, name: 'workspace'}]);
+    const realpath = sinon.stub(fs, 'realpath').callThrough();
+    realpath.withArgs(targetPath).resolves(targetPath);
+    realpath.withArgs(rootPath).rejects(new Error('LOG_CANARY'));
+    const warn = sinon.stub(console, 'warn');
+    try {
+      await assert.rejects(context.validatePath(targetPath), /Access denied/);
+      const logOutput = warn
+        .getCalls()
+        .map(call => call.args.join(' '))
+        .join('\n');
+      assert.match(logOutput, /Could not resolve configured root/);
+      assert.doesNotMatch(logOutput, /LOG_CANARY|ROOT_URI_CANARY/);
+      sinon.assert.notCalled(getBrowser);
+    } finally {
+      warn.restore();
+      realpath.restore();
+      context.dispose();
+    }
+  });
+
   it('validatePath allows paths within roots', async () => {
     using workspace = createTempDir('workspace-test-', os.homedir());
     await withMcpContext(async (_response, context) => {

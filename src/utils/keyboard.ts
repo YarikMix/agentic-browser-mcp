@@ -4,8 +4,6 @@
 
 import type {KeyInput} from '../third_party/browser.js';
 
-import {markToolError, toolError} from './errorHandling.js';
-
 // See the KeyInput type for the list of supported keys.
 const validKeys = new Set([
   '0',
@@ -280,10 +278,7 @@ export function throwIfInvalidKey(key: string): KeyInput {
   if (isValidKey(key)) {
     return key;
   }
-  throw markToolError(
-    new Error(invalidKeyMessage(key)),
-    'Invalid key. Use a supported key name.',
-  );
+  throw new Error(invalidKeyMessage(key));
 }
 
 /**
@@ -307,11 +302,11 @@ export function parseKey(keyInput: string): [KeyInput, ...KeyInput[]] {
 
   const primaryKey = result.at(-1);
   if (primaryKey === undefined) {
-    throw toolError`Key ${keyInput} could not be parsed.`;
+    throw new Error(`Key ${keyInput} could not be parsed.`);
   }
 
   if (new Set(result).size !== result.length) {
-    throw toolError`Key ${keyInput} contains duplicate keys.`;
+    throw new Error(`Key ${keyInput} contains duplicate keys.`);
   }
 
   return [primaryKey, ...result.slice(0, -1)];

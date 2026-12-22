@@ -44,7 +44,6 @@ import type {AnyToolDefinition} from './tools/ToolDefinition.js';
 import {createTools} from './tools/tools.js';
 import {logCruxDisclaimer} from './utils/disclaimers.js';
 import {parseDurationMs} from './utils/duration.js';
-import {getErrorMessage, safeToolError} from './utils/errorHandling.js';
 import {IdleTimer} from './utils/IdleTimer.js';
 import {logger} from './utils/logger.js';
 import {TaskRunner} from './utils/TaskRunner.js';
@@ -155,8 +154,8 @@ export class McpServer {
       try {
         onclose?.();
       } finally {
-        void this.close().catch(error => {
-          logger?.('Failed to clean up after MCP transport close', error);
+        void this.close().catch(() => {
+          logger?.('Failed to clean up after MCP transport close');
         });
       }
     };
@@ -300,9 +299,9 @@ export class McpServer {
     );
     try {
       watcher.start();
-    } catch (err) {
+    } catch {
       watcher.dispose();
-      console.error(`Failed to watch ${configPath}: ${getErrorMessage(err)}`);
+      console.error(`Failed to watch ${configPath}`);
       return;
     }
     this.#configWatcher = watcher;
@@ -323,8 +322,8 @@ export class McpServer {
       const fileArgs = ConfigParser.parseConfigFile(configPath, content);
       config = this.#config.withFileArgs(fileArgs);
       nextConfig = this.#config.mergeReloadable(config);
-    } catch (err) {
-      const message = `Keeping the previous configuration, failed to reload ${configPath}: ${getErrorMessage(err)}`;
+    } catch {
+      const message = `Keeping the previous configuration, failed to reload ${configPath}`;
       logger?.(message);
       console.error(message);
       return;
@@ -375,7 +374,7 @@ export class McpServer {
         await cleanup();
       } catch (err) {
         cleanupErrors.push(err);
-        logger?.('Failed to release browser state', err);
+        logger?.('Failed to release browser state');
       }
     }
     const stopCleanupFailed = cleanupErrors.length > 0;
@@ -383,7 +382,7 @@ export class McpServer {
       await context?.disposeNetworkOverrides();
     } catch (err) {
       cleanupErrors.push(err);
-      logger?.('Failed to dispose network overrides', err);
+      logger?.('Failed to dispose network overrides');
     }
     if (cleanupErrors.length) {
       try {
@@ -394,8 +393,8 @@ export class McpServer {
     }
     try {
       context?.dispose();
-    } catch (err) {
-      logger?.('Failed to dispose context', err);
+    } catch {
+      logger?.('Failed to dispose context');
     }
     try {
       this.#heapSnapshotManager.dispose();
@@ -419,8 +418,8 @@ export class McpServer {
   }
 
   [Symbol.dispose](): void {
-    this.close().catch(err => {
-      logger?.('Failed to dispose McpServer', err);
+    this.close().catch(() => {
+      logger?.('Failed to dispose McpServer');
     });
   }
 
@@ -479,14 +478,14 @@ export class McpServer {
       );
       this.#lastClientRoots = result.roots;
       this.#context?.setRoots(this.#combinedRoots());
-    } catch (e) {
-      logger?.('Failed to list roots', e);
+    } catch {
+      logger?.('Failed to list roots');
     }
   }
 
   #ensureContext(): Promise<McpContext> {
     if (this.#closing) {
-      return Promise.reject(safeToolError('MCP server is closed'));
+      return Promise.reject(new Error('MCP server is closed'));
     }
     if (this.#context) {
       return Promise.resolve(this.#context);
@@ -520,10 +519,10 @@ export class McpServer {
         if (this.#closing) {
           try {
             context.dispose();
-          } catch (err) {
-            logger?.('Failed to dispose context', err);
+          } catch {
+            logger?.('Failed to dispose context');
           }
-          throw safeToolError('MCP server is closed');
+          throw new Error('MCP server is closed');
         }
         context.setRoots(this.#combinedRoots());
         this.#context = context;
@@ -538,7 +537,7 @@ export class McpServer {
 
   async #getContext(): Promise<McpContext> {
     if (this.#closing) {
-      throw safeToolError('MCP server is closed');
+      throw new Error('MCP server is closed');
     }
     if (this.#lastClientRoots === undefined) {
       // Nothing listed yet, so this call has to wait – bounded, since every
@@ -584,9 +583,9 @@ export class McpServer {
         await this.#context.onBrowserClosed();
       }
       await this.#browserManager.close();
-    } catch (err) {
+    } catch {
       if (!controller.signal.aborted) {
-        logger?.('Failed to close idle browser', err);
+        logger?.('Failed to close idle browser');
       }
     } finally {
       if (this.#idleCloseAbortController === controller) {

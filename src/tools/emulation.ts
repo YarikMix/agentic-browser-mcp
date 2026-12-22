@@ -8,7 +8,6 @@ import {
   PREFERS_CONTRAST_VALUES,
   PREFERS_REDUCED_MOTION_VALUES,
 } from '../types.js';
-import {safeToolError, toolError} from '../utils/errorHandling.js';
 import {zodTransform} from '../utils/zod.js';
 
 import {ToolCategory} from './categories.js';
@@ -32,17 +31,15 @@ function headerStringTransform(
   try {
     parsed = JSON.parse(value);
   } catch (error) {
-    throw safeToolError('Invalid JSON for headers', {cause: error});
+    throw new Error('Invalid JSON for headers', {cause: error});
   }
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    throw safeToolError(
-      'Invalid JSON for headers: Headers must be a JSON object',
-    );
+    throw new Error('Invalid JSON for headers: Headers must be a JSON object');
   }
   const headers: Record<string, string> = {};
   for (const [key, headerValue] of Object.entries(parsed)) {
     if (typeof headerValue !== 'string') {
-      throw toolError`Header "${key}" must have a string value`;
+      throw new Error(`Header "${key}" must have a string value`);
     }
     headers[key] = headerValue;
   }

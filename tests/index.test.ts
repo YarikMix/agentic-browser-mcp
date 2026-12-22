@@ -612,10 +612,7 @@ describe('e2e', {concurrency: true}, () => {
         );
 
         assert.strictEqual(result.isError, true);
-        assert.match(
-          getFirstText(result),
-          /A dialog is open \(\[value withheld\]: \[value withheld\]\)\./,
-        );
+        assert.match(getFirstText(result), /A dialog is open \(alert:/);
       });
     });
   });

@@ -13,8 +13,9 @@ export class SlimMcpResponse extends McpResponse {
   }> {
     const diagnostic = this.diagnostic;
     const responseText = diagnostic
-      ? [...this.responseLines, `Error: ${diagnostic.message}`].join('\n')
+      ? [...this.responseLines, diagnostic.message].join('\n')
       : this.responseLines.join('\n');
+    const code = this.errorCode;
     const text: TextContent = {
       type: 'text',
       text: responseText,
@@ -25,6 +26,7 @@ export class SlimMcpResponse extends McpResponse {
         ...text,
         ...(this.createdPage ? {createdPage: this.createdPage} : {}),
         ...(diagnostic ? {diagnostic, errorMessage: diagnostic.message} : {}),
+        ...(code ? {errorCode: code} : {}),
       },
     };
   }

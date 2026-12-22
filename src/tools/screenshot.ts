@@ -10,7 +10,6 @@ import type {
   ScreenshotClip,
 } from '../third_party/browser.js';
 import {zod} from '../third_party/index.js';
-import {safeToolError} from '../utils/errorHandling.js';
 
 import {ToolCategory} from './categories.js';
 import {definePageTool, type PageToolFactory} from './ToolDefinition.js';
@@ -212,7 +211,7 @@ export const screenshot: PageToolFactory = definePageTool(
           {
             error: 'Providing both "temporary" and "filePath" is not allowed.',
             params: {
-              diagnostic: safeToolError(
+              diagnostic: new Error(
                 'Providing both "temporary" and "filePath" is not allowed.',
               ),
             },
@@ -226,7 +225,7 @@ export const screenshot: PageToolFactory = definePageTool(
       },
       handler: async (request, response, context) => {
         if (request.params.uid && request.params.fullPage) {
-          throw safeToolError(
+          throw new Error(
             'Providing both "uid" and "fullPage" is not allowed.',
           );
         }

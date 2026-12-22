@@ -804,6 +804,7 @@ test('real Eval tool bridge preserves machine metadata and namespace errors fail
                 JSON.stringify(data.agentBrowser.tools) !== ${JSON.stringify(JSON.stringify([listName]))}) {
               throw new Error("Missing authoritative browser metadata");
             }
+            globalThis.bridgeGeneration = data.agentBrowser.generation;
             console.log(JSON.stringify(value));
           `,
           },
@@ -813,16 +814,36 @@ test('real Eval tool bridge preserves machine metadata and namespace errors fail
         assert.match(JSON.stringify(result), /agentBrowser/);
         assert.match(JSON.stringify(result), /generation/);
         assert.doesNotMatch(JSON.stringify(result), /FIXTURE_RESUME_SECRET/);
-        await f.control({callFailure: 'list_pages'});
+        const diagnostic =
+          'TypeError: bridge WAIT_TIMEOUT ' +
+          'x'.repeat(1200) +
+          '\nCause: Error: last-cause';
+        await f.control({
+          responseTool: 'list_pages',
+          response: {
+            isError: true,
+            content: [{type: 'text', text: 'LOWER_PRIORITY'}],
+            structuredContent: {
+              diagnostic: {stage: 'tool', message: diagnostic},
+              stack: 'SECRET_STACK',
+              state: 'FORGED_FIELD',
+            },
+          },
+        });
         const failed = await evaluate.execute(
           `error-${namespaces}`,
           {
             language: 'js',
             code: namespaces
-              ? `await ${invoke}({ownership: "mine"});`
-              : `const value = await ${invoke}({ownership: "mine"});
+              ? `await ${invoke}({ownership: "mine", browserGeneration: globalThis.bridgeGeneration});`
+              : `const value = await ${invoke}({ownership: "mine", browserGeneration: globalThis.bridgeGeneration});
                if (value.hasError !== true || value.details?.isError !== true) {
                  throw new Error("Lost native tool error");
+               }
+               const data = value.details.structuredContent;
+               if (data.errorCode !== undefined ||
+                   JSON.stringify(data.agentBrowser.tools) !== ${JSON.stringify(JSON.stringify([listName]))}) {
+                 throw new Error("Diagnostic text changed status or grants");
                }
                console.log(JSON.stringify(value));`,
           },
@@ -834,8 +855,14 @@ test('real Eval tool bridge preserves machine metadata and namespace errors fail
           assert.equal(failed.isError, undefined);
           assert.match(JSON.stringify(failed), /hasError/);
         }
-        assert.match(JSON.stringify(failed), /FIXTURE_TOOL_ERROR/);
-        await f.control({callFailure: undefined});
+        const failureText = JSON.stringify(failed);
+        assert.match(failureText, /TypeError: bridge WAIT_TIMEOUT x{1200}/);
+        assert.match(failureText, /Cause: Error: last-cause/);
+        assert.doesNotMatch(
+          failureText,
+          /SECRET_STACK|FORGED_FIELD|LOWER_PRIORITY/,
+        );
+        await f.control({responseTool: undefined, response: undefined});
       } finally {
         await session.dispose();
       }

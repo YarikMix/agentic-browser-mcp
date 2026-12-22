@@ -112,12 +112,14 @@ describe('script', () => {
             Reflect.get(result.structuredContent, 'errorCode'),
             sample.syntax ? 'EVALUATE_SCRIPT_SYNTAX_ERROR' : undefined,
           );
-          assert.doesNotMatch(JSON.stringify(result), /SECRET_/);
           if (!sample.syntax) {
             assert.match(
-              JSON.stringify(result.content),
-              /untrusted message withheld/,
+              JSON.stringify(result),
+              /SECRET_RUNTIME|SECRET_PREPARATION/,
             );
+          }
+          if (!sample.syntax) {
+            assert.match(JSON.stringify(result.content), /Error:|SyntaxError:/);
           }
         });
       });
@@ -330,7 +332,18 @@ describe('script', () => {
           {fn: "() => { throw 'str-thrown'; }", expected: 'str-thrown'},
           {fn: "async () => { throw 'async-str'; }", expected: 'async-str'},
           {fn: '() => Promise.reject(42)', expected: '42'},
-          {fn: '() => { throw {code: 42}; }', expected: '{"code":42}'},
+          {
+            fn: '() => { throw {code: 42}; }',
+            expected: '[message unavailable]',
+          },
+          {
+            fn: '() => { throw {message: "object failure", toJSON() { throw new Error("unexpected toJSON"); }}; }',
+            expected: 'object failure',
+          },
+          {
+            fn: '() => { throw {get message() { throw new Error("unexpected getter"); }, toJSON() { throw new Error("unexpected toJSON"); }}; }',
+            expected: '[message unavailable]',
+          },
           {
             fn: "() => { throw new Error('err-thrown'); }",
             expected: 'err-thrown',
