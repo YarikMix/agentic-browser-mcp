@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {existsSync, readFileSync} from 'node:fs';
+import {readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import path from 'node:path';
 import * as zod from 'zod';
@@ -17,7 +17,7 @@ const ts = require('@typescript/old/lib/typescript.js');
 
 // GN собирает тяжёлые browser-импорты отдельно. Здесь исполняются исходные тела
 // bootstrap/handler/response; подменены только неиспользуемые browser-границы.
-function sourceModules(sourceRoot = root) {
+function sourceModules() {
   const sources: Record<string, true> = {
     'src/utils/errorHandling.ts': true,
     'src/ownership/TabSession.ts': true,
@@ -65,17 +65,13 @@ function sourceModules(sourceRoot = root) {
     }
     const module: {exports: Record<string, unknown>} = {exports: {}};
     cache.set(file, module);
-    const frozenFile = path.join(sourceRoot, relative);
-    const js = ts.transpileModule(
-      readFileSync(existsSync(frozenFile) ? frozenFile : file, 'utf8'),
-      {
-        compilerOptions: {
-          module: ts.ModuleKind.CommonJS,
-          target: ts.ScriptTarget.ES2023,
-          esModuleInterop: true,
-        },
+    const js = ts.transpileModule(readFileSync(file, 'utf8'), {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2023,
+        esModuleInterop: true,
       },
-    ).outputText;
+    }).outputText;
     new Function('require', 'module', 'exports', js)(
       (name: string) =>
         name.startsWith('.')
@@ -91,8 +87,8 @@ function sourceModules(sourceRoot = root) {
 
 class TimeoutError extends Error {}
 
-export function sourceResponseRuntime(sourceRoot = root) {
-  const load = sourceModules(sourceRoot);
+export function sourceResponseRuntime() {
+  const load = sourceModules();
   return {
     ...load(path.join(root, 'src/ToolHandler.ts')),
     ...load(path.join(root, 'src/McpResponse.ts')),

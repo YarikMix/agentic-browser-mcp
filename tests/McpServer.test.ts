@@ -1727,7 +1727,7 @@ describe('McpServer', () => {
       sinon.assert.calledOnceWithExactly(disposeStub);
       sinon.assert.calledOnceWithExactly(
         consoleError,
-        `Failed to watch ${configFile.path}: watch limit reached`,
+        `Failed to watch ${configFile.path}`,
       );
     });
 
@@ -1848,7 +1848,7 @@ describe('McpServer', () => {
 
       assert.strictEqual(watched.config.resolved.memoryDebugging, true);
       sinon.assert.notCalled(watched.context.onConfigChanged);
-      const expectedError = `Keeping the previous configuration, failed to reload ${configFile.path}: Invalid JSON config file: Config must be a JSON object`;
+      const expectedError = `Keeping the previous configuration, failed to reload ${configFile.path}`;
       sinon.assert.calledOnceWithExactly(consoleError, expectedError);
       sinon.assert.calledOnceWithMatch(
         watched.logStream.write,
@@ -1868,7 +1868,7 @@ describe('McpServer', () => {
 
       assert.strictEqual(watched.config.resolved.categoryPwa, undefined);
       sinon.assert.notCalled(watched.context.onConfigChanged);
-      const expectedError = `Keeping the previous configuration, failed to reload ${configFile.path}: Arguments categoryPwa and browserUrl are mutually exclusive`;
+      const expectedError = `Keeping the previous configuration, failed to reload ${configFile.path}`;
       sinon.assert.calledOnceWithExactly(consoleError, expectedError);
       sinon.assert.calledOnceWithMatch(
         watched.logStream.write,

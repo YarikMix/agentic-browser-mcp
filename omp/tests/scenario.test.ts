@@ -13,7 +13,6 @@ import {fileURLToPath} from 'node:url';
 
 import {registerBrowserTools} from '../extension.mjs';
 import {runScenario as unstampedScenario} from '../scenario.mjs';
-import {sourceResponseRuntime} from './fixtures/server-diagnostics.js';
 
 import {
   agentFixture,
@@ -23,10 +22,9 @@ import {
   startHost,
   version,
 } from './fixtures/host.ts';
+import {sourceResponseRuntime} from './fixtures/server-diagnostics.js';
 
-const sourcePath = process.env.RAW_ERRORS_SOURCE_ROOT
-  ? path.join(process.env.RAW_ERRORS_SOURCE_ROOT, 'omp/scenario.mjs')
-  : fileURLToPath(new URL('../scenario.mjs', import.meta.url));
+const sourcePath = fileURLToPath(new URL('../scenario.mjs', import.meta.url));
 const operations = [
   'get_server_version',
   'list_pages',
@@ -424,7 +422,9 @@ test('native and namespace exceptions preserve long deep causes without executin
     let touched = false;
     const tail = new Error('last-cause');
     let error: Error = tail;
-    for (let i = 0; i < 6; i++) error = new Error(`level-${i}`, {cause: error});
+    for (let i = 0; i < 6; i++) {
+      error = new Error(`level-${i}`, {cause: error});
+    }
     const outer = new TypeError(
       'bridge ' + 'x'.repeat(1200) + '\u001b[31mEND',
       {cause: error},
@@ -494,7 +494,7 @@ test('OSC and C1 cleanup preserves causes for thrown and returned diagnostics', 
 });
 
 test('real wait_for marks the timeout with a code rather than its explanatory text', async () => {
-  const runtime = sourceResponseRuntime(process.env.RAW_ERRORS_SOURCE_ROOT);
+  const runtime = sourceResponseRuntime();
   const config = {resolved: {}};
   const tool = runtime.waitFor(config.resolved);
   await assert.rejects(
@@ -533,9 +533,7 @@ for (const slim of [false, true]) {
         {operation: 'untyped', code: undefined, message: /Error: WAIT_TIMEOUT/},
       ]) {
         test(`real response paths ${sample.operation} slim=${slim} structured=${experimentalStructuredContent} secondary=${secondary}`, async () => {
-          const runtime = sourceResponseRuntime(
-            process.env.RAW_ERRORS_SOURCE_ROOT,
-          );
+          const runtime = sourceResponseRuntime();
           const {operation} = sample;
           let calls = 0;
           const page = {
