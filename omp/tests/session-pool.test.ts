@@ -24,9 +24,538 @@ import {
   native,
   version,
 } from './fixtures/host.ts';
-import {sourceBootstrapHandler} from './fixtures/server-diagnostics.js';
+import {
+  sourceBootstrapHandler,
+  sourceOwnershipRuntime,
+  sourceResponseRuntime,
+} from './fixtures/server-diagnostics.js';
 
 const text = (value: unknown) => JSON.stringify(value);
+
+for (const structured of [false, true]) {
+  test(`source pair commands validate before effects and return receipts structured=${structured}`, async () => {
+    const runtime = sourceResponseRuntime();
+    assert.equal(typeof runtime.openTabPair, 'function');
+    assert.equal(typeof runtime.switchTab, 'function');
+    let calls = 0;
+    let listed = true;
+    const signal = new AbortController().signal;
+    const tabPair = {
+      first: {id: 1, targetId: 'a'},
+      second: {id: 2, targetId: 'b'},
+      activePageId: 1,
+    };
+    const tabSwitch = {fromPageId: 1, activePageId: 2, visibility: 'confirmed'};
+    const config = {
+      resolved: {
+        categoryNavigation: true,
+        pageIdRouting: true,
+        javascriptEvaluation: true,
+        bringPagesToFront: false,
+        channel: 'beta',
+        experimentalStructuredContent: structured,
+      },
+    };
+    const context = {
+      captureTabListAdmission: () => listed,
+      assertTabListCurrent: () => {
+        if (!listed) {
+          throw runtime.markToolError(
+            new Error('TAB_LIST_REQUIRED'),
+            'TAB_LIST_REQUIRED',
+          );
+        }
+      },
+      taskQueue: new runtime.TaskRunner().createQueue(),
+      ensureBrowser: async () => ({process: () => true}),
+      consumeReconnectNotice: () => false,
+      getDevToolsData() {},
+      getSelectedMcpPageUrl() {},
+      getNetworkConditions() {},
+      getCpuThrottlingRate: () => 1,
+      openTabPair: async (input: unknown, received: AbortSignal) => {
+        assert.deepEqual(input, {
+          firstUrl: 'https://example.test/a',
+          secondUrl: 'https://example.test/a',
+        });
+        assert.equal(received, signal);
+        calls++;
+        return tabPair;
+      },
+      switchTab: async (input: unknown, received: AbortSignal) => {
+        assert.deepEqual(input, {fromPageId: 1, pageId: 2});
+        assert.equal(received, signal);
+        calls++;
+        return tabSwitch;
+      },
+    };
+    const handler = (
+      factory: (args: unknown) => unknown,
+      args = config.resolved,
+    ) =>
+      new runtime.ToolHandler(
+        factory(args),
+        {resolved: args},
+        async () => context,
+        () => {},
+      );
+    const open = handler(runtime.openTabPair);
+    for (const secondUrl of [
+      'bad',
+      'https://u:p@example.test/',
+      'javascript:alert(1)',
+      'file:///tmp/a',
+    ]) {
+      assert.equal(
+        (
+          await open.handle(
+            {firstUrl: 'https://example.test/a', secondUrl},
+            {signal},
+          )
+        ).isError,
+        true,
+      );
+    }
+    const change = handler(runtime.switchTab);
+    for (const params of [
+      {fromPageId: 1, pageId: 1},
+      {fromPageId: 1, pageId: 1.5},
+      {fromPageId: 0, pageId: 2},
+      {fromPageId: 1, pageId: Number.MAX_SAFE_INTEGER + 1},
+      {pageId: 2},
+      {fromPageId: '1', pageId: 2},
+    ]) {
+      assert.equal((await change.handle(params, {signal})).isError, true);
+    }
+    assert.equal(calls, 0);
+    for (const disabled of [
+      {slim: true},
+      {categoryNavigation: false},
+      {pageIdRouting: false},
+      {javascriptEvaluation: false},
+    ]) {
+      const args = {...config.resolved, ...disabled};
+      for (const factory of [runtime.openTabPair, runtime.switchTab]) {
+        const disabledHandler = handler(factory, args);
+        assert.equal(disabledHandler.disabled, true);
+        const params =
+          factory === runtime.openTabPair
+            ? {
+                firstUrl: 'https://example.test/a',
+                secondUrl: 'https://example.test/a',
+              }
+            : {fromPageId: 1, pageId: 2};
+        assert.equal(
+          (await disabledHandler.handle(params, {signal})).isError,
+          true,
+        );
+      }
+    }
+    assert.equal(calls, 0);
+    const opened = await open.handle(
+      {firstUrl: 'https://example.test/a', secondUrl: 'https://example.test/a'},
+      {signal},
+    );
+    assert.equal(opened.isError, undefined);
+    assert.match(text(opened.content), /tabPair/);
+    if (structured) assert.deepEqual(opened.structuredContent.tabPair, tabPair);
+    const switched = await change.handle({fromPageId: 1, pageId: 2}, {signal});
+    assert.equal(switched.isError, undefined);
+    assert.match(text(switched.content), /confirmed/);
+    if (structured) {
+      assert.deepEqual(switched.structuredContent.tabSwitch, tabSwitch);
+      assert.equal(switched.structuredContent.createdPage, undefined);
+    }
+    const primary = new Error('visibility confirmation timed out');
+    const uncertain = new runtime.TabOperationError(
+      'Tab switch uncertain; do not retry.',
+      {
+        cause: primary,
+        survivingPageIds: [1, 2],
+        unresolvedMarkers: 0,
+        cleanupErrors: [new Error('SECRET_cleanup')],
+      },
+    );
+    context.switchTab = async () => {
+      calls++;
+      throw uncertain;
+    };
+    const failed = await change.handle({fromPageId: 1, pageId: 2}, {signal});
+    assert.equal(failed.isError, true);
+    assert.deepEqual(failed.structuredContent.tabOperation, {
+      status: 'uncertain',
+      survivingPageIds: [1, 2],
+      unresolvedMarkers: 0,
+    });
+    assert.match(text(failed.content), /uncertain/);
+    assert.match(text(failed), /visibility confirmation timed out/);
+    assert.doesNotMatch(text(failed), /SECRET_cleanup|targetId|createdPage/);
+    const response = new runtime.McpResponse(config);
+    response.setError(uncertain);
+    assert.equal(response.error.cause, uncertain);
+    assert.equal(uncertain.cause, primary);
+    const forged = new runtime.McpResponse(config);
+    forged.setError(
+      Object.assign(new Error('ordinary'), {
+        tabOperation: uncertain.tabOperation,
+      }),
+    );
+    assert.equal(forged.tabOperation, undefined);
+    listed = false;
+    assert.equal(
+      (await change.handle({fromPageId: 1, pageId: 2}, {signal}))
+        .structuredContent.errorCode,
+      'TAB_LIST_REQUIRED',
+    );
+    assert.equal(calls, 3);
+  });
+}
+
+test('source pair second-lock timeout releases the first guard and partial registration never rolls back an owned target', async () => {
+  const f = await fixture();
+  const {OwnershipStore, TabSession, TabRegistry, TabOwnershipContext} =
+    sourceOwnershipRuntime();
+  const root = path.join(f.root, 'bounded-pair-store');
+  class ShortStore extends OwnershipStore {
+    readonly locks = new FileLocks(root, {
+      waitTimeoutMs: 35,
+      pollIntervalMs: 1,
+    });
+
+    constructor(root: string) {
+      super(root);
+    }
+  }
+  const store = new ShortStore(root);
+  const session = new TabSession(store);
+  const registry = new TabRegistry(store, session);
+  const adapter = new TabOwnershipContext(session, registry, 'browser');
+  try {
+    await adapter.registerCreated('a', async () => {});
+    await adapter.registerCreated('b', async () => {});
+    const contender = new FileLocks(root);
+    let effects = 0;
+    await contender.withLock('tab:["browser","b"]', async () => {
+      const start = performance.now();
+      await assert.rejects(
+        adapter.withOwnedPair('b', 'a', async () => {
+          effects++;
+        }),
+        {code: 'OWNERSHIP_BUSY'},
+      );
+      assert.ok(performance.now() - start < 1000);
+      const lease = await contender.tryAcquire('tab:["browser","a"]');
+      assert.ok(lease);
+      await lease.release();
+    });
+    const write = store.writeTab.bind(store);
+    store.writeTab = async (record: Parameters<typeof write>[0]) => {
+      await write(record);
+      throw new Error('failure after commit');
+    };
+    await assert.rejects(
+      adapter.registerCreated('partial', async () => {
+        effects++;
+      }),
+      /partial/,
+    );
+    assert.equal(effects, 0);
+    assert.equal((await adapter.getOwnership('partial')).state, 'owned');
+  } finally {
+    await registry.close();
+    await session.close();
+    await f.close();
+  }
+});
+
+test('source opposing pairs paused after the first real lease complete without lock inversion', async () => {
+  const f = await fixture();
+  const {OwnershipStore, TabSession, TabRegistry, TabOwnershipContext} =
+    sourceOwnershipRuntime();
+  const root = path.join(f.root, 'opposing-pair-store');
+  const store = new OwnershipStore(root);
+  const session = new TabSession(store);
+  const registry = new TabRegistry(store, session);
+  const adapter = new TabOwnershipContext(session, registry, 'browser');
+  const locks = new FileLocks(root, {waitTimeoutMs: 100, pollIntervalMs: 1});
+  const firstLocked = Promise.withResolvers<void>();
+  const secondAttempted = Promise.withResolvers<void>();
+  const releaseFirst = Promise.withResolvers<void>();
+  let acquisitions = 0;
+  let firstKey: string | undefined;
+  let first: Promise<string> | undefined;
+  let second: Promise<string> | undefined;
+  try {
+    await adapter.registerCreated('a', async () => {});
+    await adapter.registerCreated('b', async () => {});
+    store.locks.acquire = async (key: string) => {
+      const position = ++acquisitions;
+      if (position === 1) {
+        const lease = await locks.acquire(key);
+        firstKey = key;
+        firstLocked.resolve();
+        await releaseFirst.promise;
+        return lease;
+      }
+      if (position === 2) {
+        if (key === firstKey) {
+          const waiting = locks.acquire(key);
+          secondAttempted.resolve();
+          return await waiting;
+        }
+        // Мутант без сортировки должен войти во взаимное ожидание двух lease.
+        const lease = await locks.acquire(key);
+        secondAttempted.resolve();
+        return lease;
+      }
+      return await locks.acquire(key);
+    };
+    first = adapter.withOwnedPair('b', 'a', async () => 'first');
+    await firstLocked.promise;
+    second = adapter.withOwnedPair('a', 'b', async () => 'second');
+    const completed = Promise.allSettled([first, second]);
+    await secondAttempted.promise;
+    releaseFirst.resolve();
+    assert.deepEqual(await completed, [
+      {status: 'fulfilled', value: 'first'},
+      {status: 'fulfilled', value: 'second'},
+    ]);
+    for (const key of ['tab:["browser","a"]', 'tab:["browser","b"]']) {
+      const lease = await locks.tryAcquire(key);
+      assert.ok(lease);
+      await lease.release();
+    }
+  } finally {
+    releaseFirst.resolve();
+    await Promise.allSettled([first, second]);
+    await registry.close();
+    await session.close();
+    await f.close();
+  }
+});
+
+test('source opposing pairs serialize and recheck ownership after waiting for the second guard', async () => {
+  const f = await fixture();
+  const {OwnershipStore, TabSession, TabRegistry, TabOwnershipContext} =
+    sourceOwnershipRuntime();
+  const root = path.join(f.root, 'pair-store');
+  const store = new OwnershipStore(root);
+  const session = new TabSession(store);
+  const registry = new TabRegistry(store, session);
+  const adapter = new TabOwnershipContext(session, registry, 'browser');
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let first: Promise<unknown> | undefined;
+  let second: Promise<unknown> | undefined;
+  try {
+    await adapter.registerCreated('a', async () => {});
+    await adapter.registerCreated('b', async () => {});
+    first = adapter.withOwnedPair('b', 'a', async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    await entered.promise;
+    let effects = 0;
+    second = adapter.withOwnedPair('a', 'b', async () => {
+      effects++;
+    });
+    await adapter.sessionInfo(false);
+    assert.equal(effects, 0);
+    release.resolve();
+    await Promise.all([first, second]);
+    assert.equal(effects, 1);
+    const key = {browserId: 'browser', targetId: 'b'};
+    const old = await store.readTab(key);
+    const contender = new FileLocks(root, {
+      waitTimeoutMs: 25,
+      pollIntervalMs: 1,
+    });
+    await contender.withLock('tab:["browser","b"]', async () => {
+      const waiting = adapter.withOwnedPair('a', 'b', async () => {
+        effects++;
+      });
+      const rejected = assert.rejects(waiting, {code: 'TAB_OWNED_BY_OTHER'});
+      // Первая блокировка доказывает, что пара уже ожидает вторую.
+      const lockDeadline = performance.now() + 1000;
+      for (;;) {
+        const lease = await contender.tryAcquire('tab:["browser","a"]');
+        if (!lease) break;
+        await lease.release();
+        assert.ok(
+          performance.now() < lockDeadline,
+          'pair did not acquire first guard',
+        );
+      }
+      await store.writeTab({...old, ownerSessionId: 'other-session'});
+      // Освобождение второй блокировки должно предшествовать ожиданию отказа.
+      second = rejected;
+    });
+    await second;
+    assert.equal(effects, 1);
+    await adapter.withOwnedTab('a', async () => {});
+  } finally {
+    release.resolve();
+    await Promise.allSettled([first, second]);
+    await registry.close();
+    await session.close();
+    await f.close();
+  }
+});
+
+test('source pair guards preserve registration revisions and exclude invalid second targets', async () => {
+  const f = await fixture();
+  const {OwnershipStore, TabSession, TabRegistry, TabOwnershipContext} =
+    sourceOwnershipRuntime();
+  const store = new OwnershipStore(path.join(f.root, 'ownership'));
+  const session = new TabSession(store);
+  const registry = new TabRegistry(store, session);
+  const adapter = new TabOwnershipContext(session, registry, 'browser');
+  const otherSession = new TabSession(store);
+  const otherRegistry = new TabRegistry(store, otherSession);
+  try {
+    const aRev = await adapter.registerCreated('a', async () => {});
+    const bRev = await adapter.registerCreated('b', async () => {});
+    assert.equal(typeof aRev, 'string');
+    assert.equal(
+      aRev,
+      (await store.readTab({browserId: 'browser', targetId: 'a'})).revision,
+    );
+    assert.equal(
+      await adapter.withOwnedPair(
+        'b',
+        'a',
+        async (revisions: readonly [string, string]) => {
+          assert.deepEqual(revisions, [bRev, aRev]);
+          await adapter.withOwnedNetworkRequest('a', async () => {});
+          await adapter.withOwnedNetworkRequest('b', async () => {});
+          return 42;
+        },
+      ),
+      42,
+    );
+    let effects = 0;
+    const effect = async () => {
+      effects++;
+    };
+    await assert.rejects(adapter.withOwnedPair('a', 'a', effect));
+    await assert.rejects(adapter.withOwnedPair('a', 'missing', effect), {
+      code: 'TAB_UNOWNED',
+    });
+    for (const target of ['a', 'b']) {
+      await adapter.manage(target, {action: 'offer'});
+      await assert.rejects(adapter.withOwnedPair('a', 'b', effect), {
+        code: 'OWNERSHIP_BUSY',
+      });
+      await adapter.manage(target, {action: 'cancel'});
+    }
+    const currentARev = (
+      await store.readTab({browserId: 'browser', targetId: 'a'})
+    ).revision;
+    assert.notEqual(currentARev, aRev);
+    await adapter.manage('b', {action: 'release', confirm: true});
+    const newRev = await adapter.registerCreated('b', async () => {});
+    assert.notEqual(newRev, bRev);
+    await adapter.withOwnedPair(
+      'a',
+      'b',
+      async (revisions: readonly [string, string]) =>
+        assert.deepEqual(revisions, [currentARev, newRev]),
+    );
+    await adapter.manage('b', {action: 'release', confirm: true});
+    await otherRegistry.registerCreated({browserId: 'browser', targetId: 'b'});
+    await assert.rejects(adapter.withOwnedPair('a', 'b', effect), {
+      code: 'TAB_OWNED_BY_OTHER',
+    });
+    await assert.rejects(adapter.registerCreated('b', effect), {
+      code: 'TAB_OWNED_BY_OTHER',
+    });
+    assert.equal(effects, 0);
+    await adapter.withOwnedTab('a', async () => {});
+  } finally {
+    await Promise.all([registry.close(), otherRegistry.close()]);
+    await Promise.all([session.close(), otherSession.close()]);
+    await f.close();
+  }
+});
+
+test('native switch_tab requires fresh admission and preserves sanitized uncertain coordinates without retry', async () => {
+  const f = await fixture();
+  const pool = await f.pool();
+  try {
+    const denied = await pool.execute(
+      'host-root',
+      'switch_tab',
+      {fromPageId: 1, pageId: 2},
+      callContext(),
+    );
+    assert.equal(
+      denied.details.structuredContent.errorCode,
+      'TAB_LIST_REQUIRED',
+    );
+    assert.equal(
+      (await f.trace()).filter(c => c.params?.name === 'switch_tab').length,
+      0,
+    );
+    const listed = await pool.execute(
+      'host-root',
+      'list_pages',
+      {ownership: 'mine'},
+      callContext(),
+    );
+    const generation = listed.details.structuredContent.agentBrowser.generation;
+    const stale = await pool.execute(
+      'host-root',
+      'switch_tab',
+      {fromPageId: 1, pageId: 2, browserGeneration: 'stale'},
+      callContext(),
+    );
+    assert.equal(
+      stale.details.structuredContent.errorCode,
+      'BROWSER_GENERATION_MISMATCH',
+    );
+    await f.control({
+      responseTool: 'switch_tab',
+      response: {
+        isError: true,
+        content: [{type: 'text', text: 'uncertain'}],
+        structuredContent: {
+          diagnostic: {
+            stage: 'execution',
+            message: 'Tab switch uncertain\nCause: Error: visibility timeout',
+          },
+          tabOperation: {
+            status: 'uncertain',
+            survivingPageIds: [1, 2],
+            unresolvedMarkers: 0,
+            nativeWindowId: 'SECRET_native',
+          },
+          secret: 'SECRET_other',
+        },
+      },
+    });
+    const result = await pool.execute(
+      'host-root',
+      'switch_tab',
+      {fromPageId: 1, pageId: 2, browserGeneration: generation},
+      callContext(),
+    );
+    assert.equal(result.isError, true);
+    assert.deepEqual(result.details.structuredContent.tabOperation, {
+      status: 'uncertain',
+      survivingPageIds: [1, 2],
+      unresolvedMarkers: 0,
+    });
+    assert.match(text(result.content), /uncertain/);
+    assert.doesNotMatch(text(result), /SECRET_/);
+    assert.equal(
+      (await f.trace()).filter(c => c.params?.name === 'switch_tab').length,
+      1,
+    );
+  } finally {
+    await pool.close();
+    await f.close();
+  }
+});
 
 for (const bound of [false, true]) {
   test(`failed new_page preserves exact coordinates across native envelopes bound=${bound}`, async () => {

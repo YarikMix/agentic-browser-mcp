@@ -32,9 +32,11 @@ import {
 } from './utils/errorHandling.js';
 import {
   logger,
+  isCookieProtocolLoggingEnabled,
   puppeteerLogger,
   redactConnectOptionsForLogging,
 } from './utils/logger.js';
+import {isTabSwitchMarker} from './utils/tabSwitchOrigin.js';
 import {isAllowedUrl} from './utils/url.js';
 
 /**
@@ -127,6 +129,7 @@ async function loadPuppeteer(): Promise<PuppeteerNode> {
 
 export class BrowserManager {
   #browser?: Browser;
+  #verifiedNativeBrowser?: Browser;
   #browserMode?: 'launched' | 'connected';
   #initPromise?: Promise<Browser>;
   #mutex = new Mutex();
@@ -165,13 +168,147 @@ export class BrowserManager {
     }
   }
 
+  async assertTabPairBrowser(
+    browser: Browser,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const assertCurrent = (): void => {
+      signal.throwIfAborted();
+      const args = this.#config.resolved;
+      if (
+        browser !== this.#browser ||
+        !browser.connected ||
+        os.platform() !== 'darwin' ||
+        args.headless ||
+        args.executablePath ||
+        args.viaCli ||
+        args.slim ||
+        args.bringPagesToFront !== false ||
+        !args.categoryNavigation ||
+        !args.pageIdRouting ||
+        !args.javascriptEvaluation
+      ) {
+        throw new Error(
+          'Tab pairs require a current verified Chrome Beta on macOS and a standard full background session.',
+        );
+      }
+    };
+    assertCurrent();
+    if (this.#verifiedNativeBrowser === browser) {
+      return;
+    }
+    const executable =
+      '/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta';
+    if (this.#browserMode === 'launched') {
+      const child = browser.process();
+      if (
+        this.#config.resolved.channel === 'beta' &&
+        child?.spawnfile === executable &&
+        !child.spawnargs.some(
+          arg => arg === '--headless' || arg.startsWith('--headless='),
+        )
+      ) {
+        return;
+      }
+      throw new Error('Tab pairs require the stock Chrome Beta executable.');
+    }
+    const endpoint = this.#config.resolved.wsEndpoint;
+    if (
+      !endpoint ||
+      endpoint !== browser.wsEndpoint() ||
+      !/^ws:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/devtools\/browser\/[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(
+        endpoint,
+      )
+    ) {
+      throw new Error(
+        'Tab pairs require a verified native connection or an isolated local WebSocket endpoint.',
+      );
+    }
+    const port = Number(new URL(endpoint).port);
+    if (port === 9333 || port > 65535 || isCookieProtocolLoggingEnabled()) {
+      throw new Error('Tab pair isolated browser proof is unavailable.');
+    }
+    try {
+      const home = os.homedir();
+      const profile = path.join(home, 'chrome-profile');
+      const [realHome, realProfile, accountHome, homeStat, profileStat] =
+        await Promise.all([
+          fs.promises.realpath(home),
+          fs.promises.realpath(profile),
+          fs.promises.realpath(os.userInfo().homedir),
+          fs.promises.stat(home),
+          fs.promises.stat(profile),
+        ]);
+      assertCurrent();
+      const uid = process.getuid?.();
+      if (
+        realHome !== home ||
+        realProfile !== profile ||
+        realHome === accountHome ||
+        !homeStat.isDirectory() ||
+        !profileStat.isDirectory() ||
+        uid === undefined ||
+        homeStat.uid !== uid ||
+        profileStat.uid !== uid ||
+        (homeStat.mode & 0o077) !== 0 ||
+        (profileStat.mode & 0o077) !== 0
+      ) {
+        throw new Error('Private profile proof unavailable.');
+      }
+      const session = await browser.target().createCDPSession();
+      try {
+        assertCurrent();
+        if (isCookieProtocolLoggingEnabled()) {
+          throw new Error('Protocol logging prevents isolated browser proof.');
+        }
+        const {arguments: argv} = await session.send(
+          'Browser.getBrowserCommandLine',
+          undefined,
+          {timeout: 5000},
+        );
+        assertCurrent();
+        const profileFlags = argv.filter(arg =>
+          arg.startsWith('--user-data-dir'),
+        );
+        const portFlags = argv.filter(arg =>
+          arg.startsWith('--remote-debugging-port'),
+        );
+        if (
+          argv[0] !== executable ||
+          !argv.includes('--enable-automation') ||
+          argv.some(
+            arg => arg === '--headless' || arg.startsWith('--headless='),
+          ) ||
+          profileFlags.length !== 1 ||
+          profileFlags[0] !== `--user-data-dir=${profile}` ||
+          portFlags.length !== 1 ||
+          portFlags[0] !== '--remote-debugging-port=0'
+        ) {
+          throw new Error('Browser command line proof unavailable.');
+        }
+      } finally {
+        await session.detach();
+      }
+      assertCurrent();
+    } catch {
+      signal.throwIfAborted();
+      // Командная строка и ошибки протокола не попадают в публичную диагностику.
+      throw new Error(
+        'Tab pair isolated Chrome Beta identity could not be verified.',
+      );
+    }
+  }
+
   static makeTargetFilter(enableExtensions = false) {
     return function targetFilter(target: {url(): string}): boolean {
       const url = target.url();
       if (!url) {
         return true;
       }
-      return isAllowedUrl(url, {categoryExtensions: enableExtensions});
+      return (
+        isTabSwitchMarker(url) ||
+        isAllowedUrl(url, {categoryExtensions: enableExtensions})
+      );
     };
   }
 
@@ -672,6 +809,12 @@ export class BrowserManager {
       logger?.('Connected Puppeteer');
       this.#browserMode = 'connected';
       this.#browser = connected;
+      if (
+        nativeAgent &&
+        connected.wsEndpoint() === connectOptions.browserWSEndpoint
+      ) {
+        this.#verifiedNativeBrowser = connected;
+      }
       connected.once('disconnected', () => this.#evictIfCurrent(connected));
       return connected;
     } catch (err) {
@@ -754,6 +897,7 @@ export class BrowserManager {
     }
     const mode = this.#browserMode;
     this.#browser = undefined;
+    this.#verifiedNativeBrowser = undefined;
     this.#browserMode = undefined;
     if (mode === 'launched') {
       void this.#closeLaunchedBrowser(browser);
@@ -778,6 +922,7 @@ export class BrowserManager {
       return;
     }
     this.#browser = undefined;
+    this.#verifiedNativeBrowser = undefined;
     this.#browserMode = undefined;
   }
 
@@ -806,6 +951,7 @@ export class BrowserManager {
     const browser = this.#browser;
     const mode = this.#browserMode;
     this.#browser = undefined;
+    this.#verifiedNativeBrowser = undefined;
     this.#browserMode = undefined;
     if (!browser || !browser.connected) {
       return;

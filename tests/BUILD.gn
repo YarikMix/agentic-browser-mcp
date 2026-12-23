@@ -50,6 +50,9 @@ for_agents_test_module("root_tests") {
     "McpWorker.test.ts",
     "NetworkOverrideManager.test.ts",
     "SlimMcpResponse.test.ts",
+    "TabPairs.test.ts",
+    "TabSwitchBridge.test.ts",
+    "TabVisibility.test.ts",
     "TextSnapshot.test.ts",
     "ToolHandler.test.ts",
     "browser.test.ts",
@@ -156,6 +159,7 @@ node_script_test("devtools_for_agents_tests") {
   script = "$target_gen_dir/run-tests.js"
   data = [
     "../../test/TestExpectations",
+    "../marketplace/background-popup-focus-check.mjs",
     "../marketplace/check-server.mjs",
     "../marketplace/lib/",
     "../node_modules/",
@@ -166,6 +170,7 @@ node_script_test("devtools_for_agents_tests") {
     "../omp/session-pool.mjs",
     "../package.json",
     "../plugins/chrome-devtools/bin/run.sh",
+    "../plugins/chrome-devtools/tab-switch-extension/",
     "../scripts/verify-npm-package.js",
     "./",
   ]

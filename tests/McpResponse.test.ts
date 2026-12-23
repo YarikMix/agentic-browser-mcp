@@ -28,7 +28,10 @@ import {
   newPage,
   selectPage,
 } from '../src/tools/pages.js';
-import type {PageOwnershipView} from '../src/tools/ToolDefinition.js';
+import {
+  TabOperationError,
+  type PageOwnershipView,
+} from '../src/tools/ToolDefinition.js';
 import type {TextSnapshotNode} from '../src/types.js';
 import {parseByteSizeRange} from '../src/utils/bytes.js';
 
@@ -96,6 +99,34 @@ after(() => {
 });
 
 describe('McpResponse', () => {
+  it('reports trusted uncertain pair failure without enumerating pages or cleanup diagnostics', async () => {
+    const context = createMockMcpContext();
+    const response = new McpResponse(createMockServerConfig());
+    const primary = new Error('Visibility deadline');
+    const failure = new TabOperationError(
+      'Tab switch uncertain; do not retry.',
+      {
+        cause: primary,
+        survivingPageIds: [1, 2],
+        unresolvedMarkers: 0,
+        cleanupErrors: [new Error('secret native target')],
+      },
+    );
+    response.setError(failure);
+    const result = await response.handle(context);
+    assert.equal(response.error?.cause, failure);
+    assert.equal(failure.cause, primary);
+    assert.deepEqual(Reflect.get(result.structuredContent, 'tabOperation'), {
+      status: 'uncertain',
+      survivingPageIds: [1, 2],
+      unresolvedMarkers: 0,
+    });
+    assert.match(getTextContent(result.content[0]), /uncertain/);
+    assert.doesNotMatch(JSON.stringify(result), /secret native target/);
+    sinon.assert.notCalled(context.createPagesSnapshot);
+    sinon.assert.notCalled(context.getPages);
+  });
+
   it('carries the source diagnostic once independently of page artifacts', async () => {
     const response = new McpResponse(createMockServerConfig());
     response.setError(new TypeError('outer', {cause: new Error('inner')}));

@@ -1,0 +1,994 @@
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+import assert from 'node:assert/strict';
+import {describe, it} from 'node:test';
+import sinon from 'sinon';
+
+import type {ParsedArguments} from '../src/config/mcp-options.js';
+import {TabPairs} from '../src/TabPairs.js';
+import {
+  TabSwitchBridge,
+  TabSwitchBridgeError,
+  type NativePair,
+} from '../src/TabSwitchBridge.js';
+import {TabOperationError} from '../src/tools/ToolDefinition.js';
+import {TAB_SWITCH_MARKER_URL} from '../src/utils/tabSwitchOrigin.js';
+import {
+  createMockMcpPage,
+  createMockPuppeteerBrowser,
+  createMockPuppeteerConnection,
+  createMockPuppeteerTarget,
+  createMockServerConfig,
+  createMockTabOwnershipContext,
+  createMockVisibilityDocument,
+} from './mocks.js';
+
+function pairFixture(options: Partial<ParsedArguments> = {}) {
+  sinon.stub(process, 'platform').value('darwin');
+  const connection = createMockPuppeteerConnection();
+  const browser = createMockPuppeteerBrowser(connection);
+  const first = createMockVisibilityDocument(
+    'visible',
+    `${TAB_SWITCH_MARKER_URL}#first`,
+  );
+  const second = createMockVisibilityDocument(
+    'hidden',
+    `${TAB_SWITCH_MARKER_URL}#second`,
+  );
+  const firstTarget = createMockPuppeteerTarget({
+    page: first.pptrPage,
+    targetId: 'first',
+  });
+  const secondTarget = createMockPuppeteerTarget({
+    page: second.pptrPage,
+    targetId: 'second',
+  });
+  firstTarget.url.callsFake(() => first.document.URL);
+  secondTarget.url.callsFake(() => second.document.URL);
+  firstTarget.browser.returns(browser);
+  secondTarget.browser.returns(browser);
+  const targets = [firstTarget, secondTarget];
+  browser.targets.callsFake(() => targets);
+  connection.send.withArgs('Target.getTargets').callsFake(async () => ({
+    targetInfos: [
+      ...targets.map(target => ({
+        ...target._getTargetInfo(),
+        url: target.url(),
+      })),
+      {
+        ...firstTarget._getTargetInfo(),
+        targetId: 'neighbor',
+        url: 'https://neighbor.test/',
+      },
+    ],
+  }));
+  const a = createMockMcpPage({
+    id: 101,
+    pptrPage: first.pptrPage,
+    target: firstTarget,
+  });
+  const b = createMockMcpPage({
+    id: 102,
+    pptrPage: second.pptrPage,
+    target: secondTarget,
+  });
+  Object.defineProperty(a, 'nativeVisibility', {value: true});
+  Object.defineProperty(b, 'nativeVisibility', {value: true});
+  Object.defineProperty(a, 'targetId', {value: 'first'});
+  Object.defineProperty(b, 'targetId', {value: 'second'});
+  first.pptrPage.browser.returns(browser);
+  second.pptrPage.browser.returns(browser);
+  const bridge = sinon.createStubInstance(TabSwitchBridge);
+  bridge.withObservation.callsFake(async (_signal, action) => await action());
+  const native: NativePair = {
+    windowId: 7,
+    first: {tabId: 11, targetId: 'first'},
+    second: {tabId: 12, targetId: 'second'},
+  };
+  bridge.createPair.resolves(native);
+  bridge.verify.resolves();
+  bridge.activate.callsFake(async (_pair, from) => {
+    first.emit(from === 11 ? 'hidden' : 'visible');
+    second.emit(from === 11 ? 'visible' : 'hidden');
+  });
+  const ownership = createMockTabOwnershipContext();
+  ownership.withOwnedPair.callsFake(
+    async (_first, _second, action) =>
+      await action(['first-revision', 'second-revision']),
+  );
+  let selected = 0;
+  const publish = sinon.spy();
+  const assertEligible = sinon.stub().resolves();
+  const pairs = new TabPairs({
+    browser,
+    assertEligible,
+    ownership,
+    bridge,
+    config: createMockServerConfig({
+      bringPagesToFront: false,
+      channel: 'beta',
+      ...options,
+    }),
+    createPage: target => (target === firstTarget ? a : b),
+    isCurrent: page => targets.some(target => target === page.target),
+    publish,
+    finishCreation: () => {},
+    select: page => {
+      selected = page.id;
+    },
+    isVisible: info => info.type === 'page' && info.url.startsWith('https:'),
+  });
+  const open = () =>
+    pairs.open(
+      {firstUrl: 'https://example.test/a', secondUrl: 'https://example.test/b'},
+      new AbortController().signal,
+    );
+  return {
+    pairs,
+    bridge,
+    assertEligible,
+    ownership,
+    native,
+    browser,
+    connection,
+    first,
+    second,
+    a,
+    b,
+    firstTarget,
+    secondTarget,
+    targets,
+    publish,
+    open,
+    selected: () => selected,
+  };
+}
+
+describe('TabPairs', () => {
+  for (const operation of ['open', 'switch']) {
+    it(`keeps survivors and invalidates the pair after ${operation} native cleanup fails`, async () => {
+      const f = pairFixture();
+      if (operation === 'switch') {
+        await f.open();
+      }
+      f.bridge.withObservation.callsFake(async (_signal, action) => {
+        await action();
+        throw new TabSwitchBridgeError('native cleanup failed', {
+          effectPossible: true,
+        });
+      });
+      await assert.rejects(
+        operation === 'open'
+          ? f.open()
+          : f.pairs.switch(
+              {fromPageId: 101, pageId: 102},
+              new AbortController().signal,
+            ),
+        error => {
+          assert.ok(error instanceof TabOperationError);
+          assert.deepEqual(error.tabOperation.survivingPageIds, [101, 102]);
+          return true;
+        },
+      );
+      await assert.rejects(
+        f.pairs.switch(
+          {fromPageId: 101, pageId: 102},
+          new AbortController().signal,
+        ),
+        /same valid pair/,
+      );
+    });
+  }
+  it('refuses the second navigation after transient native interference during the first', async () => {
+    const f = pairFixture();
+    let observing = false;
+    f.bridge.withObservation.callsFake(async (_signal, action) => {
+      observing = true;
+      try {
+        return await action();
+      } finally {
+        observing = false;
+      }
+    });
+    f.first.pptrPage.goto.callsFake(async url => {
+      f.first.navigate(url);
+      if (observing) {
+        f.bridge.verify.rejects(new TabSwitchBridgeError('EXTERNAL_CHANGE'));
+      }
+      return null;
+    });
+    await assert.rejects(f.open(), TabOperationError);
+    sinon.assert.notCalled(f.second.pptrPage.goto);
+    assert.equal(observing, false);
+  });
+
+  it('reports uncertain when native interference is latched during switch observer cleanup', async () => {
+    const f = pairFixture();
+    await f.open();
+    let observing = false;
+    f.bridge.withObservation.callsFake(async (_signal, action) => {
+      observing = true;
+      try {
+        return await action();
+      } finally {
+        observing = false;
+      }
+    });
+    f.bridge.activate.callsFake(async () => {
+      f.first.emit('hidden');
+      f.second.emit('visible');
+      const session = f.second.sessions.findLast(session =>
+        session.send.calledWith('Page.createIsolatedWorld'),
+      );
+      assert.ok(session);
+      session.detach.callsFake(async () => {
+        if (observing) {
+          f.bridge.verify.rejects(new TabSwitchBridgeError('EXTERNAL_CHANGE'));
+        }
+      });
+    });
+    await assert.rejects(
+      f.pairs.switch(
+        {fromPageId: 101, pageId: 102},
+        new AbortController().signal,
+      ),
+      TabOperationError,
+    );
+    assert.equal(f.selected(), 101);
+    assert.equal(observing, false);
+  });
+  it('registers both targets before navigating once and confirms an unlimited return', async () => {
+    const f = pairFixture();
+    const receipt = await f.open();
+    assert.deepEqual(receipt, {
+      first: {id: 101, targetId: 'first'},
+      second: {id: 102, targetId: 'second'},
+      activePageId: 101,
+    });
+    sinon.assert.callOrder(
+      f.ownership.registerCreated,
+      f.ownership.withOwnedPair,
+      f.first.pptrPage.goto,
+      f.second.pptrPage.goto,
+    );
+    sinon.assert.calledOnceWithExactly(
+      f.first.pptrPage.goto,
+      'https://example.test/a',
+      {timeout: 10000},
+    );
+    sinon.assert.calledOnceWithExactly(
+      f.second.pptrPage.goto,
+      'https://example.test/b',
+      {timeout: 10000},
+    );
+    for (const [fromPageId, pageId] of [
+      [101, 102],
+      [102, 101],
+      [101, 102],
+      [102, 101],
+    ]) {
+      const result = await f.pairs.switch(
+        {fromPageId, pageId},
+        new AbortController().signal,
+      );
+      assert.deepEqual(result, {
+        fromPageId,
+        activePageId: pageId,
+        visibility: 'confirmed',
+      });
+      assert.equal(f.selected(), pageId);
+    }
+    f.pairs.dispose();
+    assert.equal(
+      f.first.pptrPage.listenerCount('framenavigatednewdocument'),
+      0,
+    );
+    assert.equal(
+      f.second.pptrPage.listenerCount('framenavigatednewdocument'),
+      0,
+    );
+    sinon.assert.notCalled(f.first.pptrPage.close);
+    sinon.assert.notCalled(f.second.pptrPage.close);
+  });
+
+  it('selects only after both witnesses and keeps the pair guard until confirmation', async () => {
+    const f = pairFixture();
+    await f.open();
+    const sent = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    let guarded = false;
+    f.ownership.withOwnedPair.callsFake(async (_a, _b, action) => {
+      guarded = true;
+      try {
+        return await action(['first-revision', 'second-revision']);
+      } finally {
+        guarded = false;
+      }
+    });
+    f.bridge.activate.callsFake(async () => {
+      f.first.emit('hidden');
+      sent.resolve();
+      await finish.promise;
+      f.second.emit('visible');
+    });
+    const switching = f.pairs.switch(
+      {fromPageId: 101, pageId: 102},
+      new AbortController().signal,
+    );
+    await sent.promise;
+    assert.equal(f.selected(), 101);
+    assert.equal(guarded, true);
+    finish.resolve();
+    await switching;
+    assert.equal(f.selected(), 102);
+    assert.equal(guarded, false);
+  });
+
+  it('serializes opposite directions on the context pair queue', async () => {
+    const f = pairFixture();
+    await f.open();
+    const results = await Promise.all([
+      f.pairs.switch(
+        {fromPageId: 101, pageId: 102},
+        new AbortController().signal,
+      ),
+      f.pairs.switch(
+        {fromPageId: 102, pageId: 101},
+        new AbortController().signal,
+      ),
+    ]);
+    assert.deepEqual(
+      results.map(result => result.activePageId),
+      [102, 101],
+    );
+    assert.equal(f.selected(), 101);
+    sinon.assert.calledTwice(f.bridge.activate);
+  });
+
+  it('allows same-origin navigation between commands', async () => {
+    const f = pairFixture();
+    await f.open();
+    f.first.navigate('https://example.test/another-document');
+    await f.pairs.switch(
+      {fromPageId: 101, pageId: 102},
+      new AbortController().signal,
+    );
+    assert.equal(f.selected(), 102);
+  });
+
+  for (const reason of [
+    'revision',
+    'foreign',
+    'missing',
+    'origin',
+    'dialog',
+    'wrapper',
+    'native-control',
+  ]) {
+    it(`rejects ${reason} interference before activation and invalidates the pair`, async () => {
+      const f = pairFixture();
+      await f.open();
+      if (reason === 'revision') {
+        f.ownership.withOwnedPair.callsFake(
+          async (_a, _b, action) =>
+            await action(['new-revision', 'second-revision']),
+        );
+      }
+      if (reason === 'foreign') {
+        f.ownership.withOwnedPair.rejects(new Error('TAB_OWNED_BY_OTHER'));
+      }
+      if (reason === 'missing') {
+        f.targets.pop();
+      }
+      if (reason === 'origin') {
+        f.first.navigate('https://foreign.test/');
+      }
+      if (reason === 'dialog') {
+        f.a.throwIfDialogOpen.throws(new Error('A dialog is open'));
+      }
+      if (reason === 'wrapper') {
+        f.firstTarget.browser.returns(createMockPuppeteerBrowser());
+      }
+      if (reason === 'native-control') {
+        f.bridge.verify.rejects(new TabSwitchBridgeError('FOREIGN_ACTIVATION'));
+      }
+      await assert.rejects(
+        f.pairs.switch(
+          {fromPageId: 101, pageId: 102},
+          new AbortController().signal,
+        ),
+      );
+      sinon.assert.notCalled(f.bridge.activate);
+      await assert.rejects(
+        f.pairs.switch(
+          {fromPageId: 101, pageId: 102},
+          new AbortController().signal,
+        ),
+      );
+      sinon.assert.notCalled(f.bridge.activate);
+    });
+  }
+
+  it('keeps a valid pair after argument errors and pre-send cancellation', async () => {
+    const f = pairFixture();
+    await f.open();
+    for (const input of [
+      {fromPageId: 102, pageId: 101},
+      {fromPageId: 101, pageId: 101},
+      {fromPageId: 101, pageId: 999},
+      {fromPageId: 0.5, pageId: 102},
+    ]) {
+      await assert.rejects(f.pairs.switch(input, new AbortController().signal));
+    }
+    await assert.rejects(
+      f.pairs.switch(
+        {fromPageId: 101, pageId: 102},
+        AbortSignal.abort(new Error('cancelled')),
+      ),
+    );
+    sinon.assert.notCalled(f.bridge.activate);
+    await f.pairs.switch(
+      {fromPageId: 101, pageId: 102},
+      new AbortController().signal,
+    );
+  });
+
+  for (const failure of [
+    'untrusted',
+    'duplicate',
+    'document',
+    'closed',
+    'response-lost',
+    'post-abort',
+    'timeout',
+    'pre-send-transition',
+  ]) {
+    it(`does not report success after ${failure}`, async () => {
+      const clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout', 'Date'],
+      });
+      const f = pairFixture();
+      const controller = new AbortController();
+      try {
+        await f.open();
+        if (failure === 'pre-send-transition') {
+          f.bridge.verify
+            .onCall(f.bridge.verify.callCount)
+            .callsFake(async () => {
+              f.first.emit('hidden');
+              f.second.emit('visible');
+            });
+        } else {
+          f.bridge.activate.callsFake(async () => {
+            if (failure === 'untrusted') {
+              f.first.emit('hidden', false);
+              f.second.emit('visible');
+            }
+            if (failure === 'duplicate') {
+              f.first.emit('hidden');
+              f.first.emit('hidden');
+              f.second.emit('visible');
+            }
+            if (failure === 'document') {
+              f.first.navigate('https://example.test/replaced');
+            }
+            if (failure === 'closed') {
+              f.first.pptrPage.emit('close', undefined);
+            }
+            if (failure === 'response-lost') {
+              throw new TabSwitchBridgeError('lost', {effectPossible: true});
+            }
+            if (failure === 'post-abort') {
+              controller.abort(new Error('cancelled after send'));
+            }
+          });
+        }
+        const operation = f.pairs.switch(
+          {fromPageId: 101, pageId: 102},
+          controller.signal,
+        );
+        const rejected = assert.rejects(operation, error => {
+          if (failure === 'pre-send-transition') {
+            return error instanceof Error;
+          }
+          assert.ok(error instanceof TabOperationError);
+          assert.equal(error.tabOperation.status, 'uncertain');
+          return true;
+        });
+        if (failure === 'timeout') {
+          await clock.tickAsync(5000);
+        }
+        await rejected;
+        assert.equal(f.selected(), 101);
+        if (failure === 'pre-send-transition') {
+          sinon.assert.notCalled(f.bridge.activate);
+        } else {
+          sinon.assert.calledOnce(f.bridge.activate);
+        }
+        const attempts = f.bridge.activate.callCount;
+        await assert.rejects(
+          f.pairs.switch(
+            {fromPageId: 101, pageId: 102},
+            new AbortController().signal,
+          ),
+        );
+        assert.equal(f.bridge.activate.callCount, attempts);
+      } finally {
+        f.pairs.dispose();
+        clock.restore();
+      }
+    });
+  }
+
+  it('does not navigate B after failure of A and cleans only the proven marker', async () => {
+    const f = pairFixture();
+    const cause = new Error('A navigation failed');
+    f.first.pptrPage.goto.callsFake(async url => {
+      f.first.navigate(url);
+      throw cause;
+    });
+    await assert.rejects(f.open(), error => {
+      assert.ok(error instanceof TabOperationError);
+      assert.equal(error.cause, cause);
+      assert.deepEqual(error.tabOperation.survivingPageIds, [101]);
+      assert.equal(error.tabOperation.unresolvedMarkers, 0);
+      return true;
+    });
+    sinon.assert.notCalled(f.second.pptrPage.goto);
+    sinon.assert.notCalled(f.first.pptrPage.close);
+    sinon.assert.calledOnceWithExactly(f.second.pptrPage.close, {
+      runBeforeUnload: false,
+    });
+  });
+
+  it('never closes a manually replaced marker and does not publish its id', async () => {
+    const f = pairFixture();
+    f.first.pptrPage.goto.callsFake(async url => {
+      f.first.navigate(url);
+      f.second.navigate(`${TAB_SWITCH_MARKER_URL}#second`);
+      throw new Error('A navigation failed');
+    });
+    await assert.rejects(f.open(), error => {
+      assert.ok(error instanceof TabOperationError);
+      assert.deepEqual(error.tabOperation.survivingPageIds, [101]);
+      assert.equal(error.tabOperation.unresolvedMarkers, 1);
+      return true;
+    });
+    sinon.assert.notCalled(f.second.pptrPage.close);
+    assert.equal(
+      f.publish.getCalls().some(call => call.args[0] === f.b),
+      false,
+    );
+  });
+
+  it('does not close user pages after a post-navigation failure', async () => {
+    const f = pairFixture();
+    f.second.pptrPage.goto.rejects(new Error('B ambiguous'));
+    await assert.rejects(f.open(), error => {
+      assert.ok(error instanceof TabOperationError);
+      assert.deepEqual(error.tabOperation.survivingPageIds, [101]);
+      assert.equal(error.tabOperation.unresolvedMarkers, 1);
+      return true;
+    });
+    sinon.assert.notCalled(f.first.pptrPage.close);
+    sinon.assert.notCalled(f.second.pptrPage.close);
+  });
+
+  it('reports only live surviving IDs after losing a target with stale Puppeteer caches', async () => {
+    const f = pairFixture();
+    await f.open();
+    f.bridge.activate.callsFake(async () => {
+      f.first.emit('hidden');
+      f.second.emit('visible');
+      f.connection.send.withArgs('Target.getTargets').resolves({
+        targetInfos: [
+          {...f.firstTarget._getTargetInfo(), url: f.first.document.URL},
+        ],
+      });
+    });
+    await assert.rejects(
+      f.pairs.switch(
+        {fromPageId: 101, pageId: 102},
+        new AbortController().signal,
+      ),
+      error => {
+        assert.ok(error instanceof TabOperationError);
+        assert.deepEqual(error.tabOperation.survivingPageIds, [101]);
+        return true;
+      },
+    );
+  });
+
+  it('keeps ownership guards until an aborted in-flight activation settles', async () => {
+    const f = pairFixture();
+    await f.open();
+    const entered = Promise.withResolvers<void>();
+    const settle = Promise.withResolvers<void>();
+    const controller = new AbortController();
+    let guarded = false;
+    f.ownership.withOwnedPair.callsFake(async (_a, _b, action) => {
+      guarded = true;
+      try {
+        return await action(['first-revision', 'second-revision']);
+      } finally {
+        guarded = false;
+      }
+    });
+    f.bridge.activate.callsFake(async () => {
+      entered.resolve();
+      await settle.promise;
+    });
+    const rejected = assert.rejects(
+      f.pairs.switch({fromPageId: 101, pageId: 102}, controller.signal),
+      TabOperationError,
+    );
+    await entered.promise;
+    controller.abort(new Error('cancelled after send'));
+    await Promise.resolve();
+    assert.equal(guarded, true);
+    sinon.assert.calledOnce(f.bridge.activate);
+    settle.resolve();
+    await rejected;
+    assert.equal(guarded, false);
+  });
+
+  it('rejects document replacement during pair creation observer teardown', async () => {
+    const f = pairFixture();
+    const push = f.second.sessions.push.bind(f.second.sessions);
+    sinon.stub(f.second.sessions, 'push').callsFake((...sessions) => {
+      for (const session of sessions) {
+        session.detach.callsFake(async () => {
+          if (session.send.calledWith('Page.createIsolatedWorld')) {
+            f.first.navigate(
+              'https://example.test/replaced-during-pair-creation',
+            );
+          }
+        });
+      }
+      return push(...sessions);
+    });
+    await assert.rejects(f.open(), TabOperationError);
+    assert.equal(f.selected(), 0);
+    sinon.assert.notCalled(f.bridge.activate);
+    sinon.assert.notCalled(f.first.pptrPage.close);
+    sinon.assert.notCalled(f.second.pptrPage.close);
+  });
+
+  it('reports observer cleanup failure without selecting the destination', async () => {
+    const f = pairFixture();
+    await f.open();
+    f.bridge.activate.callsFake(async () => {
+      f.first.emit('hidden');
+      f.second.emit('visible');
+      const session = f.first.sessions.findLast(session =>
+        session.send.calledWith('Page.createIsolatedWorld'),
+      );
+      assert.ok(session);
+      session.detach.rejects(new Error('detach failed'));
+    });
+    await assert.rejects(
+      f.pairs.switch(
+        {fromPageId: 101, pageId: 102},
+        new AbortController().signal,
+      ),
+      error => {
+        assert.ok(error instanceof TabOperationError);
+        assert.equal(error.cleanupErrors.length, 1);
+        return true;
+      },
+    );
+    assert.equal(f.selected(), 101);
+  });
+
+  it('reports uncertainty when verification fails after confirmed activation', async () => {
+    const f = pairFixture();
+    await f.open();
+    const cause = new TabSwitchBridgeError('verification response lost', {
+      effectPossible: false,
+    });
+    f.bridge.verify
+      .onCall(f.bridge.verify.callCount + 1)
+      .callsFake(async () => {
+        assert.equal(f.first.document.visibilityState, 'hidden');
+        assert.equal(f.second.document.visibilityState, 'visible');
+        throw cause;
+      });
+    await assert.rejects(
+      f.pairs.switch(
+        {fromPageId: 101, pageId: 102},
+        new AbortController().signal,
+      ),
+      error => {
+        assert.ok(error instanceof TabOperationError);
+        assert.equal(error.cause, cause);
+        assert.equal(error.tabOperation.status, 'uncertain');
+        return true;
+      },
+    );
+    assert.equal(f.selected(), 101);
+    await assert.rejects(
+      f.pairs.switch(
+        {fromPageId: 101, pageId: 102},
+        new AbortController().signal,
+      ),
+    );
+    sinon.assert.calledOnce(f.bridge.activate);
+  });
+
+  it('reports uncertainty when final verification fails after observer teardown', async () => {
+    const f = pairFixture();
+    await f.open();
+    const cause = new TabSwitchBridgeError('final verification response lost', {
+      effectPossible: false,
+    });
+    f.bridge.verify.onCall(f.bridge.verify.callCount + 2).rejects(cause);
+    await assert.rejects(
+      f.pairs.switch(
+        {fromPageId: 101, pageId: 102},
+        new AbortController().signal,
+      ),
+      error => {
+        assert.ok(error instanceof TabOperationError);
+        assert.equal(error.cause, cause);
+        assert.equal(error.tabOperation.status, 'uncertain');
+        return true;
+      },
+    );
+    assert.equal(f.selected(), 101);
+    sinon.assert.calledOnce(f.bridge.activate);
+  });
+
+  it('preserves a safe refusal only from activate itself', async () => {
+    const f = pairFixture();
+    await f.open();
+    const cause = new TabSwitchBridgeError('activation refused', {
+      effectPossible: false,
+    });
+    f.bridge.activate.rejects(cause);
+    await assert.rejects(
+      f.pairs.switch(
+        {fromPageId: 101, pageId: 102},
+        new AbortController().signal,
+      ),
+      error => error === cause,
+    );
+    assert.equal(f.selected(), 101);
+    sinon.assert.calledOnce(f.bridge.activate);
+  });
+
+  for (const teardown of ['first', 'second']) {
+    it(`rejects same-origin navigation during ${teardown} observer teardown`, async () => {
+      const f = pairFixture();
+      await f.open();
+      f.bridge.activate.callsFake(async () => {
+        f.first.emit('hidden');
+        f.second.emit('visible');
+        const session = (
+          teardown === 'first' ? f.first : f.second
+        ).sessions.findLast(session =>
+          session.send.calledWith('Page.createIsolatedWorld'),
+        );
+        assert.ok(session);
+        session.detach.callsFake(async () => {
+          f.first.navigate('https://example.test/replaced-during-teardown');
+        });
+      });
+      await assert.rejects(
+        f.pairs.switch(
+          {fromPageId: 101, pageId: 102},
+          new AbortController().signal,
+        ),
+        error => {
+          assert.ok(error instanceof TabOperationError);
+          assert.equal(error.tabOperation.status, 'uncertain');
+          return true;
+        },
+      );
+      assert.equal(f.selected(), 101);
+      await assert.rejects(
+        f.pairs.switch(
+          {fromPageId: 101, pageId: 102},
+          new AbortController().signal,
+        ),
+      );
+      sinon.assert.calledOnce(f.bridge.activate);
+      assert.equal(f.first.listeners.size + f.second.listeners.size, 0);
+      assert.equal(
+        f.first.pptrPage.listenerCount('framenavigatednewdocument'),
+        0,
+      );
+      assert.equal(
+        f.second.pptrPage.listenerCount('framenavigatednewdocument'),
+        0,
+      );
+    });
+  }
+
+  it('rejects transient document replacement restored during second teardown', async () => {
+    const f = pairFixture();
+    await f.open();
+    f.bridge.activate.callsFake(async () => {
+      f.first.emit('hidden');
+      f.second.emit('visible');
+      const originalUrl = f.first.document.URL;
+      const originalLoader = f.first.frame.loaderId;
+      const session = f.second.sessions.findLast(session =>
+        session.send.calledWith('Page.createIsolatedWorld'),
+      );
+      assert.ok(session);
+      session.detach.callsFake(async () => {
+        f.first.navigate('https://example.test/transient');
+        f.first.navigate(originalUrl);
+        f.first.frame.loaderId = originalLoader;
+      });
+    });
+    await assert.rejects(
+      f.pairs.switch(
+        {fromPageId: 101, pageId: 102},
+        new AbortController().signal,
+      ),
+      TabOperationError,
+    );
+    assert.equal(f.selected(), 101);
+    sinon.assert.calledOnce(f.bridge.activate);
+  });
+
+  it('rechecks the original document loader after both observers detach', async () => {
+    const f = pairFixture();
+    await f.open();
+    f.bridge.activate.callsFake(async () => {
+      f.first.emit('hidden');
+      f.second.emit('visible');
+      const session = f.second.sessions.findLast(session =>
+        session.send.calledWith('Page.createIsolatedWorld'),
+      );
+      assert.ok(session);
+      session.detach.callsFake(async () => {
+        f.first.frame.loaderId += '-replaced-without-event';
+      });
+    });
+    await assert.rejects(
+      f.pairs.switch(
+        {fromPageId: 101, pageId: 102},
+        new AbortController().signal,
+      ),
+      TabOperationError,
+    );
+    assert.equal(f.selected(), 101);
+    sinon.assert.calledOnce(f.bridge.activate);
+  });
+
+  it('stops cancellation during preparation before activating', async () => {
+    const f = pairFixture();
+    await f.open();
+    const controller = new AbortController();
+    f.bridge.verify.callsFake(async () => {
+      controller.abort(new Error('cancelled before send'));
+    });
+    await assert.rejects(
+      f.pairs.switch({fromPageId: 101, pageId: 102}, controller.signal),
+    );
+    sinon.assert.notCalled(f.bridge.activate);
+  });
+
+  it('binds identical application URLs by their distinct target IDs', async () => {
+    const f = pairFixture();
+    const receipt = await f.pairs.open(
+      {
+        firstUrl: 'https://example.test/same',
+        secondUrl: 'https://example.test/same',
+      },
+      new AbortController().signal,
+    );
+    assert.notEqual(receipt.first.targetId, receipt.second.targetId);
+    await f.pairs.switch(
+      {fromPageId: 101, pageId: 102},
+      new AbortController().signal,
+    );
+    assert.equal(f.selected(), 102);
+  });
+
+  it('does not bypass last-tab cleanup or replace the primary cause', async () => {
+    const f = pairFixture();
+    f.connection.send.withArgs('Target.getTargets').callsFake(async () => ({
+      targetInfos: f.targets.map(target => ({
+        ...target._getTargetInfo(),
+        url: target.url(),
+      })),
+    }));
+    const cause = new Error('first navigation failed');
+    f.first.pptrPage.goto.callsFake(async url => {
+      f.first.navigate(url);
+      f.targets.shift();
+      throw cause;
+    });
+    await assert.rejects(f.open(), error => {
+      assert.ok(error instanceof TabOperationError);
+      assert.equal(error.cause, cause);
+      assert.equal(error.tabOperation.unresolvedMarkers, 1);
+      assert.equal(error.cleanupErrors.length, 1);
+      return true;
+    });
+    sinon.assert.notCalled(f.second.pptrPage.close);
+  });
+
+  it('rejects unsuitable configuration before the bridge creates targets', async () => {
+    const f = pairFixture();
+    f.assertEligible.rejects(new Error('Chrome Beta identity unavailable'));
+    await assert.rejects(f.open(), /Chrome Beta/);
+    sinon.assert.notCalled(f.bridge.createPair);
+  });
+
+  it('never retries a marker close after its response is lost', async () => {
+    const f = pairFixture();
+    const primary = new Error('ownership registration failed');
+    f.first.pptrPage.close.rejects(new Error('close response lost'));
+    f.ownership.registerCreated.callsFake(async (_id, rollback) => {
+      await rollback().catch(() => {});
+      throw primary;
+    });
+    await assert.rejects(f.open(), error => {
+      assert.ok(error instanceof TabOperationError);
+      assert.equal(error.cause, primary);
+      return true;
+    });
+    sinon.assert.calledOnce(f.first.pptrPage.close);
+  });
+
+  it('preserves a safe bridge refusal without navigation or registration', async () => {
+    const f = pairFixture();
+    const cause = new TabSwitchBridgeError('bridge unavailable');
+    f.bridge.createPair.rejects(cause);
+    await assert.rejects(f.open(), error => error === cause);
+    sinon.assert.notCalled(f.ownership.registerCreated);
+    sinon.assert.notCalled(f.first.pptrPage.goto);
+    sinon.assert.notCalled(f.second.pptrPage.goto);
+  });
+
+  it('reports unresolved creation markers without publishing hidden IDs', async () => {
+    const f = pairFixture();
+    f.bridge.createPair.rejects(
+      new TabSwitchBridgeError('creation response lost', {
+        effectPossible: true,
+        unresolvedMarkers: 2,
+      }),
+    );
+    await assert.rejects(f.open(), error => {
+      assert.ok(error instanceof TabOperationError);
+      assert.deepEqual(error.tabOperation.survivingPageIds, []);
+      assert.equal(error.tabOperation.unresolvedMarkers, 2);
+      return true;
+    });
+    sinon.assert.notCalled(f.publish);
+    sinon.assert.notCalled(f.first.pptrPage.close);
+    sinon.assert.notCalled(f.second.pptrPage.close);
+  });
+
+  it('applies the second URL blocklist before creating either target', async () => {
+    const f = pairFixture({blockedUrlPattern: ['https://example.test/b']});
+    await assert.rejects(f.open(), /blocklist/);
+    sinon.assert.notCalled(f.bridge.createPair);
+    sinon.assert.notCalled(f.ownership.registerCreated);
+  });
+
+  it('validates both URLs and policy before creating anything', async () => {
+    const f = pairFixture();
+    for (const secondUrl of [
+      'javascript:alert(1)',
+      'file:///tmp/x',
+      'https://user:pass@example.test/',
+      '/relative',
+    ]) {
+      await assert.rejects(
+        f.pairs.open(
+          {firstUrl: 'https://example.test/', secondUrl},
+          new AbortController().signal,
+        ),
+      );
+    }
+    sinon.assert.notCalled(f.bridge.createPair);
+    sinon.assert.notCalled(f.ownership.registerCreated);
+  });
+});

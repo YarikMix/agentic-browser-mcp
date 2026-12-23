@@ -505,6 +505,8 @@ export class McpServer {
           ),
           heapSnapshotManager: this.#heapSnapshotManager,
           taskRunner: this.#taskRunner,
+          assertTabPairBrowser: (browser, signal) =>
+            this.#browserManager.assertTabPairBrowser(browser, signal),
           getBrowser: (deadline, signal) =>
             this.#browserManager.ensureBrowser(
               deadline,

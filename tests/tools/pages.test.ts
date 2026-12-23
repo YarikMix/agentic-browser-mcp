@@ -19,6 +19,8 @@ import {listNetworkRequests} from '../../src/tools/network.js';
 import {
   listPages,
   newPage,
+  openTabPair,
+  switchTab,
   closePage,
   selectPage,
   navigatePage,
@@ -26,7 +28,10 @@ import {
   handleDialog,
   getTabId,
 } from '../../src/tools/pages.js';
-import type {ToolDefinition} from '../../src/tools/ToolDefinition.js';
+import type {
+  TabSwitchReceipt,
+  ToolDefinition,
+} from '../../src/tools/ToolDefinition.js';
 import {createTools} from '../../src/tools/tools.js';
 import {formatToolDiagnostic} from '../../src/utils/errorHandling.js';
 import {
@@ -57,6 +62,91 @@ function argsWithoutBringPagesToFront() {
 }
 
 describe('pages', () => {
+  describe('native tab pair commands', () => {
+    const args = () =>
+      createMockParsedArguments({
+        channel: 'beta',
+        bringPagesToFront: false,
+        pageIdRouting: true,
+        javascriptEvaluation: true,
+      });
+
+    for (const secondUrl of [
+      'invalid',
+      'https://user:password@example.test/',
+      'javascript:alert(1)',
+      'file:///tmp/page',
+    ]) {
+      it(`rejects second URL before pair creation: ${secondUrl}`, async () => {
+        const {context, response} = createHandlerMocks();
+        await assert.rejects(
+          openTabPair(args()).handler(
+            {
+              params: {firstUrl: 'https://example.test/', secondUrl},
+            },
+            response,
+            context,
+          ),
+        );
+        sinon.assert.notCalled(context.openTabPair);
+      });
+    }
+
+    for (const params of [
+      {fromPageId: 1, pageId: 1},
+      {fromPageId: 1, pageId: 1.5},
+      {fromPageId: 0, pageId: 2},
+      {fromPageId: -1, pageId: 2},
+      {fromPageId: Number.MAX_SAFE_INTEGER + 1, pageId: 2},
+      {pageId: 2},
+      {fromPageId: '1', pageId: 2},
+    ]) {
+      it(`rejects invalid explicit pair IDs ${JSON.stringify(params)}`, async () => {
+        const {context, response} = createHandlerMocks();
+        await assert.rejects(
+          switchTab(args()).handler({params}, response, context),
+        );
+        sinon.assert.notCalled(context.switchTab);
+      });
+    }
+
+    it('passes exact pair coordinates and cancellation signal', async () => {
+      const {context, response} = createHandlerMocks();
+      const signal = new AbortController().signal;
+      const pair = {
+        first: {id: 1, targetId: 'a'},
+        second: {id: 2, targetId: 'b'},
+        activePageId: 1,
+      };
+      context.openTabPair.resolves(pair);
+      const params = {
+        firstUrl: 'https://example.test/',
+        secondUrl: 'https://example.test/',
+      };
+      await openTabPair(args()).handler({params, signal}, response, context);
+      sinon.assert.calledOnceWithExactly(context.openTabPair, params, signal);
+      sinon.assert.calledOnceWithExactly(response.setTabPair, pair);
+      sinon.assert.notCalled(response.setCreatedPage);
+      sinon.assert.notCalled(response.setIncludePages);
+    });
+
+    it('returns a confirmed switch without listing unrelated pages', async () => {
+      const {context, response} = createHandlerMocks();
+      const signal = new AbortController().signal;
+      const receipt: TabSwitchReceipt = {
+        fromPageId: 1,
+        activePageId: 2,
+        visibility: 'confirmed',
+      };
+      context.switchTab.resolves(receipt);
+      const params = {fromPageId: 1, pageId: 2};
+      await switchTab(args()).handler({params, signal}, response, context);
+      sinon.assert.calledOnceWithExactly(context.switchTab, params, signal);
+      sinon.assert.calledOnceWithExactly(response.setTabSwitch, receipt);
+      sinon.assert.notCalled(response.setCreatedPage);
+      sinon.assert.notCalled(response.setIncludePages);
+    });
+  });
   describe('session ownership API', () => {
     function tool(name: string) {
       const found = createTools(createMockParsedArguments()).find(

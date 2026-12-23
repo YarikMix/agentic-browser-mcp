@@ -217,6 +217,83 @@ test('real module loader preserves actual strict/non-strict task, tan and progra
   }
 });
 
+test('dynamic pair commands retain grants and confirmed native receipts', async () => {
+  const f = await fixture();
+  const host = await agentFixture();
+  const pool = await f.pool();
+  try {
+    // Граница регистрации загружается после создания fixture нативного SDK.
+    const {registerBrowserTools} = await import('../extension.mjs');
+    const listName = native.createMCPToolName('chrome-devtools', 'list_pages');
+    const openName = native.createMCPToolName(
+      'chrome-devtools',
+      'open_tab_pair',
+    );
+    const switchName = native.createMCPToolName(
+      'chrome-devtools',
+      'switch_tab',
+    );
+    const {session} = await sdk.createAgentSession({
+      ...host.options,
+      cacheWarming: 'off',
+      agentRegistry: new sdk.AgentRegistry(),
+      toolNames: [listName, switchName],
+      extensions: [api => registerBrowserTools(api, pool, f.tools)],
+    });
+    try {
+      assert.equal(session.getActiveToolNames().includes(openName), false);
+      const list = session.getToolByName(listName);
+      const change = session.getToolByName(switchName);
+      assert.ok(list);
+      assert.ok(change);
+      assert.equal(change.name, switchName);
+      const signal = new AbortController().signal;
+      const params = {fromPageId: 1, pageId: 2};
+      const denied = await change.execute('before-list', params, signal);
+      assert.equal(
+        denied.details.structuredContent.errorCode,
+        'TAB_LIST_REQUIRED',
+      );
+      await list.execute('list', {ownership: 'mine'}, signal);
+      await f.control({
+        responseTool: 'switch_tab',
+        response: {
+          content: [
+            {
+              type: 'text',
+              text: '{"tabSwitch":{"fromPageId":1,"activePageId":2,"visibility":"confirmed"}}',
+            },
+          ],
+          structuredContent: {
+            tabSwitch: {
+              fromPageId: 1,
+              activePageId: 2,
+              visibility: 'confirmed',
+            },
+          },
+        },
+      });
+      const result = await change.execute('switch', params, signal);
+      assert.deepEqual(result.details.structuredContent.tabSwitch, {
+        fromPageId: 1,
+        activePageId: 2,
+        visibility: 'confirmed',
+      });
+      assert.equal(result.details.structuredContent.createdPage, undefined);
+      assert.equal(
+        (await f.trace()).filter(c => c.params?.name === 'switch_tab').length,
+        1,
+      );
+    } finally {
+      await session.dispose();
+    }
+  } finally {
+    await pool.close();
+    await host.close();
+    await f.close();
+  }
+});
+
 test('registered native adapters capture call-time SessionManager identity before awaits and retain per-call ownership', async () => {
   const f = await fixture();
   const host = await agentFixture();

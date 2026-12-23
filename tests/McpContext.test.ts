@@ -33,6 +33,7 @@ import {
   traceResultIsSuccess,
 } from '../src/processors/PerformanceTrace.js';
 import {TabOwnershipContext} from '../src/TabOwnershipContext.js';
+import {TabSwitchBridge} from '../src/TabSwitchBridge.js';
 import {TextSnapshot} from '../src/TextSnapshot.js';
 import {
   type Browser,
@@ -47,7 +48,9 @@ import {
 } from '../src/third_party/browser.js';
 import {resolveCanonicalPath} from '../src/utils/files.js';
 import {stableIdSymbol} from '../src/utils/id.js';
+import {selectPage} from '../src/tools/pages.js';
 import {TaskRunner} from '../src/utils/TaskRunner.js';
+import {TAB_SWITCH_MARKER_URL} from '../src/utils/tabSwitchOrigin.js';
 
 import {
   createMockExtension,
@@ -60,8 +63,10 @@ import {
   createMockPuppeteerConnection,
   createMockCDPSession,
   createMockMcpPage,
+  createMockMcpResponse,
   createMockTabOwnershipContext,
   createMockWebWorker,
+  createMockVisibilityDocument,
 } from './mocks.js';
 import {serverHooks, TestServer} from './server.js';
 import {loadTraceAsBuffer} from './trace-processing/fixtures/load.js';
@@ -79,6 +84,256 @@ import {
   withMcpContext,
   stabilizeStructuredContent,
 } from './utils.js';
+
+describe('McpContext native tab pairs', () => {
+  async function setupPair() {
+    sinon.stub(process, 'platform').value('darwin');
+    const connection = createMockPuppeteerConnection();
+    const browser = createMockPuppeteerBrowser(connection);
+    const first = createMockVisibilityDocument(
+      'visible',
+      `${TAB_SWITCH_MARKER_URL}#first`,
+    );
+    const second = createMockVisibilityDocument(
+      'hidden',
+      `${TAB_SWITCH_MARKER_URL}#second`,
+    );
+    const firstTarget = createMockPuppeteerTarget({
+      page: first.pptrPage,
+      targetId: 'pair-first',
+    });
+    const secondTarget = createMockPuppeteerTarget({
+      page: second.pptrPage,
+      targetId: 'pair-second',
+    });
+    firstTarget.url.callsFake(() => first.document.URL);
+    secondTarget.url.callsFake(() => second.document.URL);
+    firstTarget.browser.returns(browser);
+    secondTarget.browser.returns(browser);
+    const neighborPage = createMockPuppeteerPage();
+    neighborPage.url.returns('https://neighbor.test/');
+    const neighbor = createMockPuppeteerTarget({
+      page: neighborPage,
+      targetId: 'neighbor',
+      url: 'https://neighbor.test/',
+    });
+    neighbor.browser.returns(browser);
+    const targets = [neighbor];
+    browser.targets.callsFake(() => targets);
+    connection.send.withArgs('Target.getTargets').callsFake(async () => ({
+      targetInfos: targets.map(target => ({
+        ...target._getTargetInfo(),
+        url: target.url(),
+      })),
+    }));
+    const assertTabPairBrowser = sinon
+      .stub()
+      .callsFake(async (candidate: Browser, signal: AbortSignal) => {
+        signal.throwIfAborted();
+        assert.equal(candidate, browser);
+      });
+    const context = await createConnectedMcpContext(browser, {
+      assertTabPairBrowser,
+      config: createMockServerConfig({
+        bringPagesToFront: false,
+        channel: 'beta',
+        performanceCrux: false,
+      }),
+      heapSnapshotManager: sinon.createStubInstance(HeapSnapshotManager),
+    });
+    sinon
+      .stub(TabSwitchBridge.prototype, 'withObservation')
+      .callsFake(async (_signal, action) => await action());
+    const createPair = sinon
+      .stub(TabSwitchBridge.prototype, 'createPair')
+      .callsFake(async () => {
+        targets.push(firstTarget, secondTarget);
+        browser.emit('targetcreated', firstTarget);
+        browser.emit('targetcreated', secondTarget);
+        await context.createPagesSnapshot();
+        assert.deepEqual(
+          context.getPages().map(page => page.targetId),
+          ['neighbor'],
+        );
+        return {
+          windowId: 7,
+          first: {tabId: 11, targetId: 'pair-first'},
+          second: {tabId: 12, targetId: 'pair-second'},
+        };
+      });
+    sinon.stub(TabSwitchBridge.prototype, 'verify').resolves();
+    const activate = sinon
+      .stub(TabSwitchBridge.prototype, 'activate')
+      .callsFake(async (_pair, from) => {
+        first.emit(from === 11 ? 'hidden' : 'visible');
+        second.emit(from === 11 ? 'visible' : 'hidden');
+      });
+    return {
+      context,
+      browser,
+      first,
+      second,
+      neighborPage,
+      activate,
+      firstTarget,
+      assertTabPairBrowser,
+      createPair,
+    };
+  }
+
+  it('rejects failed or cancelled identity proof before creating bridge targets', async () => {
+    const f = await setupPair();
+    try {
+      const primary = new Error('Unverified connected browser');
+      f.assertTabPairBrowser.rejects(primary);
+      await assert.rejects(
+        f.context.openTabPair(
+          {
+            firstUrl: 'https://example.test/a',
+            secondUrl: 'https://example.test/b',
+          },
+          new AbortController().signal,
+        ),
+        error => error === primary,
+      );
+      const controller = new AbortController();
+      f.assertTabPairBrowser.callsFake(async () => controller.abort());
+      await assert.rejects(
+        f.context.openTabPair(
+          {
+            firstUrl: 'https://example.test/a',
+            secondUrl: 'https://example.test/b',
+          },
+          controller.signal,
+        ),
+      );
+      sinon.assert.notCalled(f.createPair);
+      sinon.assert.notCalled(f.first.pptrPage.goto);
+      sinon.assert.notCalled(f.second.pptrPage.goto);
+    } finally {
+      f.context.dispose();
+    }
+  });
+
+  it('hides markers, selects only confirmed pages and keeps native visibility after discovery', async () => {
+    const f = await setupPair();
+    try {
+      const pair = await f.context.openTabPair(
+        {
+          firstUrl: 'https://example.test/a',
+          secondUrl: 'https://example.test/b',
+        },
+        new AbortController().signal,
+      );
+      const a = f.context.getPageById(pair.first.id);
+      const b = f.context.getPageById(pair.second.id);
+      assert.equal(f.context.getSelectedMcpPage().id, a.id);
+      await f.context.createPagesSnapshot();
+      for (const page of [a, b]) {
+        await page.init({emulateFocus: false});
+        await page.init({emulateFocus: true});
+        await page.init();
+      }
+      sinon.assert.notCalled(f.first.pptrPage.emulateFocusedPage);
+      sinon.assert.notCalled(f.second.pptrPage.emulateFocusedPage);
+      const unrelated = f.context
+        .getPages()
+        .find(page => page.targetId === 'neighbor');
+      assert.ok(unrelated);
+      f.context.selectPage(unrelated);
+      const result = await f.context.switchTab(
+        {fromPageId: a.id, pageId: b.id},
+        new AbortController().signal,
+      );
+      assert.deepEqual(result, {
+        fromPageId: a.id,
+        activePageId: b.id,
+        visibility: 'confirmed',
+      });
+      assert.equal(f.context.getSelectedMcpPage().id, b.id);
+      const neighbor = f.context
+        .getPages()
+        .find(page => page.targetId === 'neighbor');
+      assert.ok(neighbor);
+      await neighbor.init();
+      sinon.assert.calledOnceWithExactly(
+        f.neighborPage.emulateFocusedPage,
+        true,
+      );
+    } finally {
+      f.context.dispose();
+    }
+    assert.deepEqual(f.context.getPages(), []);
+    sinon.assert.notCalled(f.first.pptrPage.close);
+    sinon.assert.notCalled(f.second.pptrPage.close);
+  });
+
+  it('keeps native visibility after another actor reads and selects the pair', async () => {
+    const f = await setupPair();
+    let observerContext: McpContext | undefined;
+    try {
+      const pair = await f.context.openTabPair(
+        {
+          firstUrl: 'https://example.test/a',
+          secondUrl: 'https://example.test/b',
+        },
+        new AbortController().signal,
+      );
+      const config = createMockServerConfig({
+        bringPagesToFront: false,
+        channel: 'beta',
+        performanceCrux: false,
+      });
+      observerContext = await createConnectedMcpContext(f.browser, {
+        config,
+        heapSnapshotManager: sinon.createStubInstance(HeapSnapshotManager),
+      });
+      const foreignPage = observerContext
+        .getPages()
+        .find(page => page.targetId === pair.first.targetId);
+      assert.ok(foreignPage);
+      await selectPage(config.resolved).handler(
+        {params: {pageId: foreignPage.id}},
+        createMockMcpResponse(),
+        observerContext,
+      );
+      await observerContext.createPagesSnapshot();
+      sinon.assert.notCalled(f.first.pptrPage.emulateFocusedPage);
+      sinon.assert.notCalled(f.second.pptrPage.emulateFocusedPage);
+      await f.context.switchTab(
+        {fromPageId: pair.first.id, pageId: pair.second.id},
+        new AbortController().signal,
+      );
+      assert.equal(f.context.getSelectedMcpPage().id, pair.second.id);
+    } finally {
+      observerContext?.dispose();
+      f.context.dispose();
+    }
+  });
+
+  it('invalidates destroyed targets without re-creating a pair', async () => {
+    const f = await setupPair();
+    try {
+      const pair = await f.context.openTabPair(
+        {
+          firstUrl: 'https://example.test/a',
+          secondUrl: 'https://example.test/b',
+        },
+        new AbortController().signal,
+      );
+      f.browser.emit('targetdestroyed', f.firstTarget);
+      await assert.rejects(
+        f.context.switchTab(
+          {fromPageId: pair.first.id, pageId: pair.second.id},
+          new AbortController().signal,
+        ),
+      );
+      sinon.assert.notCalled(f.activate);
+    } finally {
+      f.context.dispose();
+    }
+  });
+});
 
 const EXTENSION_WITH_SW_PATH = path.resolve(
   'tests/tools/fixtures/extension-sw',

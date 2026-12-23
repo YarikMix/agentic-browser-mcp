@@ -143,12 +143,20 @@ network baseline/clear и cookie scope/consent, сценарии и install/roll
 временным Chrome 159+ по pipe; CLI/attach/общий OMP обязаны отказать без файла.
 Наличие схем не доказывает живой мост комментариев или корректное видео.
 
-Production `switch_tab` отсутствует. Изолированный probe на 1.16.0 не получил
-visibility при трёх MCP-возвратах. Чистый эталон с приватным расширением и same-URL
-подтвердил trusted hidden→visible и один GET без app/window/Space событий;
-другой Space не проверялся. Эталон не подтверждает production-мост или выпуск 1.17.
-Opt-in focus probe не является частью обычной установки и не запускается на
-пользовательском профиле. Не заменяйте UI-эффект синтетическим событием или GET.
+При переносе `open_tab_pair`/`switch_tab` сохраните закрытый MV3-мост и точную
+поставку `tab-switch-extension/`, guards обеих целей и trusted visibility без
+focus emulation. `select_page`, new_page, slim и scenario не расширяются.
+Порядок для пары: PR → CI → merge проверенного SHA → проверка артефакта main,
+точной папки расширения и browserless `--switch-tab --schema-only
+--plugin-dir <absolute-package>` → установка MCP и расширения → собственная
+синтетическая пара в уже работающем агентском Chrome без нового браузера.
+Старый пакет обязан отказать без Chrome/Swift. Install проверки сохраняют
+отдельный staging и rollback без потери retained release. Standalone
+[изолированная приёмка](unified-update.md#пара-вкладок-opt-in-и-приёмка) —
+необязательная дополнительная проверка только с отдельным явным разрешением.
+Нельзя тестировать focus/minimized принудительной активацией; используйте
+отрицательные source-контракты. Никаких синтетических событий/ручных GET
+вместо UI-эффекта и проверок в личном профиле.
 
 ## 5. Review и доставка
 

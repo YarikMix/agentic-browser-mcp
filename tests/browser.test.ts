@@ -15,6 +15,7 @@ import sinon from 'sinon';
 
 import {ensureAgentChrome} from '../src/agentChrome/startup.mjs';
 import {BrowserManager} from '../src/BrowserManager.js';
+import {ServerConfig} from '../src/config/ServerConfig.js';
 import {puppeteer, type Browser} from '../src/third_party/browser.js';
 import {
   formatToolDiagnostic,
@@ -22,9 +23,11 @@ import {
 } from '../src/utils/errorHandling.js';
 import {flushLogs, saveLogsToFile} from '../src/utils/logger.js';
 import {raceWithSignal} from '../src/utils/raceWithSignal.js';
+import {TAB_SWITCH_ORIGIN} from '../src/utils/tabSwitchOrigin.js';
 
 import {
   createMockChildProcess,
+  createMockCDPSession,
   createMockPuppeteerBrowser,
   createMockPuppeteerTarget,
   createMockServerConfig,
@@ -68,6 +71,141 @@ async function runWithRetry(fn: () => Promise<void>) {
 }
 
 describe('browser', () => {
+  it('admits only the current verified native Beta browser with real connected defaults', async () => {
+    sinon.stub(os, 'platform').returns('darwin');
+    const endpoint =
+      'ws://127.0.0.1:9333/devtools/browser/12345678-1234-4123-8123-123456789abc';
+    const browser = createMockPuppeteerBrowser();
+    browser.wsEndpoint.returns(endpoint);
+    sinon.stub(puppeteer, 'connect').resolves(browser);
+    const config = ServerConfig.create({
+      cliArgs: {browserUrl: 'http://127.0.0.1:9333', bringPagesToFront: false},
+      fileArgs: {},
+      suppressUsageStatisticsNotice: true,
+    });
+    assert.equal(config.resolved.channel, undefined);
+    const manager = new BrowserManager(config, {
+      nativeTransport: 'omp-stdio',
+      ensureAgentChrome: async () => endpoint,
+    });
+    await manager.ensureBrowser();
+    const signal = new AbortController().signal;
+    await manager.assertTabPairBrowser(browser, signal);
+    for (const invalid of [
+      {slim: true},
+      {bringPagesToFront: true},
+      {pageIdRouting: false},
+      {javascriptEvaluation: false},
+      {headless: true},
+    ]) {
+      const rejectedConfig = ServerConfig.create({
+        cliArgs: {
+          browserUrl: 'http://127.0.0.1:9333',
+          bringPagesToFront: false,
+          ...invalid,
+        },
+        fileArgs: {},
+        suppressUsageStatisticsNotice: true,
+      });
+      const rejected = new BrowserManager(rejectedConfig, {
+        nativeTransport: 'omp-stdio',
+        ensureAgentChrome: async () => endpoint,
+      });
+      await rejected.ensureBrowser();
+      await assert.rejects(rejected.assertTabPairBrowser(browser, signal));
+      await rejected.close();
+    }
+    await assert.rejects(
+      manager.assertTabPairBrowser(createMockPuppeteerBrowser(), signal),
+    );
+    manager.abandonPendingAttempt();
+    await assert.rejects(manager.assertTabPairBrowser(browser, signal));
+    await manager.close();
+  });
+
+  it('preserves the stock headed Beta launch route without trusting headless process arguments', async () => {
+    sinon.stub(os, 'platform').returns('darwin');
+    const browser = createMockPuppeteerBrowser();
+    const child = createMockChildProcess();
+    Object.defineProperty(child, 'spawnfile', {
+      value:
+        '/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta',
+    });
+    Object.defineProperty(child, 'spawnargs', {value: [child.spawnfile]});
+    browser.process.returns(child);
+    sinon.stub(puppeteer, 'launch').resolves(browser);
+    const config = ServerConfig.create({
+      cliArgs: {channel: 'beta', isolated: true, bringPagesToFront: false},
+      fileArgs: {},
+      suppressUsageStatisticsNotice: true,
+    });
+    const manager = new BrowserManager(config);
+    await manager.ensureBrowser();
+    const signal = new AbortController().signal;
+    await manager.assertTabPairBrowser(browser, signal);
+    child.spawnargs.push('--headless=new');
+    await assert.rejects(manager.assertTabPairBrowser(browser, signal));
+    await manager.close();
+  });
+
+  it('verifies isolated local wsEndpoint Beta command line without exposing arguments', async () => {
+    sinon.stub(os, 'platform').returns('darwin');
+    using dir = createTempDir('tab-pair-home-');
+    const home = fs.realpathSync(dir.path);
+    fs.mkdirSync(path.join(home, 'chrome-profile'), {mode: 0o700});
+    sinon.stub(os, 'homedir').returns(home);
+    const endpoint =
+      'ws://127.0.0.1:9444/devtools/browser/12345678-1234-4123-8123-123456789abc';
+    const browser = createMockPuppeteerBrowser();
+    browser.wsEndpoint.returns(endpoint);
+    const cdp = createMockCDPSession();
+    const target = createMockPuppeteerTarget();
+    target.createCDPSession.resolves(cdp);
+    browser.target.returns(target);
+    const argv = [
+      '/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta',
+      '--remote-debugging-port=0',
+      '--enable-automation',
+      `--user-data-dir=${path.join(os.homedir(), 'chrome-profile')}`,
+    ];
+    cdp.send
+      .withArgs('Browser.getBrowserCommandLine')
+      .resolves({arguments: argv});
+    sinon.stub(puppeteer, 'connect').resolves(browser);
+    const config = ServerConfig.create({
+      cliArgs: {wsEndpoint: endpoint, bringPagesToFront: false},
+      fileArgs: {},
+      suppressUsageStatisticsNotice: true,
+    });
+    assert.equal(config.resolved.channel, undefined);
+    const manager = new BrowserManager(config);
+    await manager.ensureBrowser();
+    const signal = new AbortController().signal;
+    await manager.assertTabPairBrowser(browser, signal);
+    sinon.assert.calledOnceWithExactly(cdp.detach);
+    for (const args of [
+      argv.slice(1),
+      [...argv, '--headless=new'],
+      [...argv, '--user-data-dir=/other/SECRET_profile'],
+      argv.filter(arg => arg !== '--enable-automation'),
+    ]) {
+      cdp.send
+        .withArgs('Browser.getBrowserCommandLine')
+        .resolves({arguments: args});
+      await assert.rejects(
+        manager.assertTabPairBrowser(browser, signal),
+        error => {
+          assert.ok(error instanceof Error);
+          assert.doesNotMatch(
+            error.message,
+            /SECRET_profile|user-data-dir|Applications/,
+          );
+          return true;
+        },
+      );
+    }
+    await manager.close();
+  });
   it('detects display does not crash', () => {
     BrowserManager.detectDisplay();
   });
@@ -1853,6 +1991,25 @@ describe('browser', () => {
   });
 
   describe('makeTargetFilter', () => {
+    it('allows only exact internal marker targets without granting extensions', () => {
+      for (const enabled of [false, true]) {
+        const filter = BrowserManager.makeTargetFilter(enabled);
+        const accepts = (path: string) =>
+          filter({url: () => `${TAB_SWITCH_ORIGIN}${path}`});
+        assert.equal(
+          accepts('/marker.html#00000000-0000-4000-8000-000000000001'),
+          true,
+        );
+        assert.equal(accepts('/marker.html#not-a-nonce'), false);
+        assert.equal(
+          accepts('/marker.html?query#00000000-0000-4000-8000-000000000001'),
+          false,
+        );
+        assert.equal(accepts('/control.html'), false);
+        assert.equal(accepts('/other.html'), false);
+      }
+    });
+
     it('filters internal chrome and extension targets', () => {
       const filterWithoutExtensions = BrowserManager.makeTargetFilter(false);
       const filterWithExtensions = BrowserManager.makeTargetFilter(true);

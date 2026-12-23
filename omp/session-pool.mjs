@@ -694,6 +694,30 @@ export class BrowserSessionPool {
       const created = result.details?.structuredContent?.createdPage;
       const reconnected =
         result.details?.structuredContent?.reconnected === true;
+      const operation = result.details?.structuredContent?.tabOperation;
+      let tabOperation;
+      if (
+        (toolName === 'open_tab_pair' || toolName === 'switch_tab') &&
+        !poolFailures.has(result) &&
+        failure.code !== 'BROWSER_CALL_UNCERTAIN' &&
+        !reconnected &&
+        object(operation) &&
+        operation.status === 'uncertain' &&
+        Array.isArray(operation.survivingPageIds) &&
+        operation.survivingPageIds.length <= 2 &&
+        operation.survivingPageIds.every(
+          id => Number.isSafeInteger(id) && id > 0,
+        ) &&
+        Number.isSafeInteger(operation.unresolvedMarkers) &&
+        operation.unresolvedMarkers >= 0 &&
+        operation.unresolvedMarkers <= 2
+      ) {
+        tabOperation = {
+          status: 'uncertain',
+          survivingPageIds: operation.survivingPageIds,
+          unresolvedMarkers: operation.unresolvedMarkers,
+        };
+      }
       let createdPage;
       if (
         toolName === 'new_page' &&
@@ -716,6 +740,7 @@ export class BrowserSessionPool {
             type: 'text',
             text:
               failure.text +
+              (tabOperation ? '\n' + JSON.stringify({tabOperation}) : '') +
               (createdPage
                 ? `\nCreated page: pageId=${createdPage.id} targetId=${createdPage.targetId}`
                 : ''),
@@ -729,6 +754,7 @@ export class BrowserSessionPool {
             diagnostic: failure.diagnostic,
             ...(reconnected ? {reconnected: true} : {}),
             ...(createdPage ? {createdPage} : {}),
+            ...(tabOperation ? {tabOperation} : {}),
           },
         },
       };

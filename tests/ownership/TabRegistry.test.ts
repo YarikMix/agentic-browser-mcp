@@ -17,6 +17,20 @@ import {createSessionPair, hash, startWorker, tabPath} from './utils.js';
 const tab = {browserId: 'browser', targetId: 'target'};
 
 describe('TabRegistry', () => {
+  it('returns the committed registration revision and changes it on recreation', async () => {
+    using dir = createTempDir();
+    await using pair = createSessionPair(dir.path);
+    const revision = await pair.ra.registerCreated(tab);
+    assert.equal(typeof revision, 'string');
+    assert.equal(revision, (await pair.store.readTab(tab))?.revision);
+    await pair.ra.withOwnedTab(tab, async () => {
+      assert.equal(await pair.ra.getOwnedRevisionLocked(tab), revision);
+    });
+    await pair.ra.manage(tab, {action: 'release', confirm: true});
+    const replacement = await pair.ra.registerCreated(tab);
+    assert.notEqual(replacement, revision);
+  });
+
   it('refuses unowned effects for both self-owned and foreign-owned targets', async () => {
     using dir = createTempDir();
     await using pair = createSessionPair(dir.path);

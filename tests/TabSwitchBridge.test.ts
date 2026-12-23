@@ -1,0 +1,1257 @@
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {describe, it} from 'node:test';
+import vm from 'node:vm';
+import sinon from 'sinon';
+
+import {TabSwitchBridge, TabSwitchBridgeError} from '../src/TabSwitchBridge.js';
+import {McpResponse} from '../src/McpResponse.js';
+import {formatToolDiagnostic} from '../src/utils/errorHandling.js';
+import type {Protocol} from '../src/third_party/browser.js';
+import {
+  createMockCDPSession,
+  createMockPuppeteerBrowser,
+  createMockPuppeteerConnection,
+  createMockPuppeteerTarget,
+  createMockServerConfig,
+} from './mocks.js';
+
+const extensionId = 'bfgpgdnbokiknlpbanikkdicainnhmja';
+const origin = `chrome-extension://${extensionId}`;
+const markerA = '00000000-0000-4000-8000-000000000001';
+const markerB = '00000000-0000-4000-8000-000000000002';
+
+function eventSource() {
+  const listeners = new Set<(...args: unknown[]) => void>();
+  return {
+    addListener(listener: (...args: unknown[]) => void) {
+      listeners.add(listener);
+    },
+    removeListener(listener: (...args: unknown[]) => void) {
+      listeners.delete(listener);
+    },
+    emit(...args: unknown[]) {
+      for (const listener of listeners) {
+        listener(...args);
+      }
+    },
+    listeners,
+  };
+}
+
+function controlFixture() {
+  const tabs: Array<{
+    id: number;
+    windowId: number;
+    active: boolean;
+    url?: string;
+  }> = [
+    {
+      id: 11,
+      windowId: 7,
+      active: true,
+      url: `${origin}/marker.html#${markerA}`,
+    },
+    {
+      id: 12,
+      windowId: 7,
+      active: false,
+      url: `${origin}/marker.html#${markerB}`,
+    },
+  ];
+  const window = {id: 7, type: 'normal', state: 'normal', focused: false, tabs};
+  const events = {
+    onActivated: eventSource(),
+    onCreated: eventSource(),
+    onRemoved: eventSource(),
+    onAttached: eventSource(),
+    onDetached: eventSource(),
+    onMoved: eventSource(),
+    onReplaced: eventSource(),
+    onUpdated: eventSource(),
+  };
+  const windowEvents = {
+    onFocusChanged: eventSource(),
+    onRemoved: eventSource(),
+    onBoundsChanged: eventSource(),
+  };
+  const update = sinon.stub().callsFake(async (id: number) => {
+    for (const tab of tabs) {
+      tab.active = tab.id === id;
+    }
+    events.onActivated.emit({tabId: id, windowId: 7});
+    return tabs.find(tab => tab.id === id);
+  });
+  const remove = sinon.stub().resolves();
+  const get = sinon.stub().callsFake(async () => window);
+  const create = sinon.stub().callsFake(async ({url}: {url: string[]}) => {
+    for (const [index, tab] of tabs.entries()) {
+      tab.url = url[index];
+    }
+    return window;
+  });
+  const context = vm.createContext({
+    chrome: {
+      runtime: {
+        id: extensionId,
+        getManifest: () => ({version: '1.1'}),
+        getURL: (path: string) => `${origin}/${path}`,
+      },
+      tabs: {
+        ...events,
+        update,
+        remove,
+        get: async (id: number) => tabs.find(tab => tab.id === id),
+        getCurrent: async () => undefined,
+      },
+      windows: {...windowEvents, get, create},
+    },
+    location: {href: `${origin}/control.html`},
+    document: {readyState: 'complete'},
+    Date,
+    Promise,
+    setTimeout,
+    clearTimeout,
+  });
+  vm.runInContext(
+    readFileSync(
+      'plugins/chrome-devtools/tab-switch-extension/control.js',
+      'utf8',
+    ),
+    context,
+  );
+  const request = {
+    operationId: markerA,
+    deadline: Date.now() + 5000,
+    pair: {windowId: 7, first: {tabId: 11}, second: {tabId: 12}},
+    fromTabId: 11,
+    toTabId: 12,
+  };
+  const call = async (method: string, input: object) => {
+    try {
+      return await vm.runInContext(
+        `tabSwitchControl.${method}(${JSON.stringify(input)})`,
+        context,
+      );
+    } finally {
+      vm.runInContext('tabSwitchControl.dispose()', context);
+    }
+  };
+  const evaluate = (expression: string) => vm.runInContext(expression, context);
+  return {
+    tabs,
+    window,
+    events,
+    windowEvents,
+    update,
+    remove,
+    get,
+    create,
+    request,
+    call,
+    evaluate,
+  };
+}
+
+function bridgeFixture() {
+  const f = controlFixture();
+  const browser = createMockPuppeteerBrowser();
+  const target = createMockPuppeteerTarget();
+  const root = createMockCDPSession();
+  const control = createMockCDPSession();
+  control.id.returns('control-session');
+  const markers = [createMockCDPSession(), createMockCDPSession()];
+  const connection = createMockPuppeteerConnection();
+  root.connection.returns(connection);
+  browser.target.returns(target);
+  target.createCDPSession.resolves(root);
+  const frame: Protocol.Page.Frame = {
+    id: 'control-frame',
+    loaderId: 'control-loader',
+    url: `${origin}/control.html`,
+    domainAndRegistry: '',
+    securityOrigin: origin,
+    mimeType: 'text/html',
+    secureContextType: 'Secure',
+    crossOriginIsolatedContextType: 'NotIsolated',
+    gatedAPIFeatures: [],
+  };
+  control.send.withArgs('Page.enable').resolves({});
+  control.send.withArgs('Page.getFrameTree').resolves({frameTree: {frame}});
+  control.send
+    .withArgs('Page.createIsolatedWorld')
+    .resolves({executionContextId: 101});
+  control.send.withArgs('Runtime.enable').callsFake(async () => {
+    control.emit('Runtime.executionContextCreated', {
+      context: {
+        id: 100,
+        uniqueId: 'control-context',
+        origin,
+        name: '',
+        auxData: {frameId: frame.id, isDefault: true},
+      },
+    });
+    return {};
+  });
+  const targetInfo = (id: string, index: number) => ({
+    targetId: id,
+    type: 'page',
+    title: '',
+    url: f.tabs[index].url ?? '',
+    attached: true,
+    canAccessOpener: false,
+  });
+  root.send.rejects(new Error('Unexpected root command'));
+  root.send
+    .withArgs('Target.createTarget')
+    .resolves({targetId: 'hidden-control'});
+  root.send
+    .withArgs('Target.closeTarget', {targetId: 'hidden-control'})
+    .resolves({success: true});
+  root.send.withArgs('Target.detachFromTarget').resolves({});
+  root.send
+    .withArgs('Target.getTargetInfo', {targetId: 'hidden-control'})
+    .resolves({
+      targetInfo: {
+        targetId: 'hidden-control',
+        type: 'other',
+        title: '',
+        url: `${origin}/control.html`,
+        attached: true,
+        canAccessOpener: false,
+      },
+    });
+  root.send
+    .withArgs('Target.attachToTarget', {
+      targetId: 'hidden-control',
+      flatten: true,
+    })
+    .resolves({sessionId: 'control-session'});
+  connection.session.withArgs('control-session').returns(control);
+  root.send.withArgs('Target.getTargets').callsFake(async () => ({
+    targetInfos: [
+      targetInfo('first-target', 0),
+      targetInfo('second-target', 1),
+    ],
+  }));
+  for (const [index, id] of ['first-target', 'second-target'].entries()) {
+    markers[index].id.returns(id);
+    root.send
+      .withArgs('Target.getTargetInfo', {targetId: id})
+      .callsFake(async () => ({
+        targetInfo: targetInfo(id, index),
+      }));
+    root.send
+      .withArgs('Target.attachToTarget', {targetId: id, flatten: true})
+      .resolves({sessionId: id});
+    connection.session.withArgs(id).returns(markers[index]);
+    markers[index].send.withArgs('Runtime.evaluate').callsFake(async () => ({
+      result: {
+        type: 'object',
+        value: {
+          href: f.tabs[index].url,
+          id: extensionId,
+          version: '1.1',
+          tabId: f.tabs[index].id,
+          windowId: 7,
+        },
+      },
+    }));
+  }
+  control.send
+    .withArgs('Runtime.evaluate')
+    .callsFake(async (_method, params) => {
+      if (
+        !params ||
+        !('expression' in params) ||
+        typeof params.expression !== 'string'
+      ) {
+        throw new Error('Expected fixed control expression');
+      }
+      if ('contextId' in params && params.contextId === 101) {
+        return {
+          result: {
+            type: 'object',
+            value: {
+              href: frame.url,
+              documentUrl: frame.url,
+            },
+          },
+        };
+      }
+      return {
+        result: {type: 'object', value: await f.evaluate(params.expression)},
+      };
+    });
+  return {
+    ...f,
+    browser,
+    root,
+    control,
+    markers,
+    frame,
+    bridge: new TabSwitchBridge(browser),
+  };
+}
+
+describe('TabSwitchBridge', () => {
+  it('redacts privileged native rejection details only in the public response', async () => {
+    for (const detail of [
+      'No window with id: 7',
+      `${origin}/marker.html#${markerA}`,
+    ]) {
+      const f = bridgeFixture();
+      const signal = new AbortController().signal;
+      const pair = await f.bridge.createPair(signal);
+      f.get.rejects(new Error(detail));
+      f.root.detach.rejects(new Error(`cleanup ${origin}/control.html`));
+      let rejection: unknown;
+      try {
+        await f.bridge.verify(pair, 11, signal);
+      } catch (error) {
+        rejection = error;
+      }
+      assert.ok(rejection instanceof TabSwitchBridgeError);
+      assert.ok(rejection.cleanupErrors.length);
+      assert.ok(
+        formatToolDiagnostic(new Error(detail), 'execution').message.includes(
+          detail,
+        ),
+      );
+      const response = new McpResponse(createMockServerConfig());
+      response.setError(rejection);
+      const serialized = JSON.stringify(await response.handle({} as never));
+      assert.match(serialized, /API_FAILED/);
+      assert.doesNotMatch(
+        serialized,
+        /id: 7|bfgpgdnbokiknlpbanikkdicainnhmja|00000000-0000-4000-8000-000000000001/,
+      );
+      assert.ok((rejection.cause as Error).cause instanceof Error);
+      assert.equal(((rejection.cause as Error).cause as Error).message, detail);
+    }
+  });
+  for (const interference of ['membership', 'focus']) {
+    for (const afterSend of [false, true]) {
+      it(`latches ${interference} between RPCs ${afterSend ? 'after' : 'before'} activation`, async () => {
+        const f = bridgeFixture();
+        const signal = new AbortController().signal;
+        const pair = await f.bridge.createPair(signal);
+        await assert.rejects(
+          f.bridge.withObservation(signal, async () => {
+            await f.bridge.verify(pair, 11, signal);
+            if (afterSend) {
+              await f.bridge.activate(pair, 11, 12, signal);
+            }
+            if (interference === 'membership') {
+              f.events.onCreated.emit({id: 13, windowId: 7, active: false});
+              f.events.onRemoved.emit(13, {windowId: 7});
+            } else {
+              f.windowEvents.onFocusChanged.emit(7);
+              f.windowEvents.onFocusChanged.emit(-1);
+            }
+            if (!afterSend) {
+              await f.bridge.activate(pair, 11, 12, signal);
+            }
+            await f.bridge.verify(pair, 12, signal);
+          }),
+          error => {
+            assert.ok(error instanceof TabSwitchBridgeError);
+            assert.match(
+              formatToolDiagnostic(error, 'execution').message,
+              /EXTERNAL_CHANGE/,
+            );
+            assert.equal(error.effectPossible, afterSend);
+            return true;
+          },
+        );
+        assert.equal(f.update.callCount, afterSend ? 1 : 0);
+        for (const event of [
+          ...Object.values(f.events),
+          ...Object.values(f.windowEvents),
+        ]) {
+          assert.equal(event.listeners.size, 0);
+        }
+      });
+    }
+  }
+
+  it('keeps the native observer after creation while navigation is awaited', async () => {
+    const f = bridgeFixture();
+    const signal = new AbortController().signal;
+    await assert.rejects(
+      f.bridge.withObservation(signal, async () => {
+        const pair = await f.bridge.createPair(signal);
+        await f.bridge.verify(pair, 11, signal);
+        f.events.onUpdated.emit(11, {status: 'loading'});
+        f.events.onCreated.emit({id: 13, windowId: 7, active: false});
+        f.events.onRemoved.emit(13, {windowId: 7});
+        await f.bridge.verify(pair, 11, signal);
+      }),
+      error => {
+        assert.ok(error instanceof TabSwitchBridgeError);
+        assert.match(
+          formatToolDiagnostic(error, 'execution').message,
+          /EXTERNAL_CHANGE/,
+        );
+        assert.equal(error.effectPossible, true);
+        return true;
+      },
+    );
+    assert.equal(f.update.callCount, 0);
+    for (const event of [
+      ...Object.values(f.events),
+      ...Object.values(f.windowEvents),
+    ]) {
+      assert.equal(event.listeners.size, 0);
+    }
+  });
+  it('bounds every creation transport request by the operation deadline', async () => {
+    const f = bridgeFixture();
+    await f.bridge.createPair(new AbortController().signal);
+    for (const session of [f.root, f.control, ...f.markers]) {
+      for (const call of session.send.getCalls()) {
+        const timeout = call.args[2]?.timeout;
+        assert.ok(
+          timeout && timeout > 0 && timeout <= 5000,
+          `Unbounded transport request: ${call.args[0]}`,
+        );
+      }
+    }
+  });
+
+  it('invalidates a pair after an activation whose control cleanup failed', async () => {
+    const f = bridgeFixture();
+    const signal = new AbortController().signal;
+    const pair = await f.bridge.createPair(signal);
+    const release = f.root.send.withArgs('Target.detachFromTarget', {
+      sessionId: 'control-session',
+    });
+    release.rejects(new Error('Lost control cleanup response'));
+    await assert.rejects(f.bridge.activate(pair, 11, 12, signal), error => {
+      assert.ok(error instanceof TabSwitchBridgeError);
+      assert.equal(error.effectPossible, true);
+      return true;
+    });
+    release.resolves({});
+    await assert.rejects(
+      f.bridge.activate(pair, 12, 11, signal),
+      /pair is not bound to this browser/,
+    );
+    sinon.assert.calledOnce(f.update);
+    sinon.assert.calledTwice(f.root.send.withArgs('Target.createTarget'));
+  });
+
+  it('accepts only its exact non-tab other control and pins the committed context', async () => {
+    const f = bridgeFixture();
+    await f.bridge.createPair(new AbortController().signal);
+    sinon.assert.calledOnce(f.create);
+    sinon.assert.calledWithMatch(
+      f.control.send,
+      'Runtime.evaluate',
+      sinon.match({
+        contextId: 101,
+        returnByValue: true,
+      }),
+    );
+    const calls = f.control.send
+      .getCalls()
+      .filter(
+        call =>
+          call.args[0] === 'Runtime.evaluate' &&
+          call.args[1] &&
+          !('contextId' in call.args[1]),
+      );
+    for (const call of calls) {
+      assert.ok(call.args[1] && 'uniqueContextId' in call.args[1]);
+      assert.equal(call.args[1].uniqueContextId, 'control-context');
+    }
+  });
+
+  it('waits for the created hidden target to commit, without replaying creation', async () => {
+    const f = bridgeFixture();
+    const info = f.root.send.withArgs('Target.getTargetInfo', {
+      targetId: 'hidden-control',
+    });
+    info.onFirstCall().resolves({
+      targetInfo: {
+        targetId: 'hidden-control',
+        type: 'other',
+        title: '',
+        url: '',
+        attached: true,
+        canAccessOpener: false,
+      },
+    });
+    f.control.send
+      .withArgs('Page.getFrameTree')
+      .onFirstCall()
+      .callsFake(async () => {
+        queueMicrotask(() =>
+          f.control.emit('Page.frameNavigated', {
+            frame: f.frame,
+            type: 'Navigation',
+          }),
+        );
+        return {
+          frameTree: {
+            frame: {...f.frame, url: 'about:blank', loaderId: 'initial-loader'},
+          },
+        };
+      });
+    await f.bridge.createPair(new AbortController().signal);
+    sinon.assert.calledOnce(f.create);
+    sinon.assert.calledOnce(f.root.send.withArgs('Target.createTarget'));
+    assert.equal(f.control.listenerCount('Page.frameNavigated'), 0);
+    assert.equal(f.control.listenerCount('Runtime.executionContextCreated'), 0);
+  });
+
+  it('does not call the controller after a committed document replacement', async () => {
+    const f = bridgeFixture();
+    f.control.send
+      .withArgs('Page.getFrameTree')
+      .onSecondCall()
+      .resolves({
+        frameTree: {frame: {...f.frame, loaderId: 'replacement-loader'}},
+      });
+    await assert.rejects(
+      f.bridge.createPair(new AbortController().signal),
+      error => {
+        assert.ok(error instanceof TabSwitchBridgeError);
+        assert.equal(error.stage, 'wait-hidden-control');
+        assert.equal(error.effectPossible, false);
+        return true;
+      },
+    );
+    sinon.assert.notCalled(f.create);
+    sinon.assert.notCalled(
+      f.control.send.withArgs(
+        'Runtime.evaluate',
+        sinon.match.has('uniqueContextId', 'control-context'),
+      ),
+    );
+  });
+
+  it('aborts a pending hidden commit without creating another target', async () => {
+    const f = bridgeFixture();
+    const controller = new AbortController();
+    f.control.send.withArgs('Page.getFrameTree').callsFake(async () => {
+      controller.abort(new Error('cancelled while pending'));
+      return {frameTree: {frame: {...f.frame, url: 'about:blank'}}};
+    });
+    await assert.rejects(f.bridge.createPair(controller.signal), error => {
+      assert.ok(error instanceof TabSwitchBridgeError);
+      assert.equal(error.stage, 'wait-hidden-control');
+      assert.equal(error.effectPossible, false);
+      return true;
+    });
+    sinon.assert.calledOnce(f.root.send.withArgs('Target.createTarget'));
+    sinon.assert.notCalled(f.create);
+    assert.equal(f.control.listenerCount('Page.frameNavigated'), 0);
+    assert.equal(f.control.listenerCount('Runtime.executionContextCreated'), 0);
+  });
+
+  for (const invalid of [
+    'type',
+    'target',
+    'url',
+    'has-tab',
+    'isolated-document',
+  ]) {
+    it(`refuses an invalid other control (${invalid}) before pair creation`, async () => {
+      const f = bridgeFixture();
+      const info = f.root.send.withArgs('Target.getTargetInfo', {
+        targetId: 'hidden-control',
+      });
+      if (invalid === 'type' || invalid === 'target' || invalid === 'url') {
+        info.resolves({
+          targetInfo: {
+            targetId:
+              invalid === 'target' ? 'another-target' : 'hidden-control',
+            type: invalid === 'type' ? 'service_worker' : 'other',
+            title: '',
+            url:
+              invalid === 'url'
+                ? 'chrome-extension://another/control.html'
+                : `${origin}/control.html`,
+            attached: true,
+            canAccessOpener: false,
+          },
+        });
+      } else if (invalid === 'has-tab') {
+        f.control.send
+          .withArgs(
+            'Runtime.evaluate',
+            sinon.match.has('uniqueContextId', 'control-context'),
+          )
+          .resolves({
+            result: {
+              type: 'object',
+              value: {
+                id: extensionId,
+                href: `${origin}/control.html`,
+                version: '1.1',
+                protocol: 2,
+                api: true,
+                hasTab: true,
+              },
+            },
+          });
+      } else {
+        f.control.send
+          .withArgs('Runtime.evaluate', sinon.match.has('contextId', 101))
+          .resolves({
+            result: {
+              type: 'object',
+              value: {href: 'about:blank', documentUrl: 'about:blank'},
+            },
+          });
+      }
+      await assert.rejects(
+        f.bridge.createPair(new AbortController().signal),
+        error => {
+          assert.ok(error instanceof TabSwitchBridgeError);
+          assert.equal(error.effectPossible, false);
+          return true;
+        },
+      );
+      sinon.assert.notCalled(f.create);
+      sinon.assert.notCalled(f.update);
+      sinon.assert.calledOnce(f.root.detach);
+    });
+  }
+
+  it('does not accept an other marker target', async () => {
+    const f = bridgeFixture();
+    f.root.send.withArgs('Target.getTargets').callsFake(async () => ({
+      targetInfos: [
+        {
+          targetId: 'first-target',
+          type: 'other',
+          title: '',
+          url: f.tabs[0].url ?? '',
+          attached: true,
+          canAccessOpener: false,
+        },
+        {
+          targetId: 'second-target',
+          type: 'page',
+          title: '',
+          url: f.tabs[1].url ?? '',
+          attached: true,
+          canAccessOpener: false,
+        },
+      ],
+    }));
+    await assert.rejects(
+      f.bridge.createPair(new AbortController().signal),
+      TabSwitchBridgeError,
+    );
+    sinon.assert.notCalled(f.update);
+  });
+
+  it('retains the original hidden-target exception with its safe stage', async () => {
+    const f = bridgeFixture();
+    const original = new Error(
+      'Protocol error (Target.createTarget): hidden unsupported',
+    );
+    f.root.send.withArgs('Target.createTarget').rejects(original);
+    await assert.rejects(
+      f.bridge.createPair(new AbortController().signal),
+      error => {
+        assert.ok(error instanceof TabSwitchBridgeError);
+        assert.equal(error.stage, 'create-hidden-control');
+        assert.equal(error.cause, original);
+        assert.equal(error.effectPossible, false);
+        return true;
+      },
+    );
+    sinon.assert.notCalled(f.update);
+    sinon.assert.calledOnce(f.root.detach);
+  });
+
+  it('retains a page-side hidden-control exception instead of an identity refusal', async () => {
+    const f = bridgeFixture();
+    const exceptionDetails: Protocol.Runtime.ExceptionDetails = {
+      exceptionId: 1,
+      text: 'Uncaught',
+      lineNumber: 0,
+      columnNumber: 0,
+      exception: {
+        type: 'object',
+        description: 'TypeError: chrome.tabs is undefined',
+      },
+    };
+    f.control.send
+      .withArgs(
+        'Runtime.evaluate',
+        sinon.match.has('uniqueContextId', 'control-context'),
+      )
+      .resolves({
+        result: {type: 'undefined'},
+        exceptionDetails,
+      });
+    await assert.rejects(
+      f.bridge.createPair(new AbortController().signal),
+      error => {
+        assert.ok(error instanceof TabSwitchBridgeError);
+        assert.equal(error.stage, 'evaluate-hidden-control');
+        assert.ok(error.cause instanceof Error);
+        assert.match(error.cause.message, /chrome.tabs is undefined/);
+        assert.equal(error.cause.cause, exceptionDetails);
+        return true;
+      },
+    );
+    sinon.assert.notCalled(f.update);
+  });
+
+  it('binds both native tabs to their marker targets and releases every operation session', async () => {
+    const f = bridgeFixture();
+    const signal = new AbortController().signal;
+    const pair = await f.bridge.createPair(signal);
+    assert.deepEqual(pair, {
+      windowId: 7,
+      first: {tabId: 11, targetId: 'first-target'},
+      second: {tabId: 12, targetId: 'second-target'},
+    });
+    await f.bridge.activate(pair, 11, 12, signal);
+    await f.bridge.activate(pair, 12, 11, signal);
+    await f.bridge.verify(pair, 11, signal);
+    sinon.assert.calledWithExactly(f.update.firstCall, 12, {active: true});
+    sinon.assert.calledWithExactly(f.update.secondCall, 11, {active: true});
+    sinon.assert.callCount(f.root.detach, 4);
+    sinon.assert.callCount(
+      f.root.send.withArgs('Target.detachFromTarget', {
+        sessionId: 'control-session',
+      }),
+      4,
+    );
+    sinon.assert.notCalled(f.control.detach);
+    for (const [index, marker] of f.markers.entries()) {
+      sinon.assert.calledOnce(
+        f.root.send.withArgs('Target.detachFromTarget', {
+          sessionId: index === 0 ? 'first-target' : 'second-target',
+        }),
+      );
+      sinon.assert.notCalled(marker.detach);
+    }
+  });
+
+  it('keeps the marker evaluation cause when its parent-session release also fails', async () => {
+    const f = bridgeFixture();
+    const original = new Error('Marker evaluation failed');
+    const release = new Error('Marker child release failed');
+    f.markers[0].send.withArgs('Runtime.evaluate').rejects(original);
+    f.root.send
+      .withArgs('Target.detachFromTarget', {
+        sessionId: 'first-target',
+      })
+      .rejects(release);
+    await assert.rejects(
+      f.bridge.createPair(new AbortController().signal),
+      error => {
+        assert.ok(error instanceof TabSwitchBridgeError);
+        assert.equal(error.stage, 'bind-marker');
+        assert.ok(error.cause instanceof TabSwitchBridgeError);
+        assert.equal(error.cause.cause, original);
+        assert.deepEqual(error.cleanupErrors, [release]);
+        return true;
+      },
+    );
+    sinon.assert.notCalled(f.markers[0].detach);
+    sinon.assert.notCalled(f.markers[1].send);
+    sinon.assert.calledOnce(f.root.detach);
+    sinon.assert.calledOnce(
+      f.root.send.withArgs('Target.detachFromTarget', {
+        sessionId: 'control-session',
+      }),
+    );
+  });
+
+  it('rejects a marker release failure without binding or retrying the second target', async () => {
+    const f = bridgeFixture();
+    const release = new Error('Marker child release failed');
+    f.root.send
+      .withArgs('Target.detachFromTarget', {
+        sessionId: 'first-target',
+      })
+      .rejects(release);
+    await assert.rejects(
+      f.bridge.createPair(new AbortController().signal),
+      error => {
+        assert.ok(error instanceof TabSwitchBridgeError);
+        assert.equal(error.stage, 'bind-marker');
+        assert.deepEqual(error.cleanupErrors, [release]);
+        return true;
+      },
+    );
+    sinon.assert.notCalled(f.markers[1].send);
+    sinon.assert.notCalled(f.markers[0].detach);
+    sinon.assert.calledOnce(f.root.send.withArgs('Target.createTarget'));
+    sinon.assert.calledOnce(f.root.detach);
+  });
+
+  it('retains the hidden-control primary error alongside parent and root cleanup failures', async () => {
+    const f = bridgeFixture();
+    const original = new Error('Control handshake failed');
+    const release = new Error('Control child release failed');
+    const close = new Error('Hidden target close failed');
+    const rootRelease = new Error('Root detach failed');
+    f.control.send
+      .withArgs(
+        'Runtime.evaluate',
+        sinon.match.has('uniqueContextId', 'control-context'),
+      )
+      .rejects(original);
+    f.root.send
+      .withArgs('Target.detachFromTarget', {
+        sessionId: 'control-session',
+      })
+      .rejects(release);
+    f.root.send
+      .withArgs('Target.closeTarget', {
+        targetId: 'hidden-control',
+      })
+      .rejects(close);
+    f.root.detach.rejects(rootRelease);
+    await assert.rejects(
+      f.bridge.createPair(new AbortController().signal),
+      error => {
+        assert.ok(error instanceof TabSwitchBridgeError);
+        assert.equal(error.stage, 'evaluate-hidden-control');
+        assert.equal(error.cause, original);
+        assert.deepEqual(error.cleanupErrors, [release, close, rootRelease]);
+        return true;
+      },
+    );
+    sinon.assert.notCalled(f.control.detach);
+    sinon.assert.notCalled(f.create);
+    sinon.assert.calledOnce(f.root.detach);
+  });
+
+  for (const cleanup of ['control child', 'hidden target', 'root session']) {
+    it(`reports both created markers when ${cleanup} cleanup fails`, async () => {
+      const f = bridgeFixture();
+      const release = new Error(`${cleanup} cleanup failed`);
+      if (cleanup === 'control child') {
+        f.root.send
+          .withArgs('Target.detachFromTarget', {
+            sessionId: 'control-session',
+          })
+          .rejects(release);
+      } else if (cleanup === 'hidden target') {
+        f.root.send
+          .withArgs('Target.closeTarget', {targetId: 'hidden-control'})
+          .rejects(release);
+      } else {
+        f.root.detach.rejects(release);
+      }
+      await assert.rejects(
+        f.bridge.createPair(new AbortController().signal),
+        error => {
+          assert.ok(error instanceof TabSwitchBridgeError);
+          assert.equal(error.effectPossible, true);
+          assert.equal(error.unresolvedMarkers, 2);
+          assert.deepEqual(error.cleanupErrors, [release]);
+          return true;
+        },
+      );
+      sinon.assert.calledOnce(f.create);
+      sinon.assert.notCalled(f.remove);
+      sinon.assert.notCalled(f.control.detach);
+      sinon.assert.calledOnce(
+        f.root.send.withArgs('Target.closeTarget', {
+          targetId: 'hidden-control',
+        }),
+      );
+      sinon.assert.calledOnce(f.root.detach);
+    });
+  }
+
+  it('reports both created markers when the deadline expires after pair completion', async () => {
+    const f = bridgeFixture();
+    const now = Date.now();
+    let verified = false;
+    let responseChecks = 0;
+    const clock = sinon.stub(Date, 'now').callsFake(() => {
+      // Срок истекает после проверки ответа Chrome, но до возврата пары.
+      if (verified && ++responseChecks > 1) {
+        return now + 5000;
+      }
+      return now;
+    });
+    try {
+      f.control.send
+        .withArgs(
+          'Runtime.evaluate',
+          sinon.match.has('uniqueContextId', 'control-context'),
+        )
+        .callsFake(async (_method, params) => {
+          assert.ok(
+            params &&
+              'expression' in params &&
+              typeof params.expression === 'string',
+          );
+          const value = await f.evaluate(params.expression);
+          if (
+            params.expression.startsWith('globalThis.tabSwitchControl.verify(')
+          ) {
+            verified = true;
+          }
+          return {result: {type: 'object', value}};
+        });
+      await assert.rejects(
+        f.bridge.createPair(new AbortController().signal),
+        error => {
+          assert.ok(error instanceof TabSwitchBridgeError);
+          assert.ok(error.cause instanceof Error);
+          assert.match(error.cause.message, /deadline expired/);
+          assert.equal(error.effectPossible, true);
+          assert.equal(error.unresolvedMarkers, 2);
+          assert.deepEqual(error.cleanupErrors, []);
+          return true;
+        },
+      );
+      sinon.assert.calledOnce(f.create);
+      sinon.assert.notCalled(f.remove);
+      sinon.assert.calledOnce(f.root.detach);
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it('refuses a marker whose native ID belongs to the other target', async () => {
+    const f = bridgeFixture();
+    f.markers[1].send.withArgs('Runtime.evaluate').callsFake(async () => ({
+      result: {
+        type: 'object',
+        value: {
+          href: f.tabs[1].url,
+          id: extensionId,
+          version: '1.1',
+          tabId: 11,
+          windowId: 7,
+        },
+      },
+    }));
+    await assert.rejects(
+      f.bridge.createPair(new AbortController().signal),
+      TabSwitchBridgeError,
+    );
+    sinon.assert.notCalled(f.update);
+    sinon.assert.calledOnce(f.root.detach);
+  });
+
+  it('accounts for a partial native creation without deleting unbound targets', async () => {
+    const f = bridgeFixture();
+    f.create.callsFake(async ({url}: {url: string[]}) => {
+      f.tabs[0].url = url[0];
+      return {...f.window, tabs: [f.tabs[0]]};
+    });
+    await assert.rejects(
+      f.bridge.createPair(new AbortController().signal),
+      error => {
+        assert.ok(error instanceof TabSwitchBridgeError);
+        assert.equal(error.effectPossible, true);
+        assert.equal(error.unresolvedMarkers, 1);
+        return true;
+      },
+    );
+    sinon.assert.notCalled(f.remove);
+    sinon.assert.notCalled(f.markers[0].send);
+    sinon.assert.calledOnce(f.create);
+    sinon.assert.calledOnce(f.root.detach);
+  });
+
+  it('refuses a concurrent creation rather than starting a second window', async () => {
+    const f = bridgeFixture();
+    const entered = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<{
+      frameTree: {frame: Protocol.Page.Frame};
+    }>();
+    f.control.send
+      .withArgs('Page.getFrameTree')
+      .onFirstCall()
+      .callsFake(async () => {
+        entered.resolve();
+        return await gate.promise;
+      });
+    const first = f.bridge.createPair(new AbortController().signal);
+    await entered.promise;
+    await assert.rejects(
+      f.bridge.createPair(new AbortController().signal),
+      error => {
+        assert.ok(error instanceof TabSwitchBridgeError);
+        assert.equal(error.effectPossible, false);
+        return true;
+      },
+    );
+    gate.resolve({frameTree: {frame: f.frame}});
+    await first;
+    sinon.assert.calledOnce(f.create);
+    sinon.assert.calledOnce(f.root.send.withArgs('Target.createTarget'));
+  });
+
+  for (const mismatch of ['api', 'version', 'protocol']) {
+    it(`refuses a hidden bridge with incompatible ${mismatch} before native creation`, async () => {
+      const f = bridgeFixture();
+      f.control.send
+        .withArgs(
+          'Runtime.evaluate',
+          sinon.match.has('uniqueContextId', 'control-context'),
+        )
+        .resolves({
+          result: {
+            type: 'object',
+            value: {
+              id: extensionId,
+              href: `${origin}/control.html`,
+              version: mismatch === 'version' ? '1.0' : '1.1',
+              protocol: mismatch === 'protocol' ? 1 : 2,
+              api: mismatch !== 'api',
+              hasTab: false,
+            },
+          },
+        });
+      await assert.rejects(
+        f.bridge.createPair(new AbortController().signal),
+        error => {
+          assert.ok(error instanceof TabSwitchBridgeError);
+          assert.equal(error.effectPossible, false);
+          return true;
+        },
+      );
+      sinon.assert.notCalled(f.create);
+      sinon.assert.notCalled(f.update);
+      sinon.assert.calledOnce(f.root.detach);
+    });
+  }
+
+  it('refuses an incompatible hidden document before opening a pair', async () => {
+    const f = bridgeFixture();
+    f.control.send
+      .withArgs(
+        'Runtime.evaluate',
+        sinon.match.has('uniqueContextId', 'control-context'),
+      )
+      .resolves({
+        result: {
+          type: 'object',
+          value: {
+            id: 'another-extension',
+            href: `${origin}/control.html`,
+            version: '1.1',
+            protocol: 2,
+            api: true,
+            hasTab: false,
+          },
+        },
+      });
+    await assert.rejects(
+      f.bridge.createPair(new AbortController().signal),
+      error => {
+        assert.ok(error instanceof TabSwitchBridgeError);
+        assert.equal(error.effectPossible, false);
+        return true;
+      },
+    );
+    sinon.assert.notCalled(f.update);
+    sinon.assert.notCalled(f.remove);
+    sinon.assert.calledOnce(f.root.detach);
+  });
+});
+
+describe('closed tab switch controller', () => {
+  it('waits for committed markers and binds URLs rather than returned tab order', async () => {
+    const f = controlFixture();
+    for (const tab of f.tabs) {
+      tab.url = undefined;
+    }
+    f.create.resolves({
+      ...f.window,
+      tabs: f.tabs.map(tab => ({...tab})).reverse(),
+    });
+    f.get.onFirstCall().callsFake(async () => {
+      const pending = {...f.window, tabs: f.tabs.map(tab => ({...tab}))};
+      queueMicrotask(() => {
+        f.tabs[0].url = `${origin}/marker.html#${markerA}`;
+        f.tabs[1].url = `${origin}/marker.html#${markerB}`;
+        for (const tab of f.tabs) {
+          f.events.onUpdated.emit(tab.id, {url: tab.url}, tab);
+        }
+      });
+      return pending;
+    });
+    const result = await f.call('create', {
+      ...f.request,
+      markers: [markerA, markerB],
+    });
+    assert.equal(result.ok, true);
+    assert.equal(result.value.first.tabId, 11);
+    assert.equal(result.value.second.tabId, 12);
+    sinon.assert.calledOnce(f.create);
+    sinon.assert.notCalled(f.update);
+    for (const event of [
+      ...Object.values(f.events),
+      ...Object.values(f.windowEvents),
+    ]) {
+      assert.equal(event.listeners.size, 0);
+    }
+  });
+
+  it('expires an uncommitted marker wait and releases listeners', async () => {
+    const clock = sinon.useFakeTimers({
+      toFake: ['Date', 'setTimeout', 'clearTimeout'],
+    });
+    try {
+      const f = controlFixture();
+      for (const tab of f.tabs) {
+        tab.url = undefined;
+      }
+      f.create.resolves(f.window);
+      const pending = f.call('create', {
+        ...f.request,
+        markers: [markerA, markerB],
+      });
+      await clock.tickAsync(5001);
+      const result = await pending;
+      assert.equal(result.ok, false);
+      assert.equal(result.reason, 'DEADLINE');
+      assert.equal(result.effectPossible, true);
+      sinon.assert.calledOnce(f.create);
+      sinon.assert.notCalled(f.update);
+      for (const event of [
+        ...Object.values(f.events),
+        ...Object.values(f.windowEvents),
+      ]) {
+        assert.equal(event.listeners.size, 0);
+      }
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it('refuses a pending marker replaced before commit', async () => {
+    const f = controlFixture();
+    for (const tab of f.tabs) {
+      tab.url = undefined;
+    }
+    f.create.resolves(f.window);
+    f.get.onFirstCall().callsFake(async () => {
+      queueMicrotask(() => f.events.onReplaced.emit(99, 11));
+      return f.window;
+    });
+    const result = await f.call('create', {
+      ...f.request,
+      markers: [markerA, markerB],
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.effectPossible, true);
+    sinon.assert.calledOnce(f.create);
+    sinon.assert.notCalled(f.update);
+    assert.equal(f.events.onReplaced.listeners.size, 0);
+  });
+
+  for (const invalid of [
+    'extra-tab',
+    'minimized',
+    'focused',
+    'from',
+    'deadline',
+  ]) {
+    it(`does not send an activation for ${invalid}`, async () => {
+      const f = controlFixture();
+      if (invalid === 'extra-tab') {
+        f.tabs.push({
+          id: 13,
+          windowId: 7,
+          active: false,
+          url: 'https://example.test/',
+        });
+      } else if (invalid === 'minimized') {
+        f.window.state = 'minimized';
+      } else if (invalid === 'focused') {
+        f.window.focused = true;
+      } else if (invalid === 'from') {
+        f.request.fromTabId = 12;
+        f.request.toTabId = 11;
+      } else {
+        f.request.deadline = Date.now() - 1;
+      }
+      const result = await f.call('activate', f.request);
+      assert.equal(result.ok, false);
+      assert.equal(result.effectPossible, false);
+      sinon.assert.notCalled(f.update);
+    });
+  }
+
+  it('checks the deadline again after the final asynchronous inspection', async () => {
+    const clock = sinon.useFakeTimers({
+      toFake: ['Date', 'setTimeout', 'clearTimeout'],
+    });
+    try {
+      const f = controlFixture();
+      f.get.callsFake(async () => {
+        clock.tick(5001);
+        return f.window;
+      });
+      const result = await f.call('activate', f.request);
+      assert.equal(result.ok, false);
+      sinon.assert.notCalled(f.update);
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it('requires exactly the requested activation and removes listeners', async () => {
+    const f = controlFixture();
+    const result = await f.call('activate', f.request);
+    assert.equal(result.ok, true);
+    sinon.assert.calledOnceWithExactly(f.update, 12, {active: true});
+    for (const event of [
+      ...Object.values(f.events),
+      ...Object.values(f.windowEvents),
+    ]) {
+      assert.equal(event.listeners.size, 0);
+    }
+  });
+
+  it('rejects a change that is restored during an operation', async () => {
+    const f = controlFixture();
+    f.get.onFirstCall().callsFake(async () => {
+      f.events.onAttached.emit(13, {newWindowId: 7});
+      f.events.onDetached.emit(13, {oldWindowId: 7});
+      return f.window;
+    });
+    const result = await f.call('activate', f.request);
+    assert.equal(result.ok, false);
+    sinon.assert.notCalled(f.update);
+  });
+
+  it('does not report success when update may have taken effect before failing', async () => {
+    const f = controlFixture();
+    f.update.rejects(new Error('lost response'));
+    const result = await f.call('activate', f.request);
+    assert.equal(result.ok, false);
+    assert.equal(result.effectPossible, true);
+    assert.equal(result.cause.message, 'lost response');
+    sinon.assert.calledOnce(f.update);
+  });
+
+  it('does not delete a marker replaced by another document', async () => {
+    const f = controlFixture();
+    f.tabs[1].url = 'https://example.test/';
+    const result = await f.call('discard', {
+      operationId: markerA,
+      deadline: Date.now() + 5000,
+      windowId: 7,
+      tabs: [{tabId: 12, marker: markerB}],
+    });
+    assert.equal(result.ok, false);
+    sinon.assert.notCalled(f.remove);
+    sinon.assert.notCalled(f.update);
+  });
+});

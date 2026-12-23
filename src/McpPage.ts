@@ -195,6 +195,7 @@ function isBackendNodeId(
 export class McpPage implements ContextPage {
   readonly target: Target;
   readonly id: number;
+  readonly #nativeVisibility: boolean;
 
   #pptrPage?: Page;
   #initPromise?: Promise<void>;
@@ -248,6 +249,7 @@ export class McpPage implements ContextPage {
       locatorClass: typeof Locator;
       isolatedContextName?: string;
       navigationTimeout?: number;
+      nativeVisibility?: boolean;
     },
   ) {
     this.#config = options.config;
@@ -255,10 +257,15 @@ export class McpPage implements ContextPage {
     this.#navigationTimeout = options.navigationTimeout ?? NAVIGATION_TIMEOUT;
     this.target = target;
     this.id = id;
+    this.#nativeVisibility = options.nativeVisibility ?? false;
     this.isolatedContextName = options.isolatedContextName;
     this.#dialogHandler = (dialog: Dialog): void => {
       this.#dialog = dialog;
     };
+  }
+
+  get nativeVisibility(): boolean {
+    return this.#nativeVisibility;
   }
 
   get #hasNetworkBlockOrAllowlist(): boolean {
@@ -360,6 +367,7 @@ export class McpPage implements ContextPage {
     await this.#initPromise;
     // Discovery skips focus emulation, but a later page tool still needs it.
     if (
+      !this.#nativeVisibility &&
       options?.emulateFocus !== false &&
       !this.#disposed &&
       !this.#focusEmulationRequested

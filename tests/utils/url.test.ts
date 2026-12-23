@@ -7,6 +7,7 @@ import os from 'node:os';
 import {describe, it} from 'node:test';
 import sinon from 'sinon';
 
+import {TAB_SWITCH_ORIGIN} from '../../src/utils/tabSwitchOrigin.js';
 import {
   isAllowedUrl,
   isLocalBrowserEndpoint,
@@ -630,6 +631,41 @@ describe('validateUrl', () => {
 });
 
 describe('isAllowedUrl', () => {
+  it('never exposes the bridge origin, including extension-enabled routes', () => {
+    for (const categoryExtensions of [false, true]) {
+      for (const path of [
+        '/control.html',
+        '/marker.html#private',
+        '/other.html',
+      ]) {
+        assert.equal(
+          isAllowedUrl(`${TAB_SWITCH_ORIGIN}${path}`, {categoryExtensions}),
+          false,
+        );
+      }
+      assert.equal(
+        isAllowedUrl(`view-source:${TAB_SWITCH_ORIGIN}/control.html`, {
+          categoryExtensions,
+        }),
+        false,
+      );
+    }
+    assert.equal(
+      isAllowedUrl('chrome-extension://abcdef/popup.html', {
+        categoryExtensions: true,
+      }),
+      true,
+    );
+    assert.throws(
+      () =>
+        validateUrl(`${TAB_SWITCH_ORIGIN}/control.html`, {
+          ...defaultOptions,
+          categoryExtensions: true,
+        }),
+      /internal tab switch documents/,
+    );
+  });
+
   it('should allow chrome://newtab/ and chrome://inspect', () => {
     assert.strictEqual(
       isAllowedUrl('chrome://newtab/', {categoryExtensions: undefined}),

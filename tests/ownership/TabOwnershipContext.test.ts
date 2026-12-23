@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import {describe, it} from 'node:test';
 import sinon from 'sinon';
 
+import {FileLocks} from '../../src/ownership/FileLocks.js';
 import {TabRegistry} from '../../src/ownership/TabRegistry.js';
 import {TabSession} from '../../src/ownership/TabSession.js';
 import {OwnershipError} from '../../src/ownership/types.js';
@@ -23,6 +24,193 @@ describe('TabOwnershipContext', () => {
     };
   }
 
+  it(
+    'guards both revisions in caller order and permits nested network requests',
+    {timeout: 2000},
+    async () => {
+      await using f = await fixture();
+      const aRev = await f.adapter.registerCreated('a', async () => {});
+      const bRev = await f.adapter.registerCreated('b', async () => {});
+      const browser = sinon
+        .stub()
+        .onFirstCall()
+        .returns('browser')
+        .returns('changed');
+      const adapter = new TabOwnershipContext(f.session, f.registry, browser);
+      assert.equal(
+        await adapter.withOwnedPair('b', 'a', async revisions => {
+          assert.deepEqual(revisions, [bRev, aRev]);
+          await f.adapter.withOwnedNetworkRequest('a', async () => {});
+          await f.adapter.withOwnedNetworkRequest('b', async () => {});
+          return 42;
+        }),
+        42,
+      );
+      sinon.assert.calledOnce(browser);
+      await f.adapter.manage('a', {action: 'release', confirm: true});
+      const newRev = await f.adapter.registerCreated('a', async () => {});
+      assert.notEqual(newRev, aRev);
+      await f.adapter.withOwnedPair('a', 'b', async revisions =>
+        assert.deepEqual(revisions, [newRev, bRev]),
+      );
+    },
+  );
+
+  it('never executes a pair effect with duplicate, missing, foreign or transferring targets', async () => {
+    await using f = await fixture();
+    await f.adapter.registerCreated('a', async () => {});
+    await f.adapter.registerCreated('b', async () => {});
+    const effect = sinon.stub().resolves();
+    await assert.rejects(f.adapter.withOwnedPair('a', 'a', effect), {
+      code: 'OWNERSHIP_BUSY',
+    });
+    await assert.rejects(f.adapter.withOwnedPair('a', 'missing', effect), {
+      code: 'TAB_UNOWNED',
+    });
+    for (const target of ['a', 'b']) {
+      await f.adapter.manage(target, {action: 'offer'});
+      await assert.rejects(f.adapter.withOwnedPair('a', 'b', effect), {
+        code: 'OWNERSHIP_BUSY',
+      });
+      await f.adapter.manage(target, {action: 'cancel'});
+    }
+    const otherSession = new TabSession(f.store);
+    const otherRegistry = new TabRegistry(f.store, otherSession);
+    try {
+      await f.adapter.manage('b', {action: 'release', confirm: true});
+      await otherRegistry.registerCreated({
+        browserId: 'browser',
+        targetId: 'b',
+      });
+      await assert.rejects(f.adapter.withOwnedPair('a', 'b', effect), {
+        code: 'TAB_OWNED_BY_OTHER',
+      });
+      await f.adapter.withOwnedTab('a', async () => {});
+      sinon.assert.notCalled(effect);
+    } finally {
+      await otherRegistry.close();
+      await otherSession.close();
+    }
+  });
+
+  it(
+    'admits opposing pairs paused after the first real lease without lock inversion',
+    {timeout: 2000},
+    async () => {
+      await using f = await fixture();
+      await f.adapter.registerCreated('a', async () => {});
+      await f.adapter.registerCreated('b', async () => {});
+      const locks = new FileLocks(f.path, {
+        waitTimeoutMs: 100,
+        pollIntervalMs: 1,
+      });
+      const firstLocked = Promise.withResolvers<void>();
+      const secondAttempted = Promise.withResolvers<void>();
+      const releaseFirst = Promise.withResolvers<void>();
+      let acquisitions = 0;
+      let firstKey: string | undefined;
+      sinon.stub(f.store.locks, 'acquire').callsFake(async key => {
+        const position = ++acquisitions;
+        if (position === 1) {
+          const lease = await locks.acquire(key);
+          firstKey = key;
+          firstLocked.resolve();
+          await releaseFirst.promise;
+          return lease;
+        }
+        if (position === 2) {
+          if (key === firstKey) {
+            const waiting = locks.acquire(key);
+            secondAttempted.resolve();
+            return await waiting;
+          }
+          // При инверсии встречная пара уже держит другой первый lease.
+          const lease = await locks.acquire(key);
+          secondAttempted.resolve();
+          return lease;
+        }
+        return await locks.acquire(key);
+      });
+      const first = f.adapter.withOwnedPair('b', 'a', async () => 'first');
+      let second: Promise<string> | undefined;
+      try {
+        await firstLocked.promise;
+        second = f.adapter.withOwnedPair('a', 'b', async () => 'second');
+        const completed = Promise.allSettled([first, second]);
+        await secondAttempted.promise;
+        releaseFirst.resolve();
+        assert.deepEqual(await completed, [
+          {status: 'fulfilled', value: 'first'},
+          {status: 'fulfilled', value: 'second'},
+        ]);
+        for (const key of ['tab:["browser","a"]', 'tab:["browser","b"]']) {
+          const lease = await locks.tryAcquire(key);
+          assert.ok(lease);
+          await lease.release();
+        }
+      } finally {
+        releaseFirst.resolve();
+        await Promise.allSettled([first, second]);
+      }
+    },
+  );
+
+  it(
+    'serializes opposing pairs and releases both guards after failure',
+    {timeout: 2000},
+    async () => {
+      await using f = await fixture();
+      await f.adapter.registerCreated('a', async () => {});
+      await f.adapter.registerCreated('b', async () => {});
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const first = f.adapter.withOwnedPair('b', 'a', async () => {
+        entered.resolve();
+        await release.promise;
+        throw new Error('effect failed');
+      });
+      const rejected = assert.rejects(first, /effect failed/);
+      let second: Promise<number> | undefined;
+      try {
+        await entered.promise;
+        const effect = sinon.stub().resolves(42);
+        second = f.adapter.withOwnedPair('a', 'b', effect);
+        await f.adapter.sessionInfo(false);
+        sinon.assert.notCalled(effect);
+        release.resolve();
+        await rejected;
+        assert.equal(await second, 42);
+        await f.adapter.withOwnedTab('b', async () => {});
+      } finally {
+        release.resolve();
+        await Promise.allSettled([first, second]);
+      }
+    },
+  );
+
+  it(
+    'bounds second-guard admission and releases the first guard on timeout',
+    {timeout: 2000},
+    async () => {
+      await using f = await fixture();
+      await f.adapter.registerCreated('a', async () => {});
+      await f.adapter.registerCreated('b', async () => {});
+      const acquire = f.store.locks.acquire.bind(f.store.locks);
+      sinon.stub(f.store.locks, 'acquire').callsFake(async key => {
+        if (key === 'tab:["browser","b"]') {
+          throw new OwnershipError('OWNERSHIP_BUSY');
+        }
+        return await acquire(key);
+      });
+      const effect = sinon.stub().resolves();
+      await assert.rejects(f.adapter.withOwnedPair('b', 'a', effect), {
+        code: 'OWNERSHIP_BUSY',
+      });
+      await f.adapter.withOwnedTab('a', async () => {});
+      sinon.assert.notCalled(effect);
+    },
+  );
+
   it('rejects effects without a browser identity', async () => {
     await using f = await fixture();
     const adapter = new TabOwnershipContext(f.session, f.registry, undefined);
@@ -31,6 +219,9 @@ describe('TabOwnershipContext', () => {
       code: 'BROWSER_ID_UNAVAILABLE',
     });
     await assert.rejects(adapter.withUnownedTab('tab', effect), {
+      code: 'BROWSER_ID_UNAVAILABLE',
+    });
+    await assert.rejects(adapter.withOwnedPair('a', 'b', effect), {
       code: 'BROWSER_ID_UNAVAILABLE',
     });
     await assert.rejects(adapter.registerCreated('tab', effect), {

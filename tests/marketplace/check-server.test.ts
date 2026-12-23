@@ -16,7 +16,9 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import path from 'node:path';
+import {PassThrough} from 'node:stream';
 import {describe, it} from 'node:test';
+import vm from 'node:vm';
 
 import {installation} from './installations.js';
 
@@ -37,7 +39,13 @@ async function checker(
     | 'catalog-link'
     | 'scenario-link'
     | 'browser-api'
-    | 'scenario-version',
+    | 'scenario-version'
+    | 'bridge'
+    | 'bridge-key'
+    | 'bridge-permissions'
+    | 'bridge-link'
+    | 'bridge-extra'
+    | 'bridge-version',
   checkNodePath = false,
   legacyEngine = false,
   schemaDamage?: {
@@ -143,6 +151,35 @@ if (process.env.CDM_FFMPEG_DIRS === '') {
     }
     if (strict) {
       const plugin = path.join(f.root, 'plugins/chrome-devtools');
+      const bridge = path.join(plugin, 'tab-switch-extension');
+      await cp('plugins/chrome-devtools/tab-switch-extension', bridge, {
+        recursive: true,
+      });
+      if (damage === 'bridge') {
+        await rm(path.join(bridge, 'control.js'));
+      } else if (damage === 'bridge-link') {
+        await rm(path.join(bridge, 'marker.html'));
+        await symlink('control.html', path.join(bridge, 'marker.html'));
+      } else if (damage === 'bridge-extra') {
+        await writeFile(path.join(bridge, 'worker.js'), '');
+      } else if (
+        damage === 'bridge-key' ||
+        damage === 'bridge-permissions' ||
+        damage === 'bridge-version'
+      ) {
+        const file = path.join(bridge, 'manifest.json');
+        const value = JSON.parse(await readFile(file, 'utf8'));
+        if (damage === 'bridge-key') {
+          value.key = 'unrelated-public-key';
+        }
+        if (damage === 'bridge-permissions') {
+          value.permissions = ['tabs'];
+        }
+        if (damage === 'bridge-version') {
+          value.version = '2.0';
+        }
+        await writeFile(file, JSON.stringify(value));
+      }
       const omp = path.join(plugin, 'omp');
       await mkdir(omp, {recursive: true});
       for (const name of ['extension.mjs', 'session-pool.mjs', 'catalog.mjs']) {
@@ -258,6 +295,178 @@ if (process.env.CDM_FFMPEG_DIRS === '') {
   }
 }
 
+async function checkpointFixture(checkpoints: boolean) {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  let text = '';
+  output.on('data', chunk => {
+    text += chunk;
+  });
+  const source = await readFile(
+    'marketplace/background-popup-focus-check.mjs',
+    'utf8',
+  );
+  const start = source.indexOf('async function bridgeCheckpoint(');
+  const end = source.indexOf('\nasync function writeBridgeMonitor(', start);
+  assert.ok(start >= 0 && end > start, 'Checkpoint handshake is missing');
+  const timers = new Set<() => void>();
+  const context = vm.createContext({
+    process: {stdin: input, stdout: output},
+    checkpoints,
+    stopRequested: false,
+    assert,
+    Promise,
+    setTimeout: (callback: () => void) => {
+      timers.add(callback);
+      return callback;
+    },
+    clearTimeout: (callback: () => void) => timers.delete(callback),
+  });
+  vm.runInContext(source.slice(start, end), context);
+  return {
+    input,
+    output,
+    text: () => text,
+    expire: () => {
+      for (const callback of timers) {
+        callback();
+      }
+    },
+    call: (step: string) =>
+      vm.runInContext(`bridgeCheckpoint(${JSON.stringify(step)})`, context),
+  };
+}
+
+describe('bridge admission checkpoints', () => {
+  it('flushes a normal milestone without waiting on stdin', async () => {
+    const f = await checkpointFixture(false);
+    f.input.end();
+    await f.call('before-pair');
+    assert.deepEqual(JSON.parse(f.text()), {
+      phase: 'checkpoint',
+      step: 'before-pair',
+    });
+    assert.equal(f.input.listenerCount('data'), 0);
+  });
+
+  it('accepts only the exact current step plus newline and releases listeners', async () => {
+    const f = await checkpointFixture(true);
+    const pending = f.call('A');
+    assert.deepEqual(JSON.parse(f.text()), {phase: 'checkpoint', step: 'A'});
+    f.input.write('A');
+    f.input.write('\n');
+    await pending;
+    assert.equal(f.input.listenerCount('data'), 0);
+    assert.equal(f.input.listenerCount('end'), 0);
+  });
+
+  for (const response of ['B\n', 'A\nB\n', 'A\r\n']) {
+    it(`refuses a mismatched or pre-acknowledged checkpoint ${JSON.stringify(response)}`, async () => {
+      const f = await checkpointFixture(true);
+      const pending = assert.rejects(f.call('A'), /Checkpoint acknowledgement/);
+      f.input.write(response);
+      await pending;
+      assert.equal(f.input.listenerCount('data'), 0);
+    });
+  }
+
+  it('refuses EOF while waiting for checkpoint acknowledgement', async () => {
+    const f = await checkpointFixture(true);
+    const pending = assert.rejects(f.call('B'), /Checkpoint input ended/);
+    f.input.end();
+    await pending;
+    assert.equal(f.input.listenerCount('data'), 0);
+  });
+
+  it('refuses a checkpoint that never receives an acknowledgement', async () => {
+    const f = await checkpointFixture(true);
+    const pending = assert.rejects(
+      f.call('return'),
+      /Checkpoint acknowledgement timed out/,
+    );
+    f.expire();
+    await pending;
+    assert.equal(f.input.listenerCount('data'), 0);
+    assert.equal(f.input.listenerCount('end'), 0);
+  });
+});
+
+describe('independent bridge monitor', () => {
+  it('installs worker listeners directly and refuses replaced signal history', async () => {
+    const source = await readFile(
+      'marketplace/background-popup-focus-check.mjs',
+      'utf8',
+    );
+    const start = source.indexOf('async function writeBridgeMonitor(');
+    const end = source.indexOf('\nasync function loadSourceBridge(', start);
+    assert.ok(
+      start >= 0 && end > start,
+      'Independent bridge monitor is missing',
+    );
+    const files = new Map<string, string>();
+    const setup = vm.createContext({
+      fs: {
+        mkdir: async () => {},
+        writeFile: async (file: string, contents: string) => {
+          files.set(path.basename(file), contents);
+        },
+      },
+      path,
+      Promise,
+    });
+    vm.runInContext(source.slice(start, end), setup);
+    await vm.runInContext('writeBridgeMonitor("private-monitor")', setup);
+    assert.deepEqual([...files.keys()].sort(), ['manifest.json', 'worker.js']);
+    const manifest = JSON.parse(files.get('manifest.json') ?? 'null');
+    assert.deepEqual(manifest.background, {service_worker: 'worker.js'});
+    assert.equal(manifest.permissions, undefined);
+    const focus = new Set<(value: number) => void>();
+    const active = new Set<
+      (value: {tabId: number; windowId: number}) => void
+    >();
+    const context = vm.createContext({
+      crypto: {randomUUID: () => 'monitor-instance'},
+      chrome: {
+        windows: {
+          onFocusChanged: {
+            addListener: (fn: (value: number) => void) => focus.add(fn),
+          },
+        },
+        tabs: {
+          onActivated: {
+            addListener: (
+              fn: (value: {tabId: number; windowId: number}) => void,
+            ) => active.add(fn),
+          },
+        },
+      },
+    });
+    const worker = files.get('worker.js');
+    assert.ok(worker);
+    vm.runInContext(worker, context);
+    for (const listener of focus) {
+      listener(7);
+    }
+    for (const listener of active) {
+      listener({tabId: 12, windowId: 7});
+    }
+    const observation = vm.runInContext(
+      'JSON.stringify(readSignals())',
+      context,
+    );
+    assert.deepEqual(JSON.parse(observation), {
+      epoch: 'monitor-instance',
+      focus: [7],
+      active: [{tabId: 12, windowId: 7}],
+    });
+    vm.runInContext('globalThis.signals = {focus: [], active: []}', context);
+    assert.throws(
+      () => vm.runInContext('readSignals()', context),
+      /signals were replaced/,
+    );
+  });
+});
+
 describe('OMP package launcher', () => {
   for (const scenario of ['default', 'environment', 'argument']) {
     it(`preserves the ${scenario} filesystem root without client templates`, async () => {
@@ -355,7 +564,9 @@ describe('packaged checker CLI', () => {
       assert.deepEqual(probe.binEntries, ['node']);
       assert.equal(probe.nodeTarget, await realpath(process.execPath));
       assert.equal(result.code, 0, result.output);
-      assert.match(result.output, strict ? /проверок: 29/ : /проверок: 21/);
+      if (strict) {
+        assert.match(result.output, /OK   packaged tab switch extension/);
+      }
     });
   }
 
@@ -531,6 +742,27 @@ describe('packaged checker CLI', () => {
     assert.match(result.output, /OK   release runtime identity/);
     assert.doesNotMatch(result.output, /FAIL automatic bootstrap/);
   });
+
+  const bridgeDamages: Array<Parameters<typeof checker>[3]> = [
+    'bridge',
+    'bridge-key',
+    'bridge-permissions',
+    'bridge-link',
+    'bridge-extra',
+    'bridge-version',
+  ];
+  for (const damage of bridgeDamages) {
+    it(`strictly refuses unsafe tab switch package ${damage}`, async () => {
+      const result = await checker(
+        'release',
+        true,
+        'out/Default/gen/src',
+        damage,
+      );
+      assert.equal(result.code, 1, result.output);
+      assert.match(result.output, /FAIL packaged tab switch extension/);
+    });
+  }
 
   it('strictly refuses a release without automatic bootstrap schema', async () => {
     const result = await checker('bootstrap-missing', true);

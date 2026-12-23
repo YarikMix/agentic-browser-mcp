@@ -375,54 +375,111 @@ describe('session tab ownership across independent MCP clients', () => {
     });
   });
 
-  it('closes OMP target admission on each CDP reconnect until a successful fresh list', async () => {
-    await withOwnershipBrowser(async ({browser, startClient, relay}) => {
-      const actor = await startClient(true);
-      success(
-        await call(actor, 'tab_session', {
-          action: 'bootstrap',
-          client: 'omp',
-          conversationId: 'fixture-reconnect',
-        }),
-      );
-      const tab = await createPage(actor);
-      const owner = sessionSchema.parse(
-        message(await call(actor, 'tab_session', {action: 'info'})),
-      );
-      const livePage = await browserPage(browser, tab.targetId);
-      let current = tab;
-      for (let generation = 0; generation < 2; generation++) {
-        const oldArgs = {
-          pageId: current.id,
-          function:
-            '() => { document.title = "stale-reference-ran"; return "not-replayed"; }',
-        };
-        assert.ok(relay.disconnect() >= 2);
-        assert.equal(
-          (await call(actor, 'evaluate_script', oldArgs)).isError,
-          true,
-        );
-        relay.passthrough();
-        error(
-          await call(actor, 'evaluate_script', oldArgs),
-          'TAB_LIST_REQUIRED',
-        );
-        error(
-          await call(actor, 'select_page', {pageId: current.id}),
-          'TAB_LIST_REQUIRED',
-        );
-        assert.equal(await livePage.title(), 'Same title');
-        current = findPage(await pages(actor, 'mine'), tab.targetId);
-        assert.equal(current.ownership.state, 'self');
-        assert.equal(current.ownership.ownerSessionId, owner.sessionId);
-        success(
-          await call(actor, 'evaluate_script', {
-            pageId: current.id,
-            function: '() => "fresh-reference"',
-          }),
-        );
-      }
-    });
+  it('closes OMP target admission for switch_tab on each CDP reconnect until a successful fresh list', async () => {
+    await withOwnershipBrowser(
+      async ({browser, humanTab, startClient, relay}) => {
+        const observer = await browser.target().createCDPSession();
+        const targetIds = async () =>
+          (await observer.send('Target.getTargets')).targetInfos
+            .map(target => target.targetId)
+            .sort();
+        const documentState = (page: Page) =>
+          page.evaluate(() => ({
+            timeOrigin: performance.timeOrigin,
+            url: location.href,
+            html: document.documentElement.outerHTML,
+          }));
+        try {
+          const actor = await startClient(true);
+          success(
+            await call(actor, 'tab_session', {
+              action: 'bootstrap',
+              client: 'omp',
+              conversationId: 'fixture-reconnect',
+            }),
+          );
+          const initialTargets = await targetIds();
+          const initialDocument = await documentState(humanTab);
+          const withoutAdmission = await call(actor, 'switch_tab', {
+            fromPageId: 1,
+            pageId: 2,
+          });
+          error(withoutAdmission, 'TAB_LIST_REQUIRED');
+          assert.equal(
+            withoutAdmission.structuredContent?.errorCode,
+            'TAB_LIST_REQUIRED',
+          );
+          assert.equal(
+            withoutAdmission.structuredContent?.tabSwitch,
+            undefined,
+          );
+          assert.equal(withoutAdmission.structuredContent?.pages, undefined);
+          assert.deepEqual(await targetIds(), initialTargets);
+          assert.deepEqual(await documentState(humanTab), initialDocument);
+          const tab = await createPage(actor);
+          const second = await createPage(actor);
+          const owner = sessionSchema.parse(
+            message(await call(actor, 'tab_session', {action: 'info'})),
+          );
+          const livePage = await browserPage(browser, tab.targetId);
+          const secondPage = await browserPage(browser, second.targetId);
+          const firstDocument = await documentState(livePage);
+          const secondDocument = await documentState(secondPage);
+          let current = tab;
+          let destination = second;
+          for (let generation = 0; generation < 2; generation++) {
+            const oldArgs = {
+              pageId: current.id,
+              function:
+                '() => { document.title = "stale-reference-ran"; return "not-replayed"; }',
+            };
+            assert.ok(relay.disconnect() >= 2);
+            assert.equal(
+              (await call(actor, 'evaluate_script', oldArgs)).isError,
+              true,
+            );
+            relay.passthrough();
+            error(
+              await call(actor, 'evaluate_script', oldArgs),
+              'TAB_LIST_REQUIRED',
+            );
+            error(
+              await call(actor, 'select_page', {pageId: current.id}),
+              'TAB_LIST_REQUIRED',
+            );
+            const targetsBeforeSwitch = await targetIds();
+            const staleSwitch = await call(actor, 'switch_tab', {
+              fromPageId: current.id,
+              pageId: destination.id,
+            });
+            error(staleSwitch, 'TAB_LIST_REQUIRED');
+            assert.equal(
+              staleSwitch.structuredContent?.errorCode,
+              'TAB_LIST_REQUIRED',
+            );
+            assert.equal(staleSwitch.structuredContent?.tabSwitch, undefined);
+            assert.equal(staleSwitch.structuredContent?.pages, undefined);
+            assert.deepEqual(await targetIds(), targetsBeforeSwitch);
+            assert.deepEqual(await documentState(livePage), firstDocument);
+            assert.deepEqual(await documentState(secondPage), secondDocument);
+            assert.equal(await livePage.title(), 'Same title');
+            const fresh = await pages(actor, 'mine');
+            current = findPage(fresh, tab.targetId);
+            destination = findPage(fresh, second.targetId);
+            assert.equal(current.ownership.state, 'self');
+            assert.equal(current.ownership.ownerSessionId, owner.sessionId);
+            success(
+              await call(actor, 'evaluate_script', {
+                pageId: current.id,
+                function: '() => "fresh-reference"',
+              }),
+            );
+          }
+        } finally {
+          await observer.detach();
+        }
+      },
+    );
   });
 
   it('preserves ownership through CDP reconnect and MCP resume, then transfers it', async () => {

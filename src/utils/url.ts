@@ -7,6 +7,7 @@ import os from 'node:os';
 // Node 22 has no global URLPattern. The CLI bundle exports Puppeteer's
 // polyfill, so this module does not need the full third-party bundle.
 import {URLPattern} from '../third_party/cli.js';
+import {isTabSwitchOrigin} from './tabSwitchOrigin.js';
 
 const ALLOWED_PROTOCOLS = new Set(['http:', 'https:', 'ws:', 'wss:']);
 const IPV4_LOOPBACK_REGEX = /^127(?:\.(?:25[0-5]|2[0-4]\d|[01]?\d\d?)){3}$/;
@@ -163,6 +164,11 @@ export function isAllowedUrl(
   try {
     parsed = new URL(url);
   } catch {
+    return false;
+  }
+
+  const target = unwrapViewSource(parsed);
+  if (target && isTabSwitchOrigin(target)) {
     return false;
   }
 
@@ -361,6 +367,11 @@ export function validateUrl(url: string, options: ValidateUrlOptions): URL {
   }
 
   if (!isAllowedUrl(target.href, {categoryExtensions})) {
+    if (isTabSwitchOrigin(target)) {
+      throw new Error(
+        'Navigating to internal tab switch documents is not allowed.',
+      );
+    }
     if (target.protocol === 'chrome-extension:') {
       throw new Error(
         `Navigating to chrome-extension: URLs is not allowed without --categoryExtensions.`,

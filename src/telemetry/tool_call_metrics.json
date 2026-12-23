@@ -1648,5 +1648,31 @@
         "argType": "number"
       }
     ]
+  },
+  {
+    "name": "open_tab_pair",
+    "args": [
+      {
+        "name": "first_url_length",
+        "argType": "number"
+      },
+      {
+        "name": "second_url_length",
+        "argType": "number"
+      }
+    ]
+  },
+  {
+    "name": "switch_tab",
+    "args": [
+      {
+        "name": "from_page_id",
+        "argType": "number"
+      },
+      {
+        "name": "page_id",
+        "argType": "number"
+      }
+    ]
   }
 ]

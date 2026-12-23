@@ -78,6 +78,11 @@ import type {
   SnapshotParams,
   WebAuthnAuthenticatorState,
 } from './tools/ToolDefinition.js';
+import {
+  TabOperationError,
+  type TabPairReceipt,
+  type TabSwitchReceipt,
+} from './tools/ToolDefinition.js';
 import {LIST_CONSOLE_MESSAGES_TOOL_NAME} from './tools/toolNames.js';
 import type {CD4ACommentThread, PaginationOptions} from './types.js';
 import {
@@ -116,6 +121,9 @@ interface ContextAnalysisOptions
 export class McpResponse implements Response {
   #includePages = false;
   #createdPage?: {id: number; targetId: string};
+  #tabPair?: TabPairReceipt;
+  #tabSwitch?: TabSwitchReceipt;
+  #tabOperation?: TabOperationError['tabOperation'];
   #screenshotFilePath?: string;
   #hasSensitiveFields?: boolean;
   #errorCode?: ResponseErrorCode;
@@ -212,6 +220,20 @@ export class McpResponse implements Response {
       return undefined;
     }
     return `Created page: pageId=${this.#createdPage.id} targetId=${this.#createdPage.targetId}`;
+  }
+
+  get tabOperation(): TabOperationError['tabOperation'] | undefined {
+    return this.#tabOperation;
+  }
+
+  setTabPair(value: TabPairReceipt): void {
+    this.#tabPair = value;
+    this.appendResponseLine(JSON.stringify({tabPair: value}));
+  }
+
+  setTabSwitch(value: TabSwitchReceipt): void {
+    this.#tabSwitch = value;
+    this.appendResponseLine(JSON.stringify({tabSwitch: value}));
   }
 
   setCreatedPage(page: ContextPage): void {
@@ -364,7 +386,13 @@ export class McpResponse implements Response {
 
   setError(error: unknown, stage = 'execution'): void {
     this.#diagnostic = formatToolDiagnostic(error, stage);
-    this.#error = new Error(this.#diagnostic.message);
+    this.#error = new Error(this.#diagnostic.message, {cause: error});
+    if (error instanceof TabOperationError) {
+      this.#tabOperation = error.tabOperation;
+      this.appendResponseLine(
+        JSON.stringify({tabOperation: this.#tabOperation}),
+      );
+    }
     if (this.createdPageDescription) {
       this.appendResponseLine(this.createdPageDescription);
     }
@@ -1067,6 +1095,9 @@ export class McpResponse implements Response {
       screenshotFilePath?: string;
       hasSensitiveFields?: boolean;
       createdPage?: {id: number; targetId: string};
+      tabPair?: TabPairReceipt;
+      tabSwitch?: TabSwitchReceipt;
+      tabOperation?: TabOperationError['tabOperation'];
       errorCode?: string;
       tabId?: string;
       networkRequest?: object;
@@ -1183,6 +1214,15 @@ export class McpResponse implements Response {
       return ownership;
     };
     const response = [];
+    if (this.#tabPair) {
+      structuredContent.tabPair = this.#tabPair;
+    }
+    if (this.#tabSwitch) {
+      structuredContent.tabSwitch = this.#tabSwitch;
+    }
+    if (this.#tabOperation) {
+      structuredContent.tabOperation = this.#tabOperation;
+    }
     if (this.#createdPage) {
       structuredContent.createdPage = this.#createdPage;
     }

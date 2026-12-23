@@ -301,6 +301,8 @@ export class ElementLookupError extends Error {
 
 export interface Response {
   setCreatedPage(page: ContextPage): void;
+  setTabPair(value: TabPairReceipt): void;
+  setTabSwitch(value: TabSwitchReceipt): void;
   setScreenshotFilePath(path: string): void;
   setHasSensitiveFields(value: boolean | undefined): void;
   setErrorCode(code: ResponseErrorCode): void;
@@ -442,6 +444,45 @@ export type PageOwnershipView =
   | {state: 'unowned'; canClose: false}
   | {state: 'unknown'; canClose: false; errorCode: OwnershipErrorCode};
 
+export interface TabPairReceipt {
+  first: {id: number; targetId: string};
+  second: {id: number; targetId: string};
+  activePageId: number;
+}
+
+export interface TabSwitchReceipt {
+  fromPageId: number;
+  activePageId: number;
+  visibility: 'confirmed';
+}
+
+export class TabOperationError extends Error {
+  readonly tabOperation: {
+    status: 'uncertain';
+    survivingPageIds: number[];
+    unresolvedMarkers: number;
+  };
+  readonly cleanupErrors: readonly unknown[];
+
+  constructor(
+    message: string,
+    options: {
+      cause: unknown;
+      survivingPageIds: number[];
+      unresolvedMarkers: number;
+      cleanupErrors: readonly unknown[];
+    },
+  ) {
+    super(message, {cause: options.cause});
+    this.tabOperation = {
+      status: 'uncertain',
+      survivingPageIds: options.survivingPageIds,
+      unresolvedMarkers: options.unresolvedMarkers,
+    };
+    this.cleanupErrors = options.cleanupErrors;
+  }
+}
+
 export type Context = Readonly<{
   listCookies(input: CookieListInput): Promise<CookieListing>;
   deleteCookies(
@@ -495,6 +536,14 @@ export type Context = Readonly<{
     capturedUrl: string,
     expectedUrl: string,
   ): Promise<number>;
+  openTabPair(
+    input: {firstUrl: string; secondUrl: string},
+    signal: AbortSignal,
+  ): Promise<TabPairReceipt>;
+  switchTab(
+    input: {fromPageId: number; pageId: number},
+    signal: AbortSignal,
+  ): Promise<TabSwitchReceipt>;
   closePage(pageId: number): Promise<void>;
   selectPage(page: ContextPage): void;
   saveTemporaryFile(
