@@ -519,6 +519,7 @@ describe('ToolHandler', () => {
           target: createMockPuppeteerTarget({targetId: 'target-A'}),
         });
         const context = createMockMcpContext({selectedPage: previous});
+        context.ensureBrowser.resolves(createMockPuppeteerBrowser());
         context.newPage.resolves(created);
         created.pptrPage.goto.rejects(
           new Error('navigation failed', {cause: new TypeError('inner')}),

@@ -682,8 +682,7 @@ for (const experimentalStructuredContent of [false, true]) {
           getDialog() {},
           getLatestConsoleMessageId: () => 0,
           getConsoleDataAfter: () => [],
-          waitForEventsAfterAction: async (action: () => Promise<void>) =>
-            action(),
+          waitForEventsAfterAction: (action: () => Promise<void>) => action(),
           pptrPage: {
             goto: async () => {
               navigations++;
