@@ -185,6 +185,15 @@ CrUX «не запрошен» отличается от «нет данных»
   числовой pageId не является долговременной identity. `ownership: mine`,
   guarded close, явные adopt/offer/accept/release и last-tab guard должны работать
   между независимыми MCP. Ошибки store/locks не разрешают захват или закрытие.
+- Ошибка первой навигации `new_page` не закрывает уже созданную живую вкладку:
+  сохраняются владелец и собранные network/console события. Исходная диагностика
+  сопровождается `createdPage={id,targetId}` и отдельной строкой с pageId/targetId.
+  OMP передаёт только проверенную пару при подтверждённом отказе текущего поколения;
+  сценарий сохраняет `report.page` и останавливается без evidence или повтора.
+  Перед продолжением — fresh mine, сверка обоих ID, владельца и origin;
+  `list_network_requests`, `list_console_messages` и отдельный `close_page`
+  используют точный свежий pageId. Потеря ответа не означает, что вкладки нет;
+  идентификаторы из текста ошибки не дают допуска.
 - Resume не перехватывает занятую identity; OMP bootstrap атомарно связывает
   client + host ID через существующий guarded helper. Ошибки/гонка publication
   не допускают alias второй пары и не раскрывают credentials. Рестарт Chrome

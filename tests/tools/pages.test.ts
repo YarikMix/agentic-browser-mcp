@@ -10,9 +10,12 @@ import path from 'node:path';
 import {describe, it} from 'node:test';
 import sinon from 'sinon';
 
+import {McpResponse} from '../../src/McpResponse.js';
 import type {OwnershipCommand} from '../../src/ownership/types.js';
 import type {Dialog} from '../../src/third_party/browser.js';
 import {zod} from '../../src/third_party/index.js';
+import {listConsoleMessages} from '../../src/tools/console.js';
+import {listNetworkRequests} from '../../src/tools/network.js';
 import {
   listPages,
   newPage,
@@ -31,7 +34,9 @@ import {
   createMockDialog,
   createMockMcpPage,
   createMockParsedArguments,
+  createMockServerConfig,
 } from '../mocks.js';
+import {serverHooks} from '../server.js';
 import {
   assertNoServiceWorkerReported,
   getTextContent,
@@ -463,6 +468,198 @@ describe('pages', () => {
     });
   });
   describe('new_page', () => {
+    const server = serverHooks();
+
+    it(
+      'retains original network and console records after a load timeout',
+      {timeout: 15000},
+      async () => {
+        let loads = 0;
+        let resources = 0;
+        let releaseResource = () => {};
+        server.addRoute('/retained-resource', (_request, resource) => {
+          resources++;
+          releaseResource = () => resource.end('released');
+        });
+        server.addRoute('/retained-page', (_request, document) => {
+          loads++;
+          document.setHeader('Content-Type', 'text/html');
+          document.end(
+            '<script>console.error("retained-console-marker")</script>' +
+              '<img src="/retained-resource">',
+          );
+        });
+        await withMcpContext(async (response, context, args) => {
+          const previous = context.getSelectedMcpPage();
+          try {
+            await assert.rejects(
+              newPage(args).handler(
+                {
+                  params: {
+                    url: server.getRoute('/retained-page'),
+                    timeout: 1000,
+                  },
+                },
+                response,
+                context,
+              ),
+              /timeout/i,
+            );
+            assert.strictEqual(context.getSelectedMcpPage(), previous);
+            const coordinates = response.createdPage;
+            assert.ok(coordinates);
+            const retained = context.getPageById(coordinates.id);
+            assert.equal(retained.targetId, coordinates.targetId);
+            const listing = new McpResponse(createMockServerConfig());
+            await listPages(args).handler(
+              {params: {ownership: 'mine'}},
+              listing,
+              context,
+            );
+            const listed = await listing.handle(context);
+            const pages = Reflect.get(
+              listed.structuredContent,
+              'pages',
+            ) as Array<{
+              id: number;
+              targetId: string;
+            }>;
+            assert.ok(
+              pages.some(
+                page =>
+                  page.id === coordinates.id &&
+                  page.targetId === coordinates.targetId,
+              ),
+            );
+            const network = new McpResponse(createMockServerConfig());
+            network.setPage(retained);
+            await listNetworkRequests(args).handler(
+              {params: {}, page: retained},
+              network,
+              context,
+            );
+            assert.match(
+              JSON.stringify((await network.handle(context)).structuredContent),
+              /retained-resource/,
+            );
+            const console = new McpResponse(createMockServerConfig());
+            console.setPage(retained);
+            await listConsoleMessages(args).handler(
+              {params: {}, page: retained},
+              console,
+              context,
+            );
+            assert.match(
+              JSON.stringify((await console.handle(context)).structuredContent),
+              /retained-console-marker/,
+            );
+            assert.equal(loads, 1);
+            assert.equal(resources, 1);
+            await closePage(args).handler(
+              {params: {pageId: retained.id}},
+              new McpResponse(createMockServerConfig()),
+              context,
+            );
+            await context.createPagesSnapshot();
+            assert.ok(
+              !context
+                .getPages()
+                .some(page => page.targetId === coordinates.targetId),
+            );
+          } finally {
+            releaseResource();
+          }
+        });
+      },
+    );
+
+    it(
+      'retains a new target on HTTP 204 navigation failure',
+      {timeout: 15000},
+      async () => {
+        server.addRoute('/no-document', (_request, response) => {
+          response.writeHead(204);
+          response.end();
+        });
+        await withMcpContext(async (response, context, args) => {
+          const previous = context.getSelectedMcpPage();
+          await assert.rejects(
+            newPage(args).handler(
+              {params: {url: server.getRoute('/no-document')}},
+              response,
+              context,
+            ),
+            /net::ERR_ABORTED/,
+          );
+          assert.strictEqual(context.getSelectedMcpPage(), previous);
+          const coordinates = response.createdPage;
+          assert.ok(coordinates);
+          assert.equal(
+            context.getPageById(coordinates.id).targetId,
+            coordinates.targetId,
+          );
+          await closePage(args).handler(
+            {params: {pageId: coordinates.id}},
+            new McpResponse(createMockServerConfig()),
+            context,
+          );
+        });
+      },
+    );
+
+    for (const previous of ['missing', 'closed']) {
+      it(`keeps the failed tab selected when previous selection is ${previous}`, async () => {
+        const {page, context, response, args} = createHandlerMocks();
+        context.newPage.resolves(page);
+        if (previous === 'missing') {
+          context.getSelectedMcpPage.throws(new Error('No selection'));
+        } else {
+          const old = createMockMcpPage();
+          old.isClosed.returns(true);
+          context.getSelectedMcpPage.returns(old);
+        }
+        const error = new Error('Navigation timeout');
+        page.pptrPage.goto.rejects(error);
+        await assert.rejects(
+          newPage(args).handler(
+            {params: {url: 'https://example.com/'}},
+            response,
+            context,
+          ),
+          actual => {
+            assert.equal(actual, error);
+            return true;
+          },
+        );
+        sinon.assert.notCalled(context.selectPage);
+        sinon.assert.notCalled(context.closePage);
+        sinon.assert.calledOnceWithExactly(response.setCreatedPage, page);
+      });
+    }
+
+    it('does not report a destroyed target and restores the previous selection', async () => {
+      const {page: previous, context, response, args} = createHandlerMocks();
+      const page = createMockMcpPage();
+      page.isClosed.returns(true);
+      context.newPage.resolves(page);
+      const error = new Error('Target closed');
+      page.pptrPage.goto.rejects(error);
+      await assert.rejects(
+        newPage(args).handler(
+          {params: {url: 'https://example.com/'}},
+          response,
+          context,
+        ),
+        actual => {
+          assert.equal(actual, error);
+          return true;
+        },
+      );
+      sinon.assert.calledOnceWithExactly(context.selectPage, previous);
+      sinon.assert.notCalled(context.closePage);
+      sinon.assert.notCalled(response.setCreatedPage);
+    });
+
     it('new_page returns original navigation error', async () => {
       const {page, context, response, args} = createHandlerMocks();
       context.newPage.resolves(page);
@@ -486,6 +683,8 @@ describe('pages', () => {
         },
       );
       sinon.assert.calledOnce(page.pptrPage.goto);
+      sinon.assert.notCalled(context.closePage);
+      sinon.assert.calledOnceWithExactly(response.setCreatedPage, page);
     });
     it('sets the selected page and response flags', async () => {
       const {page, context, response, args} = createHandlerMocks();
@@ -498,6 +697,7 @@ describe('pages', () => {
       );
 
       sinon.assert.calledOnceWithExactly(context.newPage, undefined, undefined);
+      sinon.assert.calledOnceWithExactly(response.setCreatedPage, page);
       sinon.assert.calledOnceWithExactly(
         page.pptrPage.goto,
         'https://example.com',
@@ -566,7 +766,7 @@ describe('pages', () => {
 
       sinon.assert.calledOnceWithExactly(context.newPage, false, undefined);
     });
-    it('closes the new tab and restores the selection when navigation fails', async () => {
+    it('keeps the new tab and restores the selection when navigation fails', async () => {
       const {
         page: previousPage,
         context,
@@ -576,7 +776,7 @@ describe('pages', () => {
       const page = createMockMcpPage();
       Object.defineProperty(page, 'id', {value: 2});
       context.newPage.resolves(page);
-      const error = new Error('net::ERR_CONNECTION_REFUSED');
+      const error = new Error('Navigation timeout of 1000 ms exceeded');
       page.pptrPage.goto.rejects(error);
 
       await assert.rejects(
@@ -585,14 +785,18 @@ describe('pages', () => {
           response,
           context,
         ),
-        error,
+        actual => {
+          assert.equal(actual, error);
+          return true;
+        },
       );
 
       sinon.assert.calledOnceWithExactly(context.selectPage, previousPage);
-      sinon.assert.calledOnceWithExactly(context.closePage, 2);
+      sinon.assert.notCalled(context.closePage);
+      sinon.assert.calledOnceWithExactly(response.setCreatedPage, page);
       sinon.assert.notCalled(response.setIncludePages);
     });
-    it('rethrows the navigation error and lists pages when closing the tab fails', async () => {
+    it('rethrows the navigation error when restoring selection fails', async () => {
       const {
         page: previousPage,
         context,
@@ -604,7 +808,7 @@ describe('pages', () => {
       context.newPage.resolves(page);
       const error = new Error('net::ERR_CONNECTION_REFUSED');
       page.pptrPage.goto.rejects(error);
-      context.closePage.rejects(new Error('No page found'));
+      context.selectPage.throws(new Error('No page found'));
 
       await assert.rejects(
         newPage(args).handler(
@@ -612,11 +816,15 @@ describe('pages', () => {
           response,
           context,
         ),
-        error,
+        actual => {
+          assert.equal(actual, error);
+          return true;
+        },
       );
 
       sinon.assert.calledOnceWithExactly(context.selectPage, previousPage);
-      sinon.assert.calledOnceWithExactly(response.setIncludePages, true);
+      sinon.assert.notCalled(context.closePage);
+      sinon.assert.calledOnceWithExactly(response.setCreatedPage, page);
     });
     it('keeps a dialog-blocked tab open and lists pages', async () => {
       const {context, response, args} = createHandlerMocks();
@@ -632,11 +840,15 @@ describe('pages', () => {
           response,
           context,
         ),
-        error,
+        actual => {
+          assert.equal(actual, error);
+          return true;
+        },
       );
 
       sinon.assert.notCalled(context.selectPage);
       sinon.assert.notCalled(context.closePage);
+      sinon.assert.calledOnceWithExactly(response.setCreatedPage, page);
       sinon.assert.calledOnceWithExactly(response.setIncludePages, true);
     });
     it('create a page', async () => {

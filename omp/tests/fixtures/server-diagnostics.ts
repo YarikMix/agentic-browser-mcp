@@ -42,6 +42,16 @@ function sourceModules() {
     if (relative === 'src/third_party/index.ts') {
       return {zod, DisposableStack, loadBrowser: async () => ({TimeoutError})};
     }
+    // Проверку политик URL покрывает GN; здесь допускается только тестовый маршрут.
+    if (relative === 'src/utils/url.ts') {
+      return {
+        validateUrl: (url: string) => {
+          if (url !== 'https://example.test/failed') {
+            throw new Error('Unexpected fixture URL');
+          }
+        },
+      };
+    }
     if (relative === 'src/third_party/browser.ts') {
       return {DevTools: {I18n: {ByteUtilities: {}}}};
     }
@@ -94,6 +104,8 @@ export function sourceResponseRuntime() {
     ...load(path.join(root, 'src/McpResponse.ts')),
     ...load(path.join(root, 'src/SlimMcpResponse.ts')),
     ...load(path.join(root, 'src/tools/snapshot.ts')),
+    ...load(path.join(root, 'src/tools/pages.ts')),
+    ...load(path.join(root, 'src/utils/TaskRunner.ts')),
     ...load(path.join(root, 'src/utils/errorHandling.ts')),
     TimeoutError,
   };

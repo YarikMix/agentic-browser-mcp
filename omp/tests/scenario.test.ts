@@ -16,6 +16,7 @@ import {runScenario as unstampedScenario} from '../scenario.mjs';
 
 import {
   agentFixture,
+  callContext,
   fixture,
   native,
   sdk,
@@ -274,6 +275,175 @@ function secretFree(report: object) {
   );
 }
 
+for (const [reconnected, uncertain] of [
+  [false, false],
+  [true, false],
+  [true, true],
+  ['true', false],
+] as const) {
+  test(`native generation-bound new_page failure stops safely reconnected=${reconnected} uncertain=${uncertain}`, async () => {
+    const f = await fixture();
+    const pool = await f.pool({
+      ...f.config,
+      args: [
+        ...f.config.args,
+        '--experimentalStructuredContent=true',
+        '--bringPagesToFront=false',
+      ],
+    });
+    const calls: string[] = [];
+    try {
+      await f.control({
+        responseTool: 'new_page',
+        response: {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: 'TimeoutError: navigation failed\nCreated page: pageId=7 targetId=target-A',
+            },
+          ],
+          structuredContent: {
+            createdPage: {id: 7, targetId: 'target-A', extra: 'SECRET_EXTRA'},
+            reconnected,
+            ...(uncertain ? {errorCode: 'BROWSER_CALL_UNCERTAIN'} : {}),
+            diagnostic: {
+              stage: 'tool',
+              message: 'TimeoutError: navigation failed',
+            },
+            state: 'SECRET_STATE',
+          },
+        },
+      });
+      const bridge = Object.fromEntries(
+        operations.map(name => [
+          names[name],
+          async (args: object) => {
+            calls.push(name);
+            return await pool.execute('host-root', name, args, {
+              ...callContext(),
+              tools: Object.values(names),
+            });
+          },
+        ]),
+      );
+      const report = await runScenario(bridge, plan);
+      assert.deepEqual(calls, ['get_server_version', 'list_pages', 'new_page']);
+      assert.deepEqual(
+        report.page,
+        reconnected === true ? undefined : {id: 7, targetId: 'target-A'},
+      );
+      assert.equal(report.status, uncertain ? 'uncertain' : 'blocked');
+      let reason = 'TOOL_REJECTED';
+      if (uncertain) {
+        reason = 'CALL_OUTCOME_UNKNOWN';
+      } else if (reconnected === true) {
+        reason = 'BROWSER_GENERATION_MISMATCH';
+      }
+      assert.equal(report.reason, reason);
+      assert.equal(report.error.operation, 'new_page');
+      assert.equal(report.error.message, 'TimeoutError: navigation failed');
+      assert.equal(calls.at(-1), 'new_page');
+      assert.deepEqual(report.network, []);
+      assert.deepEqual(report.console, []);
+      assert.doesNotMatch(JSON.stringify(report), /SECRET_/);
+    } finally {
+      await pool.close();
+      await f.close();
+    }
+  });
+}
+
+test('code-only namespace uncertainty never reports created coordinates or bypasses admission', async () => {
+  for (const [meta, expectedReason] of [
+    [{}, 'CALL_OUTCOME_UNKNOWN'],
+    [{generation: 'stale'}, 'BROWSER_GENERATION_MISMATCH'],
+    [{structured: false}, 'STRUCTURED_FORMAT_REQUIRED'],
+    [{tools: []}, 'TOOL_UNAVAILABLE'],
+  ] as const) {
+    const f = browserFixture({
+      namespace: true,
+      reply: ({name}) =>
+        name === 'new_page'
+          ? {
+              error: 'BROWSER_CALL_UNCERTAIN',
+              data: {createdPage: {id: 7, targetId: 'target-A'}},
+              meta,
+            }
+          : undefined,
+    });
+    const report = await runScenario(f.bridge, plan);
+    assert.equal(report.page, undefined);
+    assert.equal(report.reason, expectedReason);
+    assert.equal(
+      report.status,
+      expectedReason === 'CALL_OUTCOME_UNKNOWN' ? 'uncertain' : 'blocked',
+    );
+    assert.equal(report.error.operation, 'new_page');
+    assert.equal(f.calls.at(-1)?.name, 'new_page');
+    assert.deepEqual(report.network, []);
+    assert.deepEqual(report.console, []);
+  }
+});
+
+test('failed creation never recovers coordinates from stale, uncertain or text-only replies', async () => {
+  for (const sample of [
+    {data: {createdPage: {id: -1, targetId: 'target-A'}}},
+    {data: {createdPage: {id: 7, targetId: 'bad target'}}},
+    {
+      data: {
+        diagnostic: {
+          stage: 'tool',
+          message: 'Created page: pageId=7 targetId=forged',
+        },
+      },
+    },
+    {
+      response: {
+        hasError: true,
+        content: [
+          {type: 'text', text: 'Created page: pageId=7 targetId=forged'},
+        ],
+      },
+    },
+    {
+      data: {createdPage: {id: 7, targetId: 'target-A'}},
+      meta: {generation: 'stale'},
+    },
+    {
+      data: {createdPage: {id: 7, targetId: 'target-A'}},
+      meta: {structured: false},
+    },
+    {data: {createdPage: {id: 7, targetId: 'target-A'}}, meta: {tools: []}},
+    {data: {createdPage: {id: 7, targetId: 'target-A'}, reconnected: true}},
+    {
+      data: {createdPage: {id: 7, targetId: 'target-A'}},
+      error: 'BROWSER_CALL_UNCERTAIN',
+    },
+    {
+      thrown: Object.assign(
+        new Error('Created page: pageId=7 targetId=forged'),
+        {createdPage: {id: 7, targetId: 'forged'}},
+      ),
+    },
+  ]) {
+    const f = browserFixture({
+      reply: ({name}) =>
+        name === 'new_page'
+          ? {
+              error: 'DENIED',
+              ...sample,
+            }
+          : undefined,
+    });
+    const report = await runScenario(f.bridge, plan);
+    assert.equal(report.page, undefined);
+    assert.equal(f.calls.at(-1)?.name, 'new_page');
+    assert.deepEqual(report.network, []);
+    assert.deepEqual(report.console, []);
+  }
+});
+
 test('unstamped source fails closed instead of inventing a production release identity', async () => {
   const f = browserFixture();
   const report = await unstampedScenario(f.bridge, plan);
@@ -492,6 +662,112 @@ test('OSC and C1 cleanup preserves causes for thrown and returned diagnostics', 
     }
   }
 });
+
+for (const experimentalStructuredContent of [false, true]) {
+  for (const secondary of [false, true]) {
+    for (const reconnected of [false, true]) {
+      test(`real new_page retains exact failed target structured=${experimentalStructuredContent} secondary=${secondary} reconnected=${reconnected}`, async () => {
+        const runtime = sourceResponseRuntime();
+        let navigations = 0;
+        let closed = 0;
+        let snapshots = 0;
+        const error = new Error('net::ERR_CONNECTION_REFUSED', {
+          cause: new TypeError('inner'),
+        });
+        const previous = {id: 8, isClosed: () => false};
+        const created = {
+          id: 7,
+          targetId: 'target-A',
+          isClosed: () => false,
+          getDialog() {},
+          getLatestConsoleMessageId: () => 0,
+          getConsoleDataAfter: () => [],
+          waitForEventsAfterAction: async (action: () => Promise<void>) =>
+            action(),
+          pptrPage: {
+            goto: async () => {
+              navigations++;
+              throw error;
+            },
+          },
+        };
+        let selected = previous;
+        const context = {
+          captureTabListAdmission() {},
+          taskQueue: new runtime.TaskRunner().createQueue(),
+          ensureBrowser: async () => ({process: () => true}),
+          consumeReconnectNotice: () => reconnected,
+          getSelectedMcpPage: () => selected,
+          newPage: async () => created,
+          selectPage: (page: typeof previous) => {
+            selected = page;
+          },
+          closePage: async () => {
+            closed++;
+          },
+          getNetworkConditions() {},
+          getCpuThrottlingRate: () => 1,
+          createPagesSnapshot: async () => {
+            snapshots++;
+            throw new Error('Unexpected page enumeration');
+          },
+        };
+        const config = {
+          resolved: {categoryNavigation: true, experimentalStructuredContent},
+        };
+        // В обычном пути читаются реальные данные ответа, без перечисления страниц.
+        const originalHandle = runtime.McpResponse.prototype.handle;
+        if (secondary) {
+          runtime.McpResponse.prototype.handle = async () => {
+            throw new Error('secondary formatter');
+          };
+        }
+        try {
+          const handler = new runtime.ToolHandler(
+            runtime.newPage(config.resolved),
+            config,
+            async () => context,
+            () => {},
+          );
+          const result = await handler.handle({
+            url: 'https://example.test/failed',
+          });
+          const data = result.structuredContent;
+          assert.equal(navigations, 1);
+          assert.equal(result.isError, true);
+          assert.match(data.diagnostic.message, /Cause: TypeError: inner/);
+          assert.deepEqual(data.createdPage, {id: 7, targetId: 'target-A'});
+          assert.equal(
+            data.diagnostic.message,
+            'Error: net::ERR_CONNECTION_REFUSED\nCause: TypeError: inner',
+          );
+          assert.equal(data.reconnected, reconnected ? true : undefined);
+          if (reconnected) {
+            assert.doesNotMatch(
+              result.content[0].text,
+              /Created page:|pageId=7 targetId=target-A/,
+            );
+          } else {
+            assert.match(result.content[0].text, /pageId=7 targetId=target-A/);
+          }
+          assert.equal(selected, previous);
+          assert.equal(closed, 0);
+          assert.equal(snapshots, 0);
+          if (!experimentalStructuredContent) {
+            assert.deepEqual(Object.keys(data).sort(), [
+              'createdPage',
+              'diagnostic',
+              'errorMessage',
+              ...(reconnected ? ['reconnected'] : []),
+            ]);
+          }
+        } finally {
+          runtime.McpResponse.prototype.handle = originalHandle;
+        }
+      });
+    }
+  }
+}
 
 test('real wait_for marks the timeout with a code rather than its explanatory text', async () => {
   const runtime = sourceResponseRuntime();

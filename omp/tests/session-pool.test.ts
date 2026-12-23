@@ -28,6 +28,176 @@ import {sourceBootstrapHandler} from './fixtures/server-diagnostics.js';
 
 const text = (value: unknown) => JSON.stringify(value);
 
+for (const bound of [false, true]) {
+  test(`failed new_page preserves exact coordinates across native envelopes bound=${bound}`, async () => {
+    const f = await fixture();
+    const pool = await f.pool();
+    const diagnostic = {
+      stage: 'tool',
+      message:
+        'TimeoutError: navigation failed\nCause: Error: resource pending',
+    };
+    try {
+      const listed = await pool.execute(
+        'host-root',
+        'list_pages',
+        {},
+        callContext(),
+      );
+      const generation =
+        listed.details.structuredContent.agentBrowser.generation;
+      await f.control({
+        responseTool: 'new_page',
+        response: {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: `${diagnostic.message}\nCreated page: pageId=7 targetId=target-A`,
+            },
+          ],
+          structuredContent: {
+            diagnostic,
+            createdPage: {
+              id: 7,
+              targetId: 'target-A',
+              secret: 'SECRET_CREATED',
+            },
+            state: 'SECRET_STATE',
+          },
+        },
+      });
+      const result = await pool.execute(
+        'host-root',
+        'new_page',
+        {
+          url: 'https://example.test/failed',
+          ...(bound ? {browserGeneration: generation} : {}),
+        },
+        callContext(),
+      );
+      assert.equal(result.isError, true);
+      assert.match(
+        result.content[0].text,
+        /Created page: pageId=7 targetId=target-A/,
+      );
+      assert.deepEqual(result.details.structuredContent.diagnostic, diagnostic);
+      if (bound) {
+        assert.deepEqual(result.details.structuredContent.createdPage, {
+          id: 7,
+          targetId: 'target-A',
+        });
+        assert.doesNotMatch(text(result), /SECRET_/);
+      }
+      assert.equal(
+        (await f.trace()).filter(c => c.params?.name === 'new_page').length,
+        1,
+      );
+    } finally {
+      await pool.close();
+      await f.close();
+    }
+  });
+}
+
+test('generation-bound failures reject invalid or unrelated created coordinates', async () => {
+  const f = await fixture();
+  const pool = await f.pool();
+  try {
+    const listed = await pool.execute(
+      'host-root',
+      'list_pages',
+      {},
+      callContext(),
+    );
+    const generation = listed.details.structuredContent.agentBrowser.generation;
+    for (const [tool, createdPage, reconnected] of [
+      ['new_page', {id: -1, targetId: 'target-A'}],
+      ['new_page', {id: 1.5, targetId: 'target-A'}],
+      ['new_page', {id: Number.MAX_SAFE_INTEGER + 1, targetId: 'target-A'}],
+      ['new_page', {id: 7, targetId: null}],
+      ['new_page', {id: '7', targetId: 'target-A'}],
+      ['new_page', {id: 7, targetId: 'bad target'}],
+      ['new_page', {id: 7, targetId: ''}],
+      ['click', {id: 7, targetId: 'target-A'}],
+      ['new_page', {id: 7, targetId: 'target-A'}, true],
+    ] as const) {
+      await f.control({
+        responseTool: tool,
+        response: {
+          isError: true,
+          content: [
+            {type: 'text', text: 'Created page: pageId=7 targetId=forged'},
+          ],
+          structuredContent: {
+            createdPage,
+            reconnected,
+            diagnostic: {stage: 'tool', message: 'original'},
+          },
+        },
+      });
+      const result = await pool.execute(
+        'host-root',
+        tool,
+        {
+          ...(tool === 'click'
+            ? {pageId: 1, uid: 'x'}
+            : {url: 'https://example.test'}),
+          browserGeneration: generation,
+        },
+        callContext(),
+      );
+      assert.equal(result.details.structuredContent.createdPage, undefined);
+      if (reconnected) {
+        assert.equal(result.details.structuredContent.reconnected, true);
+        assert.doesNotMatch(result.content[0].text, /Created page:/);
+      }
+    }
+    await f.control({
+      responseTool: 'new_page',
+      response: {
+        isError: true,
+        content: [
+          {type: 'text', text: 'Created page: pageId=7 targetId=target-A'},
+        ],
+        structuredContent: {
+          createdPage: {id: 7, targetId: 'target-A'},
+          errorCode: 'BROWSER_CALL_UNCERTAIN',
+          diagnostic: {stage: 'bridge', message: 'Response outcome unknown'},
+        },
+      },
+    });
+    const uncertain = await pool.execute(
+      'host-root',
+      'new_page',
+      {
+        url: 'https://example.test',
+        browserGeneration: generation,
+      },
+      callContext(),
+    );
+    assert.equal(uncertain.details.structuredContent.createdPage, undefined);
+    assert.doesNotMatch(text(uncertain), /target-A|pageId=7/);
+    const stale = await pool.execute(
+      'host-root',
+      'new_page',
+      {
+        url: 'https://example.test',
+        browserGeneration: 'stale',
+      },
+      callContext(),
+    );
+    assert.equal(stale.details.structuredContent.createdPage, undefined);
+    assert.equal(
+      stale.details.structuredContent.errorCode,
+      'BROWSER_GENERATION_MISMATCH',
+    );
+  } finally {
+    await pool.close();
+    await f.close();
+  }
+});
+
 for (const code of ['STATE_CORRUPT', 'STATE_UNSAFE']) {
   test(`real bootstrap and ToolHandler preserve ${code} through the pool without dispatch`, async () => {
     const f = await fixture();

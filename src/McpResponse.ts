@@ -199,8 +199,19 @@ export class McpResponse implements Response {
     this.#config = config;
   }
 
-  protected get createdPage(): {id: number; targetId: string} | undefined {
+  get createdPage(): {id: number; targetId: string} | undefined {
     return this.#createdPage;
+  }
+
+  get reconnected(): boolean {
+    return this.#reconnectNotice;
+  }
+
+  get createdPageDescription(): string | undefined {
+    if (!this.#createdPage || this.#reconnectNotice) {
+      return undefined;
+    }
+    return `Created page: pageId=${this.#createdPage.id} targetId=${this.#createdPage.targetId}`;
   }
 
   setCreatedPage(page: ContextPage): void {
@@ -354,6 +365,9 @@ export class McpResponse implements Response {
   setError(error: unknown, stage = 'execution'): void {
     this.#diagnostic = formatToolDiagnostic(error, stage);
     this.#error = new Error(this.#diagnostic.message);
+    if (this.createdPageDescription) {
+      this.appendResponseLine(this.createdPageDescription);
+    }
     const code = getToolErrorCode(error);
     if (code) {
       markToolError(this.#error, code);

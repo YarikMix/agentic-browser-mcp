@@ -687,6 +687,8 @@ export class ToolHandler {
           diagnostic: response.diagnostic,
           errorMessage: response.diagnostic.message,
           ...(response.errorCode ? {errorCode: response.errorCode} : {}),
+          ...(response.createdPage ? {createdPage: response.createdPage} : {}),
+          ...(response.reconnected ? {reconnected: true} : {}),
         };
       }
       return result;
@@ -700,11 +702,22 @@ export class ToolHandler {
         const diagnostic = response.diagnostic;
         const code = response.errorCode;
         return {
-          content: [{type: 'text', text: diagnostic.message}],
+          content: [
+            {
+              type: 'text',
+              text: [response.createdPageDescription, diagnostic.message]
+                .filter(Boolean)
+                .join('\n'),
+            },
+          ],
           structuredContent: {
             errorMessage: diagnostic.message,
             diagnostic,
             ...(code ? {errorCode: code} : {}),
+            ...(response.createdPage
+              ? {createdPage: response.createdPage}
+              : {}),
+            ...(response.reconnected ? {reconnected: true} : {}),
           },
           isError: true,
         };

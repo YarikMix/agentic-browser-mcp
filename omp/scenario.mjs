@@ -534,6 +534,15 @@ export async function runScenario(tools, input) {
       stop('blocked', 'BROWSER_GENERATION_MISMATCH');
     }
     if (value.error || data.errorCode !== undefined) {
+      if (data.errorCode === 'BROWSER_CALL_UNCERTAIN') {
+        stop('uncertain', 'CALL_OUTCOME_UNKNOWN');
+      }
+      if (name === 'new_page' && pageRef(data.createdPage)) {
+        report.page = {
+          id: data.createdPage.id,
+          targetId: data.createdPage.targetId,
+        };
+      }
       if (name === 'wait_for' && data.errorCode === 'WAIT_TIMEOUT') {
         stop('failed', 'WAIT_TIMEOUT', true);
       }
@@ -550,9 +559,6 @@ export async function runScenario(tools, input) {
           (name === 'click' && data.errorCode === 'INTERACTION_OBSCURED'))
       ) {
         stop('blocked', data.errorCode);
-      }
-      if (data.errorCode === 'BROWSER_CALL_UNCERTAIN') {
-        stop('uncertain', 'CALL_OUTCOME_UNKNOWN');
       }
       stop('blocked', 'TOOL_REJECTED');
     }
