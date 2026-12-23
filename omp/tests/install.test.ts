@@ -281,6 +281,241 @@ async function retentionFixture(webMcpProfile = true) {
   }
 }
 
+// Исполняем настоящий runner, заменяя только внешние процессы и MCP-транспорт.
+// Ошибочная ветка запуска браузера падает в памяти, а не открывает окно.
+async function acceptanceFixture(
+  args: string[],
+  tools: object[] = [],
+  identity = {},
+) {
+  const output: string[] = [];
+  const effects: string[] = [];
+  const fakeProcess = {
+    argv: ['node', 'probe', ...args],
+    env: {},
+    platform: 'darwin',
+    execPath: process.execPath,
+    exitCode: 0,
+    once() {},
+    stdout: {
+      write(value: string, callback: () => void) {
+        output.push(value);
+        callback();
+      },
+    },
+  };
+  class Transport {
+    stderr = {resume() {}};
+    async close() {}
+  }
+  class ProbeClient {
+    async connect() {}
+    async close() {}
+    async listTools() {
+      return {tools};
+    }
+    async callTool() {
+      return {content: [], structuredContent: identity};
+    }
+  }
+  const forbid = (effect: string) => {
+    effects.push(effect);
+    throw new Error(`Forbidden acceptance side effect: ${effect}`);
+  };
+  const file = path.join(
+    workspace,
+    'marketplace/background-popup-focus-check.mjs',
+  );
+  const source = (await fs.readFile(file, 'utf8'))
+    .replace(/^#![^\n]*\n/, '')
+    .replace(/^import (.+) from '([^']+)';$/gm, (_line, binding, specifier) => {
+      const value = binding.startsWith('{') ? binding : `{default: ${binding}}`;
+      return `const ${value} = await dependency(${JSON.stringify(specifier)});`;
+    })
+    .replaceAll('import.meta.dirname', JSON.stringify(path.dirname(file)))
+    .replaceAll('import.meta.url', JSON.stringify(pathToFileURL(file).href));
+  const dependency = async (specifier: string) => {
+    if (specifier === '@modelcontextprotocol/client') {
+      return {Client: ProbeClient};
+    }
+    if (specifier === '@modelcontextprotocol/client/stdio') {
+      return {StdioClientTransport: Transport};
+    }
+    if (specifier === 'puppeteer') {
+      return {default: {launch: () => forbid('Chrome')}};
+    }
+    if (specifier === 'node:child_process') {
+      return {spawn: () => forbid('process')};
+    }
+    if (specifier === 'node:console') {
+      return {log: (value: string) => output.push(value)};
+    }
+    const resolved = specifier.startsWith('.')
+      ? new URL(specifier, pathToFileURL(file)).href
+      : specifier;
+    return await import(resolved);
+  };
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  await new AsyncFunction('dependency', 'process', 'console', source)(
+    dependency,
+    fakeProcess,
+    {
+      error: (value: string) => output.push(value),
+      warn: (value: string) => output.push(value),
+    },
+  );
+  return {exitCode: fakeProcess.exitCode, output: output.join('\n'), effects};
+}
+
+test('switch acceptance refuses legacy packages without launching or changing installation', async () => {
+  const f = await installation();
+  try {
+    const before = await snapshot(f.root);
+    const result = await acceptanceFixture([
+      '--switch-tab',
+      '--schema-only',
+      '--plugin-dir',
+      f.plugin,
+    ]);
+    assert.equal(result.exitCode, 1);
+    assert.deepEqual(result.effects, []);
+    assert.match(result.output, /tab-switch|Tab switch/);
+    assert.doesNotMatch(result.output, /PASS/);
+    assert.deepEqual(await snapshot(f.root), before);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('switch acceptance validates shipped assets and both tools before admitting schema', async () => {
+  const f = await installation();
+  try {
+    const extension = path.join(f.plugin, 'tab-switch-extension');
+    await fs.cp(
+      path.join(workspace, 'plugins/chrome-devtools/tab-switch-extension'),
+      extension,
+      {recursive: true},
+    );
+    const identity = {
+      upstreamVersion: '1.11.0',
+      pluginVersion: '1.11.0-y.1234567',
+      sourceCommit: '1234567890abcdef1234567890abcdef12345678',
+      buildKind: 'release',
+    };
+    const tools = [
+      {
+        name: 'open_tab_pair',
+        inputSchema: {
+          properties: {firstUrl: {type: 'string'}, secondUrl: {type: 'string'}},
+          required: ['firstUrl', 'secondUrl'],
+        },
+      },
+      {
+        name: 'switch_tab',
+        inputSchema: {
+          properties: {
+            fromPageId: {type: 'integer'},
+            pageId: {type: 'integer'},
+          },
+          required: ['fromPageId', 'pageId'],
+        },
+      },
+    ];
+    const args = ['--switch-tab', '--schema-only', '--plugin-dir', f.plugin];
+    const before = await snapshot(f.root);
+    for (const catalog of [[], tools.slice(0, 1), tools.slice(1)]) {
+      const result = await acceptanceFixture(args, catalog, identity);
+      assert.equal(result.exitCode, 1);
+      assert.deepEqual(result.effects, []);
+      assert.doesNotMatch(result.output, /PASS/);
+    }
+    const good = await acceptanceFixture(args, tools, identity);
+    assert.equal(good.exitCode, 0, good.output);
+    assert.deepEqual(good.effects, []);
+    assert.match(good.output, /schema verified; no Chrome launched/);
+    const unattended = await acceptanceFixture(
+      ['--switch-tab', '--plugin-dir', f.plugin],
+      tools,
+      identity,
+    );
+    assert.equal(unattended.exitCode, 1);
+    assert.deepEqual(unattended.effects, []);
+    assert.match(unattended.output, /--checkpoints/);
+    const mismatch = await acceptanceFixture(args, tools, {
+      ...identity,
+      sourceCommit: 'f'.repeat(40),
+    });
+    assert.equal(mismatch.exitCode, 1);
+    assert.deepEqual(mismatch.effects, []);
+    assert.deepEqual(await snapshot(f.root), before);
+    const manifest = path.join(extension, 'manifest.json');
+    const original = await fs.readFile(manifest, 'utf8');
+    await fs.writeFile(
+      manifest,
+      JSON.stringify({...JSON.parse(original), permissions: ['tabs']}),
+    );
+    const unsafe = await acceptanceFixture(args, tools, identity);
+    assert.equal(unsafe.exitCode, 1);
+    assert.deepEqual(unsafe.effects, []);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('new acceptance arguments cannot fall through to legacy launch modes', async () => {
+  for (const args of [
+    ['--plugin-dir', '/not/a/package'],
+    ['--switch-tab'],
+    ['--switch-tab', '--plugin-dir', 'relative'],
+    ['--switch-tab', '--bridge-only', '--plugin-dir', '/not/a/package'],
+    ['--bridge-only', '--schema-only'],
+    ['--plugin-dir=/not/a/package'],
+    ['--switch-tab=true'],
+    ['--bridge-only=true'],
+  ]) {
+    const result = await acceptanceFixture(args);
+    assert.equal(result.exitCode, 1);
+    assert.deepEqual(result.effects, []);
+    assert.doesNotMatch(result.output, /PASS/);
+  }
+});
+
+test('tab-switch staging preserves exact assets and the retained rollback release', async () => {
+  const f = await installerFixture();
+  const candidate = await installation('release', '1.18.0-y.1234567');
+  try {
+    const extension = path.join(candidate.plugin, 'tab-switch-extension');
+    await fs.cp(
+      path.join(workspace, 'plugins/chrome-devtools/tab-switch-extension'),
+      extension,
+      {recursive: true},
+    );
+    const assets = await snapshot(extension);
+    const previous = await snapshot(f.prior.directory);
+    const staged = await f.store.stage(candidate.plugin, 'release');
+    assert.notEqual(staged.directory, candidate.plugin);
+    assert.deepEqual(
+      await snapshot(path.join(staged.directory, 'tab-switch-extension')),
+      assets,
+    );
+    assert.equal((await f.store.readCurrent())?.releaseId, f.prior.releaseId);
+    assert.deepEqual(await snapshot(f.prior.directory), previous);
+    const published = await f.store.publish(staged);
+    await f.store.activate(published, f.prior.releaseId);
+    assert.deepEqual(
+      await snapshot(path.join(published.directory, 'tab-switch-extension')),
+      assets,
+    );
+    await f.store.activate(f.prior, published.releaseId);
+    assert.equal((await f.store.readCurrent())?.releaseId, f.prior.releaseId);
+    assert.deepEqual(await snapshot(f.prior.directory), previous);
+    assert.deepEqual(await snapshot(extension), assets);
+  } finally {
+    await candidate.cleanup();
+    await f.cleanup();
+  }
+});
+
 async function installedCatalog() {
   const names = (await fs.readdir(state)).filter(name =>
     /^omp-tools-[a-f0-9]{64}\.json$/.test(name),

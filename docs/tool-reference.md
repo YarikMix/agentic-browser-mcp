@@ -13,13 +13,15 @@
   - [`type_text`](#type_text)
   - [`upload_file`](#upload_file)
   - [`click_at`](#click_at)
-- **[Navigation automation](#navigation-automation)** (8 tools)
+- **[Navigation automation](#navigation-automation)** (10 tools)
   - [`close_page`](#close_page)
   - [`list_pages`](#list_pages)
   - [`manage_page_ownership`](#manage_page_ownership)
   - [`navigate_page`](#navigate_page)
   - [`new_page`](#new_page)
+  - [`open_tab_pair`](#open_tab_pair)
   - [`select_page`](#select_page)
+  - [`switch_tab`](#switch_tab)
   - [`tab_session`](#tab_session)
   - [`wait_for`](#wait_for)
 - **[Emulation](#emulation)** (2 tools)
@@ -284,6 +286,17 @@
 
 ---
 
+### `open_tab_pair`
+
+**Description:** Open two owned pages in a new inactive window of Chrome Beta on macOS. The first page is active inside that window and selected for MCP. Requires a compatible opt-in tab bridge, a standard full session and bringPagesToFront=false. Returns tabPair coordinates, not login verification. On uncertain failure inspect surviving pages; do not retry automatically.
+
+**Parameters:**
+
+- **firstUrl** (string) **(required)**: First absolute HTTP(S) URL without credentials.
+- **secondUrl** (string) **(required)**: Second absolute HTTP(S) URL without credentials; may equal firstUrl.
+
+---
+
 ### `select_page`
 
 **Description:** Select a page as a context for future tool calls.
@@ -292,6 +305,17 @@
 
 - **pageId** (number) **(required)**: The ID of the page to select. Call [`list_pages`](#list_pages) to get available pages.
 - **bringToFront** (boolean) _(optional)_: Whether to focus the page and bring it to the top.
+
+---
+
+### `switch_tab`
+
+**Description:** Switch between the two pages of an owned tab pair without activating its window or reloading. Requires a fresh [`list_pages`](#list_pages) admission, Chrome Beta on macOS, a compatible opt-in bridge, a standard full session and bringPagesToFront=false. Returns tabSwitch only after trusted visibility changes in both documents. Uncertain failure invalidates the pair; do not retry activation automatically.
+
+**Parameters:**
+
+- **fromPageId** (integer) **(required)**: Explicit currently active page ID of the owned pair.
+- **pageId** (integer) **(required)**: Explicit different destination page ID of the same owned pair.
 
 ---
 

@@ -53,6 +53,8 @@ import type {
 } from './processors/HeapSnapshotManager.js';
 import type {TraceResult} from './processors/PerformanceTrace.js';
 import type {TabOwnershipContext} from './TabOwnershipContext.js';
+import {TabPairs} from './TabPairs.js';
+import {TabSwitchBridge} from './TabSwitchBridge.js';
 import {
   Locator,
   type Browser,
@@ -82,6 +84,8 @@ import {
   type PageOwnershipView,
   type DevToolsData,
   type SupportedExtensions,
+  type TabPairReceipt,
+  type TabSwitchReceipt,
 } from './tools/ToolDefinition.js';
 import type {Logger} from './types.js';
 import {validateCapturedPopupUrl} from './utils/backgroundPopup.js';
@@ -112,6 +116,10 @@ export interface McpContextOptions {
   // Returns the browser to use. Called by ensureBrowser(), so the browser
   // connection is only established once a tool needs it.
   getBrowser: (deadline?: number, signal?: AbortSignal) => Promise<Browser>;
+  assertTabPairBrowser?: (
+    browser: Browser,
+    signal: AbortSignal,
+  ) => Promise<void>;
 }
 
 interface OptionGate {
@@ -231,6 +239,9 @@ export class McpContext implements Context, BrowserlessContext {
   #workers = new Map<Target, McpWorker>();
 
   #mcpPages = new Map<Target, McpPage>();
+  #nativePairPages = new Map<Target, McpPage>();
+  #pendingPairPages = new Set<Target>();
+  #tabPairs?: TabPairs;
   /**
    * Queue for the browser-wide state (page list, selected page, trace
    * state). Every page queue is a child of it, so a task on it waits for
@@ -314,6 +325,9 @@ export class McpContext implements Context, BrowserlessContext {
 
   #allMcpPages(): Set<McpPage> {
     const pages = new Set(this.#mcpPages.values());
+    for (const page of this.#nativePairPages.values()) {
+      pages.add(page);
+    }
     if (this.#selectedPage) {
       pages.add(this.#selectedPage);
     }
@@ -518,6 +532,8 @@ export class McpContext implements Context, BrowserlessContext {
   }
 
   #resetBrowserState(): void {
+    this.#tabPairs?.dispose();
+    this.#tabPairs = undefined;
     this.#listedBrowser = undefined;
     this.#browser?.off('targetcreated', this.#onTargetCreated);
     this.#browser?.off('targetdestroyed', this.#onTargetDestroyed);
@@ -528,6 +544,8 @@ export class McpContext implements Context, BrowserlessContext {
       this.#disposeMcpPage(mcpPage);
     }
     this.#mcpPages.clear();
+    this.#nativePairPages.clear();
+    this.#pendingPairPages.clear();
     this.#workers.clear();
     // Isolated contexts are intentionally not closed here.
     // Either the entire browser will be closed or we disconnect
@@ -579,6 +597,7 @@ export class McpContext implements Context, BrowserlessContext {
     try {
       const mcpPage =
         this.#mcpPages.get(target) ??
+        this.#nativePairPages.get(target) ??
         (this.#selectedPage?.target === target
           ? this.#selectedPage
           : undefined);
@@ -594,6 +613,8 @@ export class McpContext implements Context, BrowserlessContext {
   };
 
   #onDisconnected = (): void => {
+    this.#tabPairs?.dispose();
+    this.#tabPairs = undefined;
     void this.disposeNetworkOverrides().catch(() => {
       this.logger?.('Failed to dispose network overrides after disconnect');
     });
@@ -751,6 +772,88 @@ export class McpContext implements Context, BrowserlessContext {
       await this.createPagesSnapshot();
       return mcpPage;
     });
+  }
+
+  async #assertTabPairBrowser(
+    browser: Browser,
+    signal: AbortSignal,
+  ): Promise<void> {
+    if (!this.#options.assertTabPairBrowser) {
+      throw new Error('Tab pair browser identity verification is unavailable.');
+    }
+    await this.#options.assertTabPairBrowser(browser, signal);
+    signal.throwIfAborted();
+    if (this.#disposed || this.#browser !== browser || !browser.connected) {
+      throw new Error('Tab pair browser changed during identity verification.');
+    }
+  }
+
+  async #getTabPairs(signal: AbortSignal): Promise<TabPairs> {
+    if (!this.#tabPairs) {
+      const browser = this.browser;
+      await this.#assertTabPairBrowser(browser, signal);
+      if (this.#tabPairs) {
+        return this.#tabPairs;
+      }
+      this.#tabPairs = new TabPairs({
+        assertEligible: signal => this.#assertTabPairBrowser(browser, signal),
+        browser,
+        ownership: this.#options.tabOwnership,
+        config: this.#config,
+        bridge: new TabSwitchBridge(browser),
+        createPage: target => {
+          if (
+            this.#mcpPages.has(target) ||
+            this.#nativePairPages.has(target) ||
+            this.#selectedPage?.target === target
+          ) {
+            throw new Error('Tab pair cannot reuse an existing page wrapper');
+          }
+          const page = new McpPage(target, nextPageId++, {
+            config: this.#config,
+            locatorClass: this.#locatorClass,
+            navigationTimeout: this.#options.navigationTimeout,
+            nativeVisibility: true,
+          });
+          this.#nativePairPages.set(target, page);
+          this.#pendingPairPages.add(target);
+          return page;
+        },
+        isCurrent: page =>
+          !this.#disposed &&
+          this.#browser === browser &&
+          (this.#nativePairPages.get(page.target) === page ||
+            this.#mcpPages.get(page.target) === page),
+        publish: page => {
+          if (this.#isVisiblePage(page.target.type(), page.url())) {
+            this.#mcpPages.set(page.target, page);
+          }
+        },
+        finishCreation: page => {
+          this.#pendingPairPages.delete(page.target);
+          if (page.isClosed()) {
+            this.#nativePairPages.delete(page.target);
+          }
+        },
+        select: page => this.selectPage(page),
+        isVisible: info => this.#isVisiblePage(info.type, info.url),
+      });
+    }
+    return this.#tabPairs;
+  }
+
+  async openTabPair(
+    input: {firstUrl: string; secondUrl: string},
+    signal: AbortSignal,
+  ): Promise<TabPairReceipt> {
+    return await (await this.#getTabPairs(signal)).open(input, signal);
+  }
+
+  async switchTab(
+    input: {fromPageId: number; pageId: number},
+    signal: AbortSignal,
+  ): Promise<TabSwitchReceipt> {
+    return await (await this.#getTabPairs(signal)).switch(input, signal);
   }
 
   async openBackgroundPopup(
@@ -1260,6 +1363,9 @@ export class McpContext implements Context, BrowserlessContext {
   }
 
   #disposeMcpPage(mcpPage: McpPage): void {
+    this.#tabPairs?.invalidate(mcpPage);
+    this.#nativePairPages.delete(mcpPage.target);
+    this.#pendingPairPages.delete(mcpPage.target);
     mcpPage.dispose();
     this.#pageTaskQueues
       .get(mcpPage.id)
@@ -1405,6 +1511,7 @@ export class McpContext implements Context, BrowserlessContext {
   #createMcpPage(target: Target): McpPage {
     let mcpPage =
       this.#mcpPages.get(target) ??
+      this.#nativePairPages.get(target) ??
       (this.#selectedPage?.target === target ? this.#selectedPage : undefined);
     if (!mcpPage) {
       mcpPage = new McpPage(target, nextPageId++, {
@@ -1499,7 +1606,7 @@ export class McpContext implements Context, BrowserlessContext {
   }
 
   #isPageTarget(target: Target): boolean {
-    if (target.subtype()) {
+    if (this.#pendingPairPages.has(target) || target.subtype()) {
       return false;
     }
     const existingMcpPage =

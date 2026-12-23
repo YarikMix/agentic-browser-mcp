@@ -46,6 +46,7 @@ import {mockNetwork, listNetworkRequests} from '../src/tools/network.js';
 import {
   managePageOwnership,
   newPage,
+  openTabPair,
   selectPage,
   tabSession,
 } from '../src/tools/pages.js';
@@ -1396,6 +1397,27 @@ describe('ToolHandler', () => {
       resumeToken: 'resume-secret-marker',
       transferToken: 'transfer-secret-marker',
     });
+  });
+
+  it('rejects a disabled pair capability before context creation effects', async () => {
+    const config = createMockServerConfig({
+      javascriptEvaluation: false,
+      bringPagesToFront: false,
+    });
+    const context = createMockMcpContext();
+    const handler = new ToolHandler(
+      openTabPair(config.resolved),
+      config,
+      async () => context,
+      sinon.spy(),
+    );
+    const result = await handler.handle({
+      firstUrl: 'https://example.test/a',
+      secondUrl: 'https://example.test/b',
+    });
+    assert.equal(result.isError, true);
+    sinon.assert.notCalled(context.openTabPair);
+    sinon.assert.notCalled(context.ensureBrowser);
   });
 
   for (const name of ['tab_session', 'manage_page_ownership']) {

@@ -138,6 +138,10 @@ for (const file of new Set([...trackedFiles, ...newSources])) {
       'LICENSE-APACHE',
       'README.md',
       'plugins/chrome-devtools/bin/run.sh',
+      'plugins/chrome-devtools/tab-switch-extension/manifest.json',
+      'plugins/chrome-devtools/tab-switch-extension/control.html',
+      'plugins/chrome-devtools/tab-switch-extension/control.js',
+      'plugins/chrome-devtools/tab-switch-extension/marker.html',
     ].includes(file)
   ) {
     continue;

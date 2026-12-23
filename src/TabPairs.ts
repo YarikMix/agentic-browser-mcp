@@ -1,0 +1,886 @@
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+import {readBrowserTargetSnapshot} from './BrowserTargetSnapshot.js';
+import type {ReadonlyServerConfig} from './config/ServerConfig.js';
+import type {McpPage} from './McpPage.js';
+import type {TabOwnershipContext} from './TabOwnershipContext.js';
+import {
+  TabSwitchBridgeError,
+  type NativePair,
+  type TabSwitchBridge,
+} from './TabSwitchBridge.js';
+import {
+  observeTabVisibility,
+  type TabVisibilityObservation,
+} from './TabVisibility.js';
+import type {Browser, Frame, Protocol, Target} from './third_party/browser.js';
+import {
+  TabOperationError,
+  type TabPairReceipt,
+  type TabSwitchReceipt,
+  CLOSE_PAGE_ERROR,
+} from './tools/ToolDefinition.js';
+import {validateNetworkUrl} from './utils/network.js';
+import {TAB_SWITCH_MARKER_URL} from './utils/tabSwitchOrigin.js';
+import {validateUrl} from './utils/url.js';
+
+interface Member {
+  page: McpPage;
+  marker: Protocol.Page.Frame;
+  revision?: string;
+  navigationStarted: boolean;
+  closeStarted: boolean;
+  closed: boolean;
+}
+
+interface Pair {
+  native: NativePair;
+  first: Member;
+  second: Member;
+  origins: readonly [string, string];
+  activePageId: number;
+}
+
+interface TabPairsOptions {
+  browser: Browser;
+  assertEligible(signal: AbortSignal): Promise<void>;
+  ownership: TabOwnershipContext;
+  config: ReadonlyServerConfig;
+  bridge: TabSwitchBridge;
+  createPage(target: Target): McpPage;
+  isCurrent(page: McpPage): boolean;
+  publish(page: McpPage): void;
+  finishCreation(page: McpPage): void;
+  select(page: McpPage): void;
+  isVisible(info: Protocol.Target.TargetInfo): boolean;
+}
+
+export class TabPairs {
+  readonly #options: TabPairsOptions;
+  readonly #pairs = new Map<number, Pair>();
+  readonly #operations = new Set<AbortController>();
+  #tail: Promise<void> = Promise.resolve();
+  #disposed = false;
+
+  constructor(options: TabPairsOptions) {
+    this.#options = options;
+  }
+
+  async #run<T>(
+    signal: AbortSignal,
+    action: (signal: AbortSignal) => Promise<T>,
+  ): Promise<T> {
+    const previous = this.#tail;
+    const finished = Promise.withResolvers<void>();
+    this.#tail = finished.promise;
+    await previous;
+    const controller = new AbortController();
+    const abort = (): void => controller.abort(signal.reason);
+    signal.addEventListener('abort', abort, {once: true});
+    this.#operations.add(controller);
+    try {
+      signal.throwIfAborted();
+      if (this.#disposed) {
+        throw new Error('Tab pair context is disposed');
+      }
+      await this.#options.assertEligible(controller.signal);
+      controller.signal.throwIfAborted();
+      return await action(controller.signal);
+    } finally {
+      signal.removeEventListener('abort', abort);
+      this.#operations.delete(controller);
+      finished.resolve();
+    }
+  }
+
+  async #live(
+    members: readonly Member[],
+    signal: AbortSignal,
+  ): Promise<Protocol.Target.TargetInfo[]> {
+    signal.throwIfAborted();
+    const browser = this.#options.browser;
+    const targets = await readBrowserTargetSnapshot(browser);
+    signal.throwIfAborted();
+    for (const member of members) {
+      const page = member.page;
+      const matches = targets.filter(
+        info =>
+          info.targetId === page.targetId &&
+          info.type === 'page' &&
+          !info.subtype,
+      );
+      if (
+        this.#disposed ||
+        !browser.connected ||
+        page.isClosed() ||
+        !this.#options.isCurrent(page) ||
+        page.target.browser() !== browser ||
+        !browser.targets().includes(page.target) ||
+        matches.length !== 1
+      ) {
+        throw new Error('A tab pair target or browser identity changed');
+      }
+      page.throwIfDialogOpen();
+    }
+    return targets;
+  }
+
+  async #survivingIds(members: readonly Member[]): Promise<number[]> {
+    const browser = this.#options.browser;
+    if (this.#disposed || !browser.connected) {
+      return [];
+    }
+    const targets = await readBrowserTargetSnapshot(browser);
+    return members
+      .filter(
+        member =>
+          member.navigationStarted &&
+          !member.closed &&
+          !member.page.isClosed() &&
+          this.#options.isCurrent(member.page) &&
+          browser.targets().includes(member.page.target) &&
+          targets.some(
+            info =>
+              info.targetId === member.page.targetId &&
+              this.#options.isVisible(info),
+          ),
+      )
+      .map(member => member.page.id);
+  }
+
+  async #document(page: McpPage): Promise<Protocol.Page.Frame> {
+    const session = await page.pptrPage.createCDPSession();
+    try {
+      const {frameTree} = await session.send('Page.getFrameTree', undefined, {
+        timeout: 1000,
+      });
+      if (!frameTree.frame.loaderId) {
+        throw new Error('Tab pair document identity is unavailable');
+      }
+      return frameTree.frame;
+    } finally {
+      await session.detach();
+    }
+  }
+
+  #watchDocuments(
+    members: readonly Member[],
+    onInvalid: (error: Error) => void,
+  ): () => void {
+    const onNavigation = (frame: Frame): void => {
+      if (members.some(member => member.page.pptrPage.mainFrame() === frame)) {
+        onInvalid(new Error('Tab pair document changed during operation'));
+      }
+    };
+    const onClose = (): void =>
+      onInvalid(new Error('Tab pair target closed during operation'));
+    for (const member of members) {
+      member.page.pptrPage.on('framenavigatednewdocument', onNavigation);
+      member.page.pptrPage.on('close', onClose);
+    }
+    return () => {
+      for (const member of members) {
+        member.page.pptrPage.off('framenavigatednewdocument', onNavigation);
+        member.page.pptrPage.off('close', onClose);
+      }
+    };
+  }
+
+  async #checkDocuments(
+    members: readonly Member[],
+    originals: readonly Protocol.Page.Frame[],
+    signal: AbortSignal,
+  ): Promise<void> {
+    for (const [index, member] of members.entries()) {
+      signal.throwIfAborted();
+      const current = await this.#document(member.page);
+      signal.throwIfAborted();
+      if (
+        current.id !== originals[index].id ||
+        current.loaderId !== originals[index].loaderId
+      ) {
+        throw new Error('Tab pair document changed during switching');
+      }
+    }
+  }
+
+  async #assertMarker(member: Member): Promise<void> {
+    const frame = await this.#document(member.page);
+    if (
+      frame.id !== member.marker.id ||
+      frame.loaderId !== member.marker.loaderId ||
+      frame.url !== member.marker.url ||
+      member.page.url() !== member.marker.url
+    ) {
+      throw new Error('The original tab pair marker document changed');
+    }
+  }
+
+  #checkRevisions(
+    members: readonly Member[],
+    revisions: readonly [string, string],
+  ): void {
+    if (
+      members[0]?.revision !== revisions[0] ||
+      members[1]?.revision !== revisions[1]
+    ) {
+      throw new Error('Tab pair ownership revision changed');
+    }
+  }
+
+  async #checkOrigins(
+    members: readonly Member[],
+    origins: readonly string[],
+    signal: AbortSignal,
+  ): Promise<void> {
+    const targets = await this.#live(members, signal);
+    for (const [index, member] of members.entries()) {
+      const info = targets.find(info => info.targetId === member.page.targetId);
+      if (
+        !info ||
+        new URL(info.url).origin !== origins[index] ||
+        new URL(member.page.url()).origin !== origins[index]
+      ) {
+        throw new Error('Tab pair origin changed');
+      }
+      this.#validateUrl(new URL(info.url));
+    }
+  }
+
+  #validateUrl(url: URL): void {
+    if (
+      (url.protocol !== 'https:' && url.protocol !== 'http:') ||
+      url.username ||
+      url.password
+    ) {
+      throw new Error(
+        'Tab pair URLs must be absolute http(s) URLs without credentials',
+      );
+    }
+    const {javascriptEvaluation, categoryExtensions, fileNavigations} =
+      this.#options.config.resolved;
+    validateUrl(url.href, {
+      javascriptEvaluation,
+      categoryExtensions,
+      fileNavigations,
+    });
+    validateNetworkUrl(url, this.#options.config.resolved);
+  }
+
+  async #disposeObservations(
+    observations: readonly TabVisibilityObservation[],
+    errors: unknown[],
+  ): Promise<void> {
+    for (const observation of observations) {
+      try {
+        await observation.dispose();
+      } catch (error) {
+        errors.push(error);
+      }
+    }
+  }
+
+  async #cleanupMarker(
+    member: Member,
+    members: readonly Member[],
+  ): Promise<void> {
+    await this.#options.ownership.withCloseGate(async () => {
+      const targets = await this.#live([member], new AbortController().signal);
+      await this.#assertMarker(member);
+      const closable = targets.filter(
+        info =>
+          this.#options.isVisible(info) ||
+          members.some(
+            candidate =>
+              !candidate.closed &&
+              !candidate.navigationStarted &&
+              info.targetId === candidate.page.targetId &&
+              info.url === candidate.marker.url,
+          ),
+      );
+      if (closable.length <= 1) {
+        throw new Error(CLOSE_PAGE_ERROR);
+      }
+      member.closeStarted = true;
+      await member.page.close();
+      member.closed = true;
+      if (member.revision) {
+        await this.#options.ownership.forgetClosedLocked(member.page.targetId);
+      }
+    });
+  }
+
+  async open(
+    input: {firstUrl: string; secondUrl: string},
+    signal: AbortSignal,
+  ): Promise<TabPairReceipt> {
+    const urls: readonly [URL, URL] = [
+      new URL(input.firstUrl),
+      new URL(input.secondUrl),
+    ];
+    for (const url of urls) {
+      this.#validateUrl(url);
+    }
+    return await this.#run(signal, operationSignal =>
+      this.#options.ownership.withActiveSession(async () => {
+        const members: Member[] = [];
+        let effectPossible = false;
+        let cleanupAttempted = false;
+        const cleanupErrors: unknown[] = [];
+        let survivingPageIds: number[] = [];
+        const cleanup = async (): Promise<void> => {
+          cleanupAttempted = true;
+          for (let index = members.length - 1; index >= 0; index--) {
+            const member = members[index];
+            if (
+              !member.navigationStarted &&
+              !member.closeStarted &&
+              !member.closed
+            ) {
+              try {
+                await this.#cleanupMarker(member, members);
+              } catch (error) {
+                cleanupErrors.push(error);
+              }
+            }
+          }
+        };
+        try {
+          operationSignal.throwIfAborted();
+          return await this.#options.bridge.withObservation(
+            operationSignal,
+            async () => {
+              const native =
+                await this.#options.bridge.createPair(operationSignal);
+              effectPossible = true;
+              const infos = await readBrowserTargetSnapshot(
+                this.#options.browser,
+              );
+              for (const nativeMember of [native.first, native.second]) {
+                const info = infos.find(
+                  info =>
+                    info.targetId === nativeMember.targetId &&
+                    info.type === 'page' &&
+                    !info.subtype,
+                );
+                const targets = this.#options.browser
+                  .targets()
+                  .filter(
+                    target =>
+                      '_targetId' in target &&
+                      target._targetId === nativeMember.targetId,
+                  );
+                const [target] = targets;
+                if (
+                  !info ||
+                  !target ||
+                  targets.length !== 1 ||
+                  !info.url.startsWith(`${TAB_SWITCH_MARKER_URL}#`)
+                ) {
+                  throw new Error('The bound marker target is unavailable');
+                }
+                const page = this.#options.createPage(target);
+                if (
+                  !page.nativeVisibility ||
+                  page.targetId !== nativeMember.targetId
+                ) {
+                  throw new Error('Tab pair cannot reuse an emulated page');
+                }
+                await page.init({emulateFocus: false});
+                const marker = await this.#document(page);
+                if (marker.url !== info.url) {
+                  throw new Error('The bound marker document changed');
+                }
+                members.push({
+                  page,
+                  marker,
+                  navigationStarted: false,
+                  closeStarted: false,
+                  closed: false,
+                });
+              }
+              const [first, second] = members;
+              for (const member of members) {
+                member.revision = await this.#options.ownership.registerCreated(
+                  member.page.targetId,
+                  async () => {
+                    await this.#cleanupMarker(member, members);
+                  },
+                );
+              }
+              return await this.#options.ownership.withOwnedPair(
+                first.page.targetId,
+                second.page.targetId,
+                async revisions => {
+                  let revisionsVerified = false;
+                  let releaseDocuments: (() => void) | undefined;
+                  let documentError: Error | undefined;
+                  const checkDocumentError = (): void => {
+                    if (documentError) {
+                      throw documentError;
+                    }
+                  };
+                  try {
+                    this.#checkRevisions(members, revisions);
+                    revisionsVerified = true;
+                    await this.#live(members, operationSignal);
+                    await this.#options.bridge.verify(
+                      native,
+                      native.first.tabId,
+                      operationSignal,
+                    );
+                    for (const member of members) {
+                      await this.#assertMarker(member);
+                    }
+                    const [firstUrl, secondUrl] = urls;
+                    operationSignal.throwIfAborted();
+                    first.navigationStarted = true;
+                    await first.page.pptrPage.goto(firstUrl.href, {
+                      timeout:
+                        first.page.pptrPage.getDefaultNavigationTimeout(),
+                    });
+                    await this.#checkOrigins(
+                      [first],
+                      [firstUrl.origin],
+                      operationSignal,
+                    );
+                    const firstDocument = await this.#document(first.page);
+                    await this.#assertMarker(second);
+                    await this.#options.bridge.verify(
+                      native,
+                      native.first.tabId,
+                      operationSignal,
+                    );
+                    operationSignal.throwIfAborted();
+                    second.navigationStarted = true;
+                    await second.page.pptrPage.goto(secondUrl.href, {
+                      timeout:
+                        second.page.pptrPage.getDefaultNavigationTimeout(),
+                    });
+                    const origins: readonly [string, string] = [
+                      firstUrl.origin,
+                      secondUrl.origin,
+                    ];
+                    await this.#checkOrigins(members, origins, operationSignal);
+                    const currentFirst = await this.#document(first.page);
+                    if (
+                      firstDocument.id !== currentFirst.id ||
+                      firstDocument.loaderId !== currentFirst.loaderId
+                    ) {
+                      throw new Error(
+                        'First tab pair document changed while opening the second',
+                      );
+                    }
+                    await this.#options.bridge.verify(
+                      native,
+                      native.first.tabId,
+                      operationSignal,
+                    );
+                    releaseDocuments = this.#watchDocuments(members, error => {
+                      documentError ??= error;
+                    });
+                    const documents = [
+                      firstDocument,
+                      await this.#document(second.page),
+                    ];
+                    const observations: TabVisibilityObservation[] = [];
+                    let visibilityFailed = false;
+                    try {
+                      observations.push(
+                        await observeTabVisibility(
+                          first.page.pptrPage,
+                          'visible',
+                          operationSignal,
+                        ),
+                      );
+                      observations.push(
+                        await observeTabVisibility(
+                          second.page.pptrPage,
+                          'hidden',
+                          operationSignal,
+                        ),
+                      );
+                      for (const observation of observations) {
+                        await observation.assertInitial();
+                      }
+                    } catch (cause) {
+                      visibilityFailed = true;
+                      throw cause;
+                    } finally {
+                      await this.#disposeObservations(
+                        observations,
+                        cleanupErrors,
+                      );
+                      if (!visibilityFailed && cleanupErrors.length) {
+                        throw new AggregateError(
+                          cleanupErrors,
+                          'Tab pair visibility cleanup failed',
+                        );
+                      }
+                    }
+                    checkDocumentError();
+                    await this.#checkOrigins(members, origins, operationSignal);
+                    await this.#checkDocuments(
+                      members,
+                      documents,
+                      operationSignal,
+                    );
+                    this.#checkRevisions(members, revisions);
+                    await this.#options.bridge.verify(
+                      native,
+                      native.first.tabId,
+                      operationSignal,
+                    );
+                    checkDocumentError();
+                    const pair: Pair = {
+                      native,
+                      first,
+                      second,
+                      origins,
+                      activePageId: first.page.id,
+                    };
+                    this.#pairs.set(first.page.id, pair);
+                    this.#pairs.set(second.page.id, pair);
+                    for (const member of members) {
+                      this.#options.publish(member.page);
+                    }
+                    this.#options.select(first.page);
+                    return {
+                      first: {id: first.page.id, targetId: first.page.targetId},
+                      second: {
+                        id: second.page.id,
+                        targetId: second.page.targetId,
+                      },
+                      activePageId: first.page.id,
+                    };
+                  } catch (error) {
+                    if (revisionsVerified) {
+                      await cleanup();
+                      try {
+                        survivingPageIds = await this.#survivingIds(members);
+                      } catch (diagnosticError) {
+                        cleanupErrors.push(diagnosticError);
+                      }
+                    }
+                    throw error;
+                  } finally {
+                    releaseDocuments?.();
+                  }
+                },
+              );
+            },
+          );
+        } catch (cause) {
+          for (const member of members) {
+            this.invalidate(member.page);
+          }
+          if (effectPossible && !survivingPageIds.length) {
+            try {
+              survivingPageIds = await this.#survivingIds(members);
+            } catch (error) {
+              cleanupErrors.push(error);
+            }
+          }
+          if (!cleanupAttempted) {
+            for (const member of members) {
+              if (
+                !member.closed &&
+                !member.closeStarted &&
+                !member.navigationStarted &&
+                !member.revision
+              ) {
+                try {
+                  await this.#options.ownership.withUnownedTab(
+                    member.page.targetId,
+                    () => this.#cleanupMarker(member, members),
+                  );
+                } catch (error) {
+                  cleanupErrors.push(error);
+                }
+              }
+            }
+          }
+          if (
+            !effectPossible &&
+            !(cause instanceof TabSwitchBridgeError && cause.effectPossible)
+          ) {
+            throw cause;
+          }
+          for (const member of members) {
+            if (survivingPageIds.includes(member.page.id)) {
+              this.#options.publish(member.page);
+            }
+          }
+          let missingMarkers = 2 - members.length;
+          if (members.length === 0 && cause instanceof TabSwitchBridgeError) {
+            missingMarkers = cause.unresolvedMarkers;
+          }
+          const unresolvedMarkers =
+            members.filter(
+              member =>
+                !member.closed &&
+                (!member.navigationStarted ||
+                  member.page.url().startsWith(TAB_SWITCH_MARKER_URL)),
+            ).length + missingMarkers;
+          throw new TabOperationError(
+            'Tab pair creation is uncertain; inspect surviving pages before retrying.',
+            {
+              cause,
+              survivingPageIds,
+              unresolvedMarkers,
+              cleanupErrors,
+            },
+          );
+        } finally {
+          for (const member of members) {
+            this.#options.finishCreation(member.page);
+          }
+        }
+      }),
+    );
+  }
+
+  async switch(
+    input: {fromPageId: number; pageId: number},
+    signal: AbortSignal,
+  ): Promise<TabSwitchReceipt> {
+    return await this.#run(signal, async operationSignal => {
+      const pair = this.#pairs.get(input.fromPageId);
+      if (
+        !Number.isSafeInteger(input.fromPageId) ||
+        input.fromPageId <= 0 ||
+        !Number.isSafeInteger(input.pageId) ||
+        input.pageId <= 0 ||
+        input.fromPageId === input.pageId ||
+        !pair ||
+        this.#pairs.get(input.pageId) !== pair ||
+        pair.activePageId !== input.fromPageId
+      ) {
+        throw new Error(
+          'Switch requires distinct explicit IDs of the same valid pair and its confirmed active source',
+        );
+      }
+      let sent = false;
+      let safeActivationRefusal = false;
+      const controller = new AbortController();
+      const abort = (): void => controller.abort(operationSignal.reason);
+      operationSignal.addEventListener('abort', abort, {once: true});
+      const timer = setTimeout(
+        () => controller.abort(new Error('Tab switch timed out after 5000ms')),
+        5000,
+      );
+      const observations: TabVisibilityObservation[] = [];
+      const cleanupErrors: unknown[] = [];
+      const members = [pair.first, pair.second];
+      const releaseDocuments = this.#watchDocuments(members, error =>
+        controller.abort(error),
+      );
+      let survivingPageIds: number[] = [];
+      try {
+        return await this.#options.bridge.withObservation(
+          controller.signal,
+          () =>
+            this.#options.ownership.withOwnedPair(
+              pair.first.page.targetId,
+              pair.second.page.targetId,
+              async revisions => {
+                const from =
+                  pair.first.page.id === input.fromPageId
+                    ? pair.first
+                    : pair.second;
+                const to = pair.first === from ? pair.second : pair.first;
+                const fromNative =
+                  pair.first === from ? pair.native.first : pair.native.second;
+                const toNative =
+                  pair.first === to ? pair.native.first : pair.native.second;
+                try {
+                  this.#checkRevisions(members, revisions);
+                  await this.#options.bridge.verify(
+                    pair.native,
+                    fromNative.tabId,
+                    controller.signal,
+                  );
+                  await this.#checkOrigins(
+                    members,
+                    pair.origins,
+                    controller.signal,
+                  );
+                  const documents = await Promise.all(
+                    members.map(member => this.#document(member.page)),
+                  );
+                  let failed = false;
+                  try {
+                    observations.push(
+                      await observeTabVisibility(
+                        from.page.pptrPage,
+                        'visible',
+                        controller.signal,
+                      ),
+                    );
+                    observations.push(
+                      await observeTabVisibility(
+                        to.page.pptrPage,
+                        'hidden',
+                        controller.signal,
+                      ),
+                    );
+                    await this.#checkOrigins(
+                      members,
+                      pair.origins,
+                      controller.signal,
+                    );
+                    await this.#checkDocuments(
+                      members,
+                      documents,
+                      controller.signal,
+                    );
+                    for (const observation of observations) {
+                      await observation.arm();
+                    }
+                    for (const observation of observations) {
+                      await observation.assertInitial();
+                    }
+                    const proofs = Promise.all(
+                      observations.map(observation => observation.confirm()),
+                    );
+                    void proofs.catch(error => controller.abort(error));
+                    controller.signal.throwIfAborted();
+                    sent = true;
+                    // Ждём завершения самого моста даже после abort: guard нельзя отпустить раньше мутации.
+                    try {
+                      await this.#options.bridge.activate(
+                        pair.native,
+                        fromNative.tabId,
+                        toNative.tabId,
+                        controller.signal,
+                      );
+                    } catch (cause) {
+                      safeActivationRefusal =
+                        cause instanceof TabSwitchBridgeError &&
+                        !cause.effectPossible;
+                      throw cause;
+                    }
+                    await proofs;
+                    await this.#checkOrigins(
+                      members,
+                      pair.origins,
+                      controller.signal,
+                    );
+                    await this.#options.bridge.verify(
+                      pair.native,
+                      toNative.tabId,
+                      controller.signal,
+                    );
+                    for (const observation of observations) {
+                      await observation.confirm();
+                    }
+                    controller.signal.throwIfAborted();
+                  } catch (cause) {
+                    failed = true;
+                    throw cause;
+                  } finally {
+                    await this.#disposeObservations(
+                      observations,
+                      cleanupErrors,
+                    );
+                    if (!failed && cleanupErrors.length) {
+                      throw new AggregateError(
+                        cleanupErrors,
+                        'Tab switch observer cleanup failed',
+                      );
+                    }
+                  }
+                  await this.#checkOrigins(
+                    members,
+                    pair.origins,
+                    controller.signal,
+                  );
+                  await this.#checkDocuments(
+                    members,
+                    documents,
+                    controller.signal,
+                  );
+                  this.#checkRevisions(members, revisions);
+                  if (
+                    this.#pairs.get(pair.first.page.id) !== pair ||
+                    this.#pairs.get(pair.second.page.id) !== pair ||
+                    pair.activePageId !== input.fromPageId
+                  ) {
+                    throw new Error(
+                      'Tab pair was invalidated during switching',
+                    );
+                  }
+                  await this.#options.bridge.verify(
+                    pair.native,
+                    toNative.tabId,
+                    controller.signal,
+                  );
+                  controller.signal.throwIfAborted();
+                  pair.activePageId = to.page.id;
+                  this.#options.select(to.page);
+                  return {
+                    fromPageId: from.page.id,
+                    activePageId: to.page.id,
+                    visibility: 'confirmed',
+                  };
+                } catch (cause) {
+                  if (sent) {
+                    try {
+                      survivingPageIds = await this.#survivingIds(members);
+                    } catch (diagnosticError) {
+                      cleanupErrors.push(diagnosticError);
+                    }
+                  }
+                  throw cause;
+                }
+              },
+            ),
+        );
+      } catch (cause) {
+        this.invalidate(pair.first.page);
+        if (sent && !survivingPageIds.length) {
+          try {
+            survivingPageIds = await this.#survivingIds(members);
+          } catch (error) {
+            cleanupErrors.push(error);
+          }
+        }
+        if (!sent || safeActivationRefusal) {
+          throw cause;
+        }
+        throw new TabOperationError(
+          'Tab switch is uncertain; the pair is invalid. Do not retry activation.',
+          {
+            cause,
+            survivingPageIds,
+            unresolvedMarkers: 0,
+            cleanupErrors,
+          },
+        );
+      } finally {
+        clearTimeout(timer);
+        operationSignal.removeEventListener('abort', abort);
+        releaseDocuments();
+      }
+    });
+  }
+
+  invalidate(page: McpPage): void {
+    const pair = this.#pairs.get(page.id);
+    if (pair) {
+      this.#pairs.delete(pair.first.page.id);
+      this.#pairs.delete(pair.second.page.id);
+    }
+  }
+
+  dispose(): void {
+    this.#disposed = true;
+    this.#pairs.clear();
+    for (const controller of this.#operations) {
+      controller.abort(new Error('Tab pair context disposed'));
+    }
+    this.#operations.clear();
+  }
+}

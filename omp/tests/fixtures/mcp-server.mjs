@@ -52,6 +52,14 @@ const tools = [
   }),
   tool('list_pages', {ownership: {enum: ['mine', 'all']}}),
   tool('new_page', {url: {type: 'string'}, timeout: {type: 'number'}}),
+  tool('open_tab_pair', {
+    firstUrl: {type: 'string'},
+    secondUrl: {type: 'string'},
+  }),
+  tool('switch_tab', {
+    fromPageId: {type: 'integer', minimum: 1},
+    pageId: {type: 'integer', minimum: 1},
+  }),
   tool('evaluate_script', {
     function: {type: 'string'},
     pageId: {type: 'integer'},

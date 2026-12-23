@@ -1012,6 +1012,28 @@ describe('McpPage', () => {
   });
 
   describe('focus emulation', () => {
+    it('never emulates a native pair through read, mutation or repeated init', async () => {
+      const pptrPage = createMockPuppeteerPage();
+      const mcpPage = new McpPage(
+        createMockPuppeteerTarget({page: pptrPage}),
+        1,
+        {
+          config: createMockServerConfig(),
+          locatorClass: Locator,
+          nativeVisibility: true,
+        },
+      );
+      try {
+        await mcpPage.init({emulateFocus: false});
+        await mcpPage.init({emulateFocus: true});
+        await mcpPage.init();
+        await mcpPage.settleFocusEmulation();
+        sinon.assert.notCalled(pptrPage.emulateFocusedPage);
+      } finally {
+        mcpPage.dispose();
+      }
+    });
+
     function createPage() {
       const pptrPage = createMockPuppeteerPage();
       pptrPage.emulateFocusedPage.resolves();

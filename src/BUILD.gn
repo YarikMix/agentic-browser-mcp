@@ -15,6 +15,8 @@ for_agents_module("core") {
     "McpWorker.ts",
     "NetworkOverrideManager.ts",
     "TabOwnershipContext.ts",
+    "TabSwitchBridge.ts",
+    "TabVisibility.ts",
     "buildInfo.ts",
     "serverInfo.ts",
   ]
@@ -34,6 +36,7 @@ for_agents_module("mcp_lib") {
     "McpContext.ts",
     "McpResponse.ts",
     "SlimMcpResponse.ts",
+    "TabPairs.ts",
     "ToolHandler.ts",
     "index.ts",
   ]

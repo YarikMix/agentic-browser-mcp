@@ -32,6 +32,7 @@ for_agents_module("utils") {
     "raceWithSignal.ts",
     "raceWithTimeout.ts",
     "resourceType.ts",
+    "tabSwitchOrigin.ts",
     "text.ts",
     "timeout.ts",
     "url.ts",

@@ -64,6 +64,7 @@ export {TOOL_CALL_TIMEOUT_MS};
 const plainPageReferenceTools: Record<string, true> = {
   evaluate_script: true,
   select_page: true,
+  switch_tab: true,
   close_page: true,
   manage_page_ownership: true,
   add_network_override: true,
@@ -688,6 +689,9 @@ export class ToolHandler {
           errorMessage: response.diagnostic.message,
           ...(response.errorCode ? {errorCode: response.errorCode} : {}),
           ...(response.createdPage ? {createdPage: response.createdPage} : {}),
+          ...(response.tabOperation
+            ? {tabOperation: response.tabOperation}
+            : {}),
           ...(response.reconnected ? {reconnected: true} : {}),
         };
       }
@@ -705,7 +709,13 @@ export class ToolHandler {
           content: [
             {
               type: 'text',
-              text: [response.createdPageDescription, diagnostic.message]
+              text: [
+                response.createdPageDescription,
+                response.tabOperation
+                  ? JSON.stringify({tabOperation: response.tabOperation})
+                  : undefined,
+                diagnostic.message,
+              ]
                 .filter(Boolean)
                 .join('\n'),
             },
@@ -716,6 +726,9 @@ export class ToolHandler {
             ...(code ? {errorCode: code} : {}),
             ...(response.createdPage
               ? {createdPage: response.createdPage}
+              : {}),
+            ...(response.tabOperation
+              ? {tabOperation: response.tabOperation}
               : {}),
             ...(response.reconnected ? {reconnected: true} : {}),
           },

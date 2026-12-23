@@ -1181,6 +1181,34 @@ describe('McpServer', () => {
     });
   });
 
+  describe('native tab pair availability', () => {
+    for (const args of [
+      ['--slim'],
+      ['--category-navigation=false'],
+      ['--pageIdRouting=false'],
+      ['--javascriptEvaluation=false'],
+    ]) {
+      it(`hides pair commands with ${args.join(' ')}`, async () => {
+        const {server, browserManager} = await createTestServer(args);
+        const names = await listServerToolNames(server);
+        assert.equal(names.includes('open_tab_pair'), false);
+        assert.equal(names.includes('switch_tab'), false);
+        sinon.assert.notCalled(browserManager.ensureBrowser);
+        await server.close();
+      });
+    }
+    it('exposes explicit pair IDs under background policy without connecting', async () => {
+      const {server, browserManager} = await createTestServer([
+        '--bringPagesToFront=false',
+      ]);
+      const names = await listServerToolNames(server);
+      assert.equal(names.includes('open_tab_pair'), true);
+      assert.equal(names.includes('switch_tab'), true);
+      sinon.assert.notCalled(browserManager.ensureBrowser);
+      await server.close();
+    });
+  });
+
   describe('slim mode', () => {
     it('disables slim tools without --slim', async () => {
       const {server} = await createTestServer();

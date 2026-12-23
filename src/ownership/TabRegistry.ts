@@ -108,6 +108,12 @@ export class TabRegistry implements OwnershipGuard {
     }
   }
 
+  // Только под уже захваченным guard: повторного захвата файловой блокировки нет.
+  async getOwnedRevisionLocked(tab: TabKey): Promise<string> {
+    await this.#session.ensureActive();
+    return (await this.#ownerRecord(tab)).revision;
+  }
+
   withTabLock<T>(tab: TabKey, action: () => Promise<T>): Promise<T> {
     return this.#run(() =>
       this.#session.withActiveSession(() =>
@@ -214,7 +220,7 @@ export class TabRegistry implements OwnershipGuard {
     });
   }
 
-  registerCreated(tab: TabKey): Promise<void> {
+  registerCreated(tab: TabKey): Promise<string> {
     return this.withTabLock(tab, () => this.registerCreatedLocked(tab));
   }
 
@@ -226,21 +232,23 @@ export class TabRegistry implements OwnershipGuard {
     );
   }
 
-  async registerCreatedLocked(tab: TabKey): Promise<void> {
+  async registerCreatedLocked(tab: TabKey): Promise<string> {
     await this.#session.ensureActive();
     if (await this.#store.readTab(tab)) {
       throw new OwnershipError('TAB_OWNED_BY_OTHER');
     }
     const now = Date.now();
+    const revision = randomUUID();
     await this.#store.writeTab({
       version: 1,
       ...tab,
       ownerSessionId: this.#session.sessionId,
-      revision: randomUUID(),
+      revision,
       createdAt: now,
       updatedAt: now,
     });
     this.#session.markUsed();
+    return revision;
   }
 
   manage(

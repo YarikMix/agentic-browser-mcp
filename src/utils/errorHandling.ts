@@ -8,6 +8,7 @@ import process from 'node:process';
 import type {zod} from '../third_party/index.js';
 
 import {logger} from './logger.js';
+import {TAB_SWITCH_EXTENSION_ID} from './tabSwitchOrigin.js';
 
 export interface ToolDiagnostic {
   stage: string;
@@ -58,6 +59,11 @@ export function getRemoteExceptionCause(
 
 // Только подтверждённые сервером коды влияют на машинные решения.
 const confirmedCodes = new WeakMap<object, string>();
+const bridgeErrors = new WeakSet<object>();
+
+export function markBridgeDiagnostic(error: Error): void {
+  bridgeErrors.add(error);
+}
 const nativeDOMException = globalThis.DOMException;
 const domExceptionName =
   nativeDOMException &&
@@ -166,6 +172,7 @@ export function formatToolDiagnostic(
 ): ToolDiagnostic {
   const messages: string[] = [];
   const seen = new Set<object>();
+  let bridgeDiagnostic = false;
   let current = error;
   while (true) {
     if (
@@ -185,6 +192,7 @@ export function formatToolDiagnostic(
     seen.add(object);
     let type = 'Object';
     try {
+      bridgeDiagnostic ||= bridgeErrors.has(object);
       if (
         nativeDOMException &&
         domExceptionName &&
@@ -221,7 +229,28 @@ export function formatToolDiagnostic(
       break;
     }
   }
-  return {stage, message: cleanDiagnostic(messages.join('\nCause: '))};
+  let message = cleanDiagnostic(messages.join('\nCause: '));
+  if (bridgeDiagnostic) {
+    // Внутренний cause сохраняется; наружу не выходят native ID и служебные документы.
+    message = message
+      .replace(
+        new RegExp(
+          `chrome-extension://${TAB_SWITCH_EXTENSION_ID}[^\\s"'<>]*`,
+          'gi',
+        ),
+        '[bridge document]',
+      )
+      .replaceAll(TAB_SWITCH_EXTENSION_ID, '[bridge extension]')
+      .replace(
+        /\b((?:window|tab)(?: with)? id\s*:?\s*)-?\d+\b/gi,
+        '$1[private]',
+      )
+      .replace(
+        /\b((?:marker|operationId)\s*[:=#]?\s*)[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}\b/gi,
+        '$1[private]',
+      );
+  }
+  return {stage, message};
 }
 
 type PermissionErrorCode = 'EPERM' | 'EACCES';

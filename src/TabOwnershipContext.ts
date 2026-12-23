@@ -80,6 +80,41 @@ export class TabOwnershipContext {
     return await this.#registry.withOwnedTab(this.#key(targetId), action);
   }
 
+  async withOwnedPair<T>(
+    firstTargetId: string,
+    secondTargetId: string,
+    action: (revisions: readonly [string, string]) => Promise<T>,
+  ): Promise<T> {
+    if (firstTargetId === secondTargetId) {
+      throw new OwnershipError(
+        'OWNERSHIP_BUSY',
+        'A tab pair requires distinct targets.',
+      );
+    }
+    const first = this.#key(firstTargetId);
+    const second = {...first, targetId: secondTargetId};
+    const [lower, upper] =
+      firstTargetId < secondTargetId ? [first, second] : [second, first];
+    const options = {rejectPendingTransfer: true};
+    return await this.#registry.withOwnedTab(
+      lower,
+      async () => {
+        return await this.#registry.withOwnedTab(
+          upper,
+          async () => {
+            const firstRevision =
+              await this.#registry.getOwnedRevisionLocked(first);
+            const secondRevision =
+              await this.#registry.getOwnedRevisionLocked(second);
+            return await action([firstRevision, secondRevision]);
+          },
+          options,
+        );
+      },
+      options,
+    );
+  }
+
   async withUnownedTab<T>(
     targetId: string,
     action: () => Promise<T>,
@@ -109,12 +144,12 @@ export class TabOwnershipContext {
   async registerCreated(
     targetId: string,
     rollback: () => Promise<void>,
-  ): Promise<void> {
+  ): Promise<string> {
     try {
       const key = this.#key(targetId);
-      await this.#registry.withTabLock(key, async () => {
+      return await this.#registry.withTabLock(key, async () => {
         try {
-          await this.#registry.registerCreatedLocked(key);
+          return await this.#registry.registerCreatedLocked(key);
         } catch (error: unknown) {
           // Still holding the exact target's lock: only a proven missing record
           // permits deleting the page created by this call.

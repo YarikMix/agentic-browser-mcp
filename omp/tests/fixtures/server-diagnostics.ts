@@ -21,6 +21,9 @@ function sourceModules() {
   const sources: Record<string, true> = {
     'src/utils/errorHandling.ts': true,
     'src/ownership/TabSession.ts': true,
+    'src/ownership/OwnershipStore.ts': true,
+    'src/ownership/TabRegistry.ts': true,
+    'src/TabOwnershipContext.ts': true,
     'src/ownership/FileLocks.ts': true,
     'src/ownership/types.ts': true,
     'src/ToolHandler.ts': true,
@@ -105,9 +108,20 @@ export function sourceResponseRuntime() {
     ...load(path.join(root, 'src/SlimMcpResponse.ts')),
     ...load(path.join(root, 'src/tools/snapshot.ts')),
     ...load(path.join(root, 'src/tools/pages.ts')),
+    ...load(path.join(root, 'src/tools/ToolDefinition.ts')),
     ...load(path.join(root, 'src/utils/TaskRunner.ts')),
     ...load(path.join(root, 'src/utils/errorHandling.ts')),
     TimeoutError,
+  };
+}
+
+export function sourceOwnershipRuntime() {
+  const load = sourceModules();
+  return {
+    ...load(path.join(root, 'src/ownership/OwnershipStore.ts')),
+    ...load(path.join(root, 'src/ownership/TabSession.ts')),
+    ...load(path.join(root, 'src/ownership/TabRegistry.ts')),
+    ...load(path.join(root, 'src/TabOwnershipContext.ts')),
   };
 }
 

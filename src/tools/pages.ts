@@ -187,6 +187,99 @@ export const managePageOwnership: ToolFactory = defineTool(() => ({
   },
 }));
 
+const tabPairUrlSchema = zod.string().refine(value => {
+  try {
+    const url = new URL(value);
+    return (
+      (url.protocol === 'http:' || url.protocol === 'https:') &&
+      !url.username &&
+      !url.password
+    );
+  } catch {
+    return false;
+  }
+}, 'Expected an absolute HTTP(S) URL without credentials.');
+
+const openTabPairSchema = {
+  firstUrl: tabPairUrlSchema.describe(
+    'First absolute HTTP(S) URL without credentials.',
+  ),
+  secondUrl: tabPairUrlSchema.describe(
+    'Second absolute HTTP(S) URL without credentials; may equal firstUrl.',
+  ),
+};
+
+export const openTabPair: ToolFactory = defineTool(() => ({
+  name: 'open_tab_pair',
+  description:
+    'Open two owned pages in a new inactive window of Chrome Beta on macOS. The first page is active inside that window and selected for MCP. Requires a compatible opt-in tab bridge, a standard full session and bringPagesToFront=false. Returns tabPair coordinates, not login verification. On uncertain failure inspect surviving pages; do not retry automatically.',
+  annotations: {
+    category: ToolCategory.NAVIGATION,
+    readOnlyHint: false,
+    conditions: ['pageIdRouting', 'javascriptEvaluation'],
+  },
+  schema: openTabPairSchema,
+  blockedByDialog: false,
+  concurrency: 'exclusive',
+  verifyFilesSchema: {},
+  handler: async (request, response, context) => {
+    const input = parseToolParams(openTabPairSchema, request.params);
+    response.setTabPair(
+      await context.openTabPair(
+        input,
+        request.signal ?? new AbortController().signal,
+      ),
+    );
+  },
+}));
+
+const switchTabSchema = {
+  fromPageId: zod
+    .number()
+    .int()
+    .positive()
+    .max(Number.MAX_SAFE_INTEGER)
+    .describe('Explicit currently active page ID of the owned pair.'),
+  pageId: zod
+    .number()
+    .int()
+    .positive()
+    .max(Number.MAX_SAFE_INTEGER)
+    .describe('Explicit different destination page ID of the same owned pair.'),
+};
+
+const switchTabInputSchema = zod
+  .strictObject(switchTabSchema)
+  .refine(
+    params => params.fromPageId !== params.pageId,
+    'fromPageId and pageId must differ.',
+  );
+
+export const switchTab: ToolFactory = defineTool(() => ({
+  name: 'switch_tab',
+  description:
+    'Switch between the two pages of an owned tab pair without activating its window or reloading. Requires a fresh list_pages admission, Chrome Beta on macOS, a compatible opt-in bridge, a standard full session and bringPagesToFront=false. Returns tabSwitch only after trusted visibility changes in both documents. Uncertain failure invalidates the pair; do not retry activation automatically.',
+  annotations: {
+    category: ToolCategory.NAVIGATION,
+    readOnlyHint: false,
+    conditions: ['pageIdRouting', 'javascriptEvaluation'],
+  },
+  schema: switchTabSchema,
+  refineSchema: () => switchTabInputSchema,
+  blockedByDialog: false,
+  concurrency: 'exclusive',
+  verifyFilesSchema: {},
+  handler: async (request, response, context) => {
+    const input = switchTabInputSchema.parse(request.params);
+    response.setTabSwitch(
+      await context.switchTab(
+        input,
+        request.signal ?? new AbortController().signal,
+      ),
+    );
+  },
+}));
+
 export const selectPage: ToolFactory = defineTool((args: ParsedArguments) => ({
   name: 'select_page',
   description: `Select a page as a context for future tool calls.`,

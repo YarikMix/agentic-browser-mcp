@@ -27,6 +27,7 @@ import './setupDevTools.js';
 
 import {ChildProcess} from 'node:child_process';
 import {PassThrough} from 'node:stream';
+import vm from 'node:vm';
 import sinon from 'sinon';
 
 import {BrowserManager} from '../src/BrowserManager.js';
@@ -119,6 +120,11 @@ export function createMockTabOwnershipContext(): MockTabOwnershipContext {
   Object.defineProperty(ownership, 'isOmp', {value: false});
   ownership.withActiveSession.callsFake(async action => await action());
   ownership.withOwnedTab.callsFake(async (_target, action) => await action());
+  ownership.withOwnedPair.callsFake(
+    async (first, second, action) =>
+      await action([`${first}-revision`, `${second}-revision`]),
+  );
+  ownership.registerCreated.callsFake(async targetId => `${targetId}-revision`);
   ownership.withUnownedTab.callsFake(async (_target, action) => await action());
   ownership.withOwnedNetworkTab.callsFake(
     async (_target, action) => await action(),
@@ -403,6 +409,126 @@ export function createMockPuppeteerPage(): MockPuppeteerPage {
   });
 }
 
+type MockVisibilityListener = (event: {isTrusted: boolean}) => void;
+
+export interface MockVisibilityDocument {
+  pptrPage: MockPuppeteerPage;
+  document: Pick<Document, 'URL'> & {
+    visibilityState: 'visible' | 'hidden';
+    addEventListener(name: string, listener: MockVisibilityListener): void;
+    removeEventListener(name: string, listener: MockVisibilityListener): void;
+  };
+  frame: Protocol.Page.Frame;
+  sessions: Array<
+    sinon.SinonStubbedInstance<CDPSession & Pick<MockCDPSession, 'target'>>
+  >;
+  emit(state: 'visible' | 'hidden', trusted?: boolean): void;
+  navigate(url: string): void;
+  listeners: Set<MockVisibilityListener>;
+}
+
+export function createMockVisibilityDocument(
+  initial: 'visible' | 'hidden',
+  url = 'https://example.test/page',
+): MockVisibilityDocument {
+  const pptrPage = createMockPuppeteerPage();
+  const listeners = new Set<MockVisibilityListener>();
+  const document = {
+    visibilityState: initial,
+    URL: url,
+    addEventListener(_name: string, listener: MockVisibilityListener): void {
+      listeners.add(listener);
+    },
+    removeEventListener(_name: string, listener: MockVisibilityListener): void {
+      listeners.delete(listener);
+    },
+  };
+  const frame: Protocol.Page.Frame = {
+    id: 'frame',
+    loaderId: 'loader-1',
+    url,
+    domainAndRegistry: '',
+    securityOrigin: new URL(url).origin,
+    mimeType: 'text/html',
+    secureContextType: 'Secure',
+    crossOriginIsolatedContextType: 'NotIsolated',
+    gatedAPIFeatures: [],
+  };
+  const sessions: Array<
+    sinon.SinonStubbedInstance<CDPSession & Pick<MockCDPSession, 'target'>>
+  > = [];
+  const sandbox = vm.createContext({document, Promise, Error});
+  pptrPage.url.callsFake(() => document.URL);
+  pptrPage.getDefaultNavigationTimeout.returns(10000);
+  pptrPage.createCDPSession.callsFake(async () => {
+    const session = createMockCDPSession();
+    sessions.push(session);
+    session.send.resolves({});
+    session.send.withArgs('Page.getFrameTree').callsFake(async () => ({
+      frameTree: {frame: {...frame}},
+    }));
+    session.send
+      .withArgs('Page.createIsolatedWorld')
+      .callsFake(async (_method, params) => {
+        if (!params || !('worldName' in params)) {
+          throw new Error('Missing world name');
+        }
+        session.emit('Runtime.executionContextCreated', {
+          context: {
+            id: 71,
+            uniqueId: `context-${sessions.length}`,
+            name: params.worldName,
+            origin: frame.securityOrigin,
+            auxData: {frameId: frame.id, isDefault: false},
+          },
+        });
+        return {executionContextId: 71};
+      });
+    session.send
+      .withArgs('Runtime.evaluate')
+      .callsFake(async (_method, params) => {
+        if (!params || !('expression' in params)) {
+          throw new Error('Missing expression');
+        }
+        const value: unknown = await vm.runInContext(
+          params.expression,
+          sandbox,
+        );
+        return {result: {type: typeof value, value}};
+      });
+    session.on('Runtime.executionContextDestroyed', () => listeners.clear());
+    session.on('Runtime.executionContextsCleared', () => listeners.clear());
+    return session;
+  });
+  pptrPage.on('close', () => listeners.clear());
+  const emit = (state: 'visible' | 'hidden', trusted = true): void => {
+    document.visibilityState = state;
+    for (const listener of listeners) {
+      listener({isTrusted: trusted});
+    }
+  };
+  const navigate = (nextUrl: string): void => {
+    listeners.clear();
+    document.URL = nextUrl;
+    frame.url = nextUrl;
+    frame.securityOrigin = new URL(nextUrl).origin;
+    frame.loaderId += '-next';
+    pptrPage.emit('framenavigatednewdocument', pptrPage.mainFrame());
+    for (const session of sessions) {
+      session.emit('Page.frameNavigated', {
+        frame: {...frame},
+        type: 'Navigation',
+      });
+      session.emit('Runtime.executionContextsCleared', undefined);
+    }
+  };
+  pptrPage.goto.callsFake(async nextUrl => {
+    navigate(nextUrl);
+    return null;
+  });
+  return {pptrPage, document, frame, sessions, emit, navigate, listeners};
+}
+
 export function createMockWebMCPTool(options: {
   name: string;
   description?: string;
@@ -461,6 +587,9 @@ export function createMockPuppeteerTarget(
   const target = sinon.createStubInstance(MockTarget);
   const page = options.page ?? createMockPuppeteerPage();
   page.target.returns(target);
+  Object.defineProperty(target, '_targetId', {
+    value: options.targetId ?? '<mock-target-id>',
+  });
   target.page.resolves(page);
   target.asPage.resolves(page);
   target.type.returns(options.type ?? TargetType.PAGE);
