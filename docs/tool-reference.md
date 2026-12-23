@@ -273,7 +273,7 @@
 
 ### `new_page`
 
-**Description:** Open a new tab and load a URL. Use project URL if not specified otherwise.
+**Description:** Open a new tab and load a URL. Use project URL if not specified otherwise. If navigation fails, the tab stays open for diagnostics; close it explicitly when no longer needed.
 
 **Parameters:**
 

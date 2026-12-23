@@ -691,12 +691,34 @@ export class BrowserSessionPool {
         poolFailures.has(result),
         result,
       );
+      const created = result.details?.structuredContent?.createdPage;
+      const reconnected =
+        result.details?.structuredContent?.reconnected === true;
+      let createdPage;
+      if (
+        toolName === 'new_page' &&
+        !poolFailures.has(result) &&
+        failure.code !== 'BROWSER_CALL_UNCERTAIN' &&
+        !reconnected &&
+        object(created) &&
+        Number.isSafeInteger(created.id) &&
+        created.id >= 0 &&
+        typeof created.targetId === 'string' &&
+        created.targetId.length > 0 &&
+        !/[\s\x00-\x1f\x7f]/.test(created.targetId)
+      ) {
+        createdPage = {id: created.id, targetId: created.targetId};
+      }
       result = {
         isError: true,
         content: [
           {
             type: 'text',
-            text: failure.text,
+            text:
+              failure.text +
+              (createdPage
+                ? `\nCreated page: pageId=${createdPage.id} targetId=${createdPage.targetId}`
+                : ''),
           },
         ],
         details: {
@@ -705,6 +727,8 @@ export class BrowserSessionPool {
             ...(failure.code ? {errorCode: failure.code} : {}),
             errorMessage: failure.text,
             diagnostic: failure.diagnostic,
+            ...(reconnected ? {reconnected: true} : {}),
+            ...(createdPage ? {createdPage} : {}),
           },
         },
       };

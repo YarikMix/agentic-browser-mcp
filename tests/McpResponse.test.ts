@@ -144,23 +144,31 @@ describe('McpResponse', () => {
     sinon.assert.notCalled(context.selectPage);
   });
 
-  it('does not report createdPage for list_pages or failed navigation', async () => {
-    for (const failure of [false, true]) {
+  it('does not report createdPage without a live created target', async () => {
+    for (const failure of ['list', 'closed', 'registration', 'invalid']) {
       const page = createMockMcpPage({id: 7});
       page.url.returns('https://example.com/');
       const context = createMockMcpContext({selectedPage: page});
       context.newPage.resolves(page);
       const config = createMockServerConfig();
       const response = new McpResponse(config);
-      if (failure) {
+      if (failure !== 'list') {
         page.pptrPage.goto.rejects(new Error('Navigation failed'));
+        page.isClosed.returns(failure === 'closed');
+        if (failure === 'registration') {
+          context.newPage.rejects(new Error('Navigation failed'));
+        }
         await assert.rejects(
           newPage(config.resolved).handler(
-            {params: {url: 'https://example.com/'}},
+            {
+              params: {
+                url: failure === 'invalid' ? 'invalid' : 'https://example.com/',
+              },
+            },
             response,
             context,
           ),
-          /Navigation failed/,
+          /Navigation failed|Invalid URL/,
         );
       } else {
         await listPages(config.resolved).handler(

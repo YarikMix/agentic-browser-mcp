@@ -274,7 +274,7 @@ export const closePage: ToolFactory = defineTool(() => ({
 export const newPage: ToolFactory = defineTool((args: ParsedArguments) => {
   return {
     name: 'new_page',
-    description: `Open a new tab and load a URL. Use project URL if not specified otherwise.${
+    description: `Open a new tab and load a URL. Use project URL if not specified otherwise. If navigation fails, the tab stays open for diagnostics; close it explicitly when no longer needed.${
       args?.backgroundNewPages ? ' The tab always opens in the background.' : ''
     }`,
     annotations: {
@@ -338,9 +338,11 @@ export const newPage: ToolFactory = defineTool((args: ParsedArguments) => {
           {timeout: request.params.timeout},
         );
       } catch (error) {
-        // A dialog-blocked load stays open for handle_dialog. Otherwise cleanup is
-        // best-effort: the navigation error is always what gets rethrown.
-        if (page.getDialog()) {
+        const live = !page.isClosed();
+        if (live) {
+          response.setCreatedPage(page);
+        }
+        if (live && page.getDialog()) {
           response.setIncludePages(true);
         } else {
           try {
@@ -348,13 +350,7 @@ export const newPage: ToolFactory = defineTool((args: ParsedArguments) => {
               context.selectPage(previousPage);
             }
           } catch {
-            // Keep the new tab selected.
-          }
-          try {
-            await context.closePage(page.id);
-          } catch {
-            // The tab survived, so list pages to tell the caller its pageId.
-            response.setIncludePages(true);
+            // Ошибка восстановления не должна заменять ошибку навигации.
           }
         }
         throw error;

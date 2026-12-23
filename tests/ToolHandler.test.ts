@@ -87,6 +87,7 @@ import {
   createTempDir,
   createTestTabOwnership,
   getMockBrowser,
+  getTextContent,
   settle,
   withMcpContext,
 } from './utils.js';
@@ -506,6 +507,57 @@ describe('ToolHandler', () => {
       );
       sinon.assert.notCalled(context.selectPage);
     });
+  }
+
+  for (const experimentalStructuredContent of [false, true]) {
+    for (const secondary of [false, true]) {
+      it(`keeps failed new_page coordinates (structured=${experimentalStructuredContent}, secondary=${secondary})`, async () => {
+        const args = createMockParsedArguments({experimentalStructuredContent});
+        const previous = createMockMcpPage({id: 8});
+        const created = createMockMcpPage({
+          id: 7,
+          target: createMockPuppeteerTarget({targetId: 'target-A'}),
+        });
+        const context = createMockMcpContext({selectedPage: previous});
+        context.ensureBrowser.resolves(createMockPuppeteerBrowser());
+        context.newPage.resolves(created);
+        created.pptrPage.goto.rejects(
+          new Error('navigation failed', {cause: new TypeError('inner')}),
+        );
+        const formatting = secondary
+          ? sinon
+              .stub(McpResponse.prototype, 'handle')
+              .rejects(new Error('secondary formatter'))
+          : undefined;
+        try {
+          const result = await new ToolHandler(
+            newPage(args),
+            createMockServerConfig(args),
+            async () => context,
+            () => {},
+          ).handle({url: 'https://example.com/'});
+          assert.equal(result.isError, true);
+          const data = result.structuredContent;
+          assert.ok(data && typeof data === 'object');
+          assert.deepEqual(Reflect.get(data, 'createdPage'), {
+            id: 7,
+            targetId: 'target-A',
+          });
+          assert.match(
+            getTextContent(result.content[0]),
+            /Created page: pageId=7 targetId=target-A/,
+          );
+          assert.equal(
+            Reflect.get(data, 'diagnostic').message,
+            'Error: navigation failed\nCause: TypeError: inner',
+          );
+          sinon.assert.notCalled(context.closePage);
+          sinon.assert.calledOnceWithExactly(context.selectPage, previous);
+        } finally {
+          formatting?.restore();
+        }
+      });
+    }
   }
 
   it('does not enable screenshots in slim mode for structured output', async () => {
