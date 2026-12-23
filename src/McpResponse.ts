@@ -67,21 +67,19 @@ import {
 } from './third_party/index.js';
 import {handleDialog, listPages} from './tools/pages.js';
 import type {ToolGroups} from './tools/thirdPartyDeveloper.js';
-import type {
-  ContextPage,
-  DevToolsData,
-  ImageContentData,
-  LighthouseData,
-  PageOwnershipView,
-  Response,
-  ResponseErrorCode,
-  SnapshotParams,
-  WebAuthnAuthenticatorState,
-} from './tools/ToolDefinition.js';
 import {
   TabOperationError,
   type TabPairReceipt,
   type TabSwitchReceipt,
+  type ContextPage,
+  type DevToolsData,
+  type ImageContentData,
+  type LighthouseData,
+  type PageOwnershipView,
+  type Response,
+  type ResponseErrorCode,
+  type SnapshotParams,
+  type WebAuthnAuthenticatorState,
 } from './tools/ToolDefinition.js';
 import {LIST_CONSOLE_MESSAGES_TOOL_NAME} from './tools/toolNames.js';
 import type {CD4ACommentThread, PaginationOptions} from './types.js';

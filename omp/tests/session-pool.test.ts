@@ -158,7 +158,9 @@ for (const structured of [false, true]) {
     );
     assert.equal(opened.isError, undefined);
     assert.match(text(opened.content), /tabPair/);
-    if (structured) assert.deepEqual(opened.structuredContent.tabPair, tabPair);
+    if (structured) {
+      assert.deepEqual(opened.structuredContent.tabPair, tabPair);
+    }
     const switched = await change.handle({fromPageId: 1, pageId: 2}, {signal});
     assert.equal(switched.isError, undefined);
     assert.match(text(switched.content), /confirmed/);
@@ -379,7 +381,9 @@ test('source opposing pairs serialize and recheck ownership after waiting for th
       const lockDeadline = performance.now() + 1000;
       for (;;) {
         const lease = await contender.tryAcquire('tab:["browser","a"]');
-        if (!lease) break;
+        if (!lease) {
+          break;
+        }
         await lease.release();
         assert.ok(
           performance.now() < lockDeadline,

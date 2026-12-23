@@ -350,11 +350,10 @@ async function acceptanceFixture(
     if (specifier === 'node:console') {
       return {log: (value: string) => output.push(value)};
     }
-    return import(
-      specifier.startsWith('.')
-        ? new URL(specifier, pathToFileURL(file)).href
-        : specifier
-    );
+    const resolved = specifier.startsWith('.')
+      ? new URL(specifier, pathToFileURL(file)).href
+      : specifier;
+    return await import(resolved);
   };
   const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
   await new AsyncFunction('dependency', 'process', 'console', source)(

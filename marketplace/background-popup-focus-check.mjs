@@ -15,8 +15,8 @@ import path from 'node:path';
 import {debuglog} from 'node:util';
 import puppeteer from 'puppeteer';
 
-import {resolveServerEntrypoint} from './lib/server-entry.mjs';
 import {inspectPlugin} from './lib/release-store.mjs';
+import {resolveServerEntrypoint} from './lib/server-entry.mjs';
 
 const plugin = path.resolve(import.meta.dirname, '../plugins/chrome-devtools');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));

@@ -846,14 +846,14 @@ export class McpContext implements Context, BrowserlessContext {
     input: {firstUrl: string; secondUrl: string},
     signal: AbortSignal,
   ): Promise<TabPairReceipt> {
-    return (await this.#getTabPairs(signal)).open(input, signal);
+    return await (await this.#getTabPairs(signal)).open(input, signal);
   }
 
   async switchTab(
     input: {fromPageId: number; pageId: number},
     signal: AbortSignal,
   ): Promise<TabSwitchReceipt> {
-    return (await this.#getTabPairs(signal)).switch(input, signal);
+    return await (await this.#getTabPairs(signal)).switch(input, signal);
   }
 
   async openBackgroundPopup(

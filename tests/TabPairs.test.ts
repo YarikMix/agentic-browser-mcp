@@ -15,6 +15,7 @@ import {
 } from '../src/TabSwitchBridge.js';
 import {TabOperationError} from '../src/tools/ToolDefinition.js';
 import {TAB_SWITCH_MARKER_URL} from '../src/utils/tabSwitchOrigin.js';
+
 import {
   createMockMcpPage,
   createMockPuppeteerBrowser,

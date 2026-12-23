@@ -7,9 +7,9 @@ import type {ReadonlyServerConfig} from './config/ServerConfig.js';
 import type {McpPage} from './McpPage.js';
 import type {TabOwnershipContext} from './TabOwnershipContext.js';
 import {
-  TabSwitchBridge,
   TabSwitchBridgeError,
   type NativePair,
+  type TabSwitchBridge,
 } from './TabSwitchBridge.js';
 import {
   observeTabVisibility,

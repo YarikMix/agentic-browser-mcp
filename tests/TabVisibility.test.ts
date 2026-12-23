@@ -7,6 +7,7 @@ import {describe, it} from 'node:test';
 import sinon from 'sinon';
 
 import {observeTabVisibility} from '../src/TabVisibility.js';
+
 import {createMockVisibilityDocument} from './mocks.js';
 
 describe('TabVisibility', () => {

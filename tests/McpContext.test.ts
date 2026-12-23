@@ -46,11 +46,11 @@ import {
   type Target,
   TargetType,
 } from '../src/third_party/browser.js';
+import {selectPage} from '../src/tools/pages.js';
 import {resolveCanonicalPath} from '../src/utils/files.js';
 import {stableIdSymbol} from '../src/utils/id.js';
-import {selectPage} from '../src/tools/pages.js';
-import {TaskRunner} from '../src/utils/TaskRunner.js';
 import {TAB_SWITCH_MARKER_URL} from '../src/utils/tabSwitchOrigin.js';
+import {TaskRunner} from '../src/utils/TaskRunner.js';
 
 import {
   createMockExtension,

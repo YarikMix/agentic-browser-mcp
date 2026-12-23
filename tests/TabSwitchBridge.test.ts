@@ -8,10 +8,11 @@ import {describe, it} from 'node:test';
 import vm from 'node:vm';
 import sinon from 'sinon';
 
-import {TabSwitchBridge, TabSwitchBridgeError} from '../src/TabSwitchBridge.js';
 import {McpResponse} from '../src/McpResponse.js';
-import {formatToolDiagnostic} from '../src/utils/errorHandling.js';
+import {TabSwitchBridge, TabSwitchBridgeError} from '../src/TabSwitchBridge.js';
 import type {Protocol} from '../src/third_party/browser.js';
+import {formatToolDiagnostic} from '../src/utils/errorHandling.js';
+
 import {
   createMockCDPSession,
   createMockPuppeteerBrowser,
