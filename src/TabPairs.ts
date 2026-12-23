@@ -417,6 +417,11 @@ export class TabPairs {
                   let revisionsVerified = false;
                   let releaseDocuments: (() => void) | undefined;
                   let documentError: Error | undefined;
+                  const checkDocumentError = (): void => {
+                    if (documentError) {
+                      throw documentError;
+                    }
+                  };
                   try {
                     this.#checkRevisions(members, revisions);
                     revisionsVerified = true;
@@ -515,9 +520,7 @@ export class TabPairs {
                         );
                       }
                     }
-                    if (documentError) {
-                      throw documentError;
-                    }
+                    checkDocumentError();
                     await this.#checkOrigins(members, origins, operationSignal);
                     await this.#checkDocuments(
                       members,
@@ -530,9 +533,7 @@ export class TabPairs {
                       native.first.tabId,
                       operationSignal,
                     );
-                    if (documentError) {
-                      throw documentError;
-                    }
+                    checkDocumentError();
                     const pair: Pair = {
                       native,
                       first,

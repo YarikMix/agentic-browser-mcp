@@ -654,7 +654,7 @@ export class TabSwitchBridge {
     let primary: unknown;
     const cleanupErrors: unknown[] = [];
     let cancellation: Promise<unknown> | undefined;
-    const cancel = () => {
+    const cancel = (): void => {
       if (control && controlContextUniqueId) {
         cancellation = control
           .send(
@@ -832,7 +832,7 @@ export class TabSwitchBridge {
     if (primary || cleanupErrors.length) {
       if (
         observationScope &&
-        primary &&
+        primary instanceof Error &&
         !(primary instanceof TabSwitchBridgeError) &&
         !cleanupErrors.length
       ) {

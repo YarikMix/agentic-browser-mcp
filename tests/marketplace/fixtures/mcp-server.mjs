@@ -62,6 +62,14 @@ const tools = [
   },
   tool('new_page'),
   tool('select_page'),
+  tool('open_tab_pair', {
+    firstUrl: {type: 'string'},
+    secondUrl: {type: 'string'},
+  }),
+  tool('switch_tab', {
+    fromPageId: {type: 'integer', minimum: 1},
+    pageId: {type: 'integer', minimum: 1},
+  }),
   tool('click', {
     uid: {type: 'string'},
     button: {

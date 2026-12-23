@@ -413,9 +413,8 @@ type MockVisibilityListener = (event: {isTrusted: boolean}) => void;
 
 export interface MockVisibilityDocument {
   pptrPage: MockPuppeteerPage;
-  document: {
+  document: Pick<Document, 'URL'> & {
     visibilityState: 'visible' | 'hidden';
-    URL: string;
     addEventListener(name: string, listener: MockVisibilityListener): void;
     removeEventListener(name: string, listener: MockVisibilityListener): void;
   };

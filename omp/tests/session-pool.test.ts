@@ -222,11 +222,11 @@ test('source pair second-lock timeout releases the first guard and partial regis
       pollIntervalMs: 1,
     });
 
-    constructor(root: string) {
+    constructor() {
       super(root);
     }
   }
-  const store = new ShortStore(root);
+  const store = new ShortStore();
   const session = new TabSession(store);
   const registry = new TabRegistry(store, session);
   const adapter = new TabOwnershipContext(session, registry, 'browser');
