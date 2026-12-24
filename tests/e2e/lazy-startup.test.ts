@@ -248,10 +248,10 @@ describe('lazy browser bundle startup', () => {
         {timeout: 15_000},
       );
       assert.strictEqual(version.isError, undefined);
-      assert.strictEqual(
-        typeof version.structuredContent?.upstreamVersion,
-        'string',
-      );
+      const structuredContent = version.structuredContent;
+      assert.ok(structuredContent && typeof structuredContent === 'object');
+      assert.ok('upstreamVersion' in structuredContent);
+      assert.strictEqual(typeof structuredContent.upstreamVersion, 'string');
       await client.listTools(undefined, {timeout: 15_000});
 
       const idleLoaded = readLoadedFilePaths(logPath);

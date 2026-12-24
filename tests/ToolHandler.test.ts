@@ -3231,7 +3231,7 @@ describe('ToolHandler', () => {
     });
 
     it('disables slim tools in the full server mode', () => {
-      assert.strictEqual(createHandler('navigate').disabled, true);
+      assert.strictEqual(createHandler('navigate', []).disabled, true);
     });
   });
 

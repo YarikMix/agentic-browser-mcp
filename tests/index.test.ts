@@ -102,7 +102,10 @@ describe('e2e', {concurrency: true}, () => {
       undefined,
       JSON.stringify(result.content),
     );
-    const page = result.structuredContent?.createdPage;
+    const structuredContent = result.structuredContent;
+    assert.ok(structuredContent && typeof structuredContent === 'object');
+    assert.ok('createdPage' in structuredContent);
+    const page = structuredContent.createdPage;
     assert.ok(page && typeof page === 'object' && 'id' in page);
     assert.ok(typeof page.id === 'number');
     return page.id;
