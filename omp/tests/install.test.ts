@@ -395,6 +395,50 @@ test('switch acceptance refuses legacy packages without launching or changing in
   }
 });
 
+const switchAcceptance = {
+  identity: {
+    upstreamVersion: '1.11.0',
+    pluginVersion: '1.11.0-y.1234567',
+    sourceCommit: '1234567890abcdef1234567890abcdef12345678',
+    buildKind: 'release',
+  },
+  tools: [
+    {
+      name: 'new_page',
+      inputSchema: {
+        properties: {url: {type: 'string'}},
+        required: ['url'],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'select_page',
+      inputSchema: {
+        properties: {pageId: {type: 'number'}},
+        required: ['pageId'],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: 'open_tab_pair',
+      inputSchema: {
+        properties: {firstUrl: {type: 'string'}, secondUrl: {type: 'string'}},
+        required: ['firstUrl', 'secondUrl'],
+      },
+    },
+    {
+      name: 'switch_tab',
+      inputSchema: {
+        properties: {
+          fromPageId: {type: 'integer'},
+          pageId: {type: 'integer'},
+        },
+        required: ['fromPageId', 'pageId'],
+      },
+    },
+  ],
+};
+
 test('switch acceptance validates shipped assets and both tools before admitting schema', async () => {
   const f = await installation();
   try {
@@ -404,47 +448,7 @@ test('switch acceptance validates shipped assets and both tools before admitting
       extension,
       {recursive: true},
     );
-    const identity = {
-      upstreamVersion: '1.11.0',
-      pluginVersion: '1.11.0-y.1234567',
-      sourceCommit: '1234567890abcdef1234567890abcdef12345678',
-      buildKind: 'release',
-    };
-    const tools = [
-      {
-        name: 'new_page',
-        inputSchema: {
-          properties: {url: {type: 'string'}},
-          required: ['url'],
-          additionalProperties: false,
-        },
-      },
-      {
-        name: 'select_page',
-        inputSchema: {
-          properties: {pageId: {type: 'number'}},
-          required: ['pageId'],
-          additionalProperties: false,
-        },
-      },
-      {
-        name: 'open_tab_pair',
-        inputSchema: {
-          properties: {firstUrl: {type: 'string'}, secondUrl: {type: 'string'}},
-          required: ['firstUrl', 'secondUrl'],
-        },
-      },
-      {
-        name: 'switch_tab',
-        inputSchema: {
-          properties: {
-            fromPageId: {type: 'integer'},
-            pageId: {type: 'integer'},
-          },
-          required: ['fromPageId', 'pageId'],
-        },
-      },
-    ];
+    const {identity, tools} = switchAcceptance;
     const args = ['--switch-tab', '--schema-only', '--plugin-dir', f.plugin];
     const before = await snapshot(f.root);
     for (const catalog of [
@@ -524,10 +528,18 @@ test('both focus modes reject substituted MV3 assets before any external launch'
       {root: f.root},
     );
     assert.deepEqual(admitted.effects, ['process'], admitted.output);
-    const modes = [
-      ['--switch-tab', '--schema-only', '--plugin-dir', plugin],
-      ['--bridge-only', '--checkpoints'],
+    const options = {...switchAcceptance, root: f.root};
+    const schemaArgs = [
+      '--switch-tab',
+      '--schema-only',
+      '--plugin-dir',
+      plugin,
     ];
+    const good = await acceptanceFixture(schemaArgs, options);
+    assert.equal(good.exitCode, 0, good.output);
+    assert.deepEqual(good.effects, []);
+    assert.match(good.output, /schema verified; no Chrome launched/);
+    const modes = [schemaArgs, ['--bridge-only', '--checkpoints']];
     for (const damage of [
       'name',
       'key',
@@ -564,7 +576,7 @@ test('both focus modes reject substituted MV3 assets before any external launch'
       }
       const before = await snapshot(f.root);
       for (const args of modes) {
-        const result = await acceptanceFixture(args, {root: f.root});
+        const result = await acceptanceFixture(args, options);
         assert.equal(result.exitCode, 1, `${damage}: ${result.output}`);
         assert.deepEqual(result.effects, [], damage);
         assert.doesNotMatch(result.output, /PASS/);

@@ -106,7 +106,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
 const watchdog = setTimeout(() => {
   console.error('FAIL: acceptance deadline exceeded');
   cleanup().catch(error => console.error(error.message)).finally(() => process.exit(1));
-}, 180000);
+}, switchTab ? 300000 : 180000);
 
 async function checkTabProbePressure(phase) {
   const check = track(spawn('/usr/sbin/sysctl', ['-n', 'kern.memorystatus_vm_pressure_level'],
@@ -752,44 +752,57 @@ async function runBackgroundSelectionProbe(monitor, origin) {
       'new_page returned invalid created coordinates');
       assert.equal(before.some(page => page.id === receipt.id || page.targetId === receipt.targetId), false,
         'new_page returned an existing neighbor');
+      assert.equal(created.some(page => page.id === receipt.id || page.targetId === receipt.targetId), false,
+        'new_page returned repeated or conflicting created coordinates');
       created.push({id: receipt.id, targetId: receipt.targetId});
     }
     return result;
   }
+  async function verifySelection(receipt) {
+    const owned = await pages('mine');
+    for (const member of created) {assertOwnedPage(member, owned, origin);}
+    assert.deepEqual(owned.filter(page => page.selected).map(page => page.id), [receipt.id],
+      'select_page did not confirm the exact owned selection');
+  }
   let primary;
   const cleanupErrors = [];
   try {
-    await checkpoint('before-new-page');
+    await checkpoint('before-new-page-rejected');
     const rejected = await open({url: `${origin}/tab-a`, background: false});
+    await checkpoint('after-new-page-rejected');
     assert.equal(rejected.isError, true, 'new_page must reject foreground arguments');
     assert.equal(created.length, 0, 'Rejected new_page created a page');
-    await verifyBackground();
     assert.deepEqual((await pages()).map(page => page.targetId).sort(), beforeTargets,
       'Rejected new_page changed the fixture pages');
-    const opened = await open({url: `${origin}/tab-a`});
-    await checkpoint('after-new-page');
-    assert.notEqual(opened.isError, true, 'new_page returned an MCP error');
-    assert.equal(created.length, 1, 'new_page must return one confirmed createdPage');
-    const [receipt] = created;
-    assert.deepEqual((await pages()).map(page => page.targetId).sort(), [...beforeTargets, receipt.targetId].sort(),
-      'new_page changed targets beyond its confirmed createdPage');
-    assert.equal(assertOwnedPage(receipt, await pages('mine'), origin).selected, true,
-      'new_page did not select its owned page');
-    await checkpoint('before-select-page');
-    const forbidden = await client.callTool({name: 'select_page', arguments: {pageId: receipt.id, bringToFront: true}});
+    for (const [index, label] of ['A', 'B'].entries()) {
+      await checkpoint(`before-new-page-${label}`);
+      const opened = await open({url: `${origin}/tab-a`});
+      await checkpoint(`after-new-page-${label}`);
+      assert.notEqual(opened.isError, true, 'new_page returned an MCP error');
+      assert.equal(created.length, index + 1, 'new_page must return one distinct confirmed createdPage');
+      assert.deepEqual((await pages()).map(page => page.targetId).sort(),
+        [...beforeTargets, ...created.map(page => page.targetId)].sort(),
+        'new_page changed targets beyond its confirmed createdPage');
+      await verifySelection(created[index]);
+    }
+    const [first, second] = created;
+    await checkpoint('before-select-page-rejected');
+    await verifySelection(second);
+    const forbidden = await client.callTool({name: 'select_page', arguments: {pageId: first.id, bringToFront: true}});
+    await checkpoint('after-select-page-rejected');
     assert.equal(forbidden.isError, true, 'select_page must reject foreground arguments');
-    await verifyBackground();
-    await call('select_page', {pageId: receipt.id});
+    await verifySelection(second);
+    await checkpoint('before-select-page');
+    await verifySelection(second);
+    const selected = await client.callTool({name: 'select_page', arguments: {pageId: first.id}}, undefined, {timeout: 20000});
     await checkpoint('after-select-page');
-    const owned = await pages('mine');
-    assertOwnedPage(receipt, owned, origin);
-    assert.deepEqual(owned.filter(page => page.selected).map(page => page.id), [receipt.id],
-      'select_page did not confirm the exact owned selection');
+    assert.notEqual(selected.isError, true, 'select_page returned an MCP error');
+    await verifySelection(first);
   } catch (error) {
     primary = error;
   } finally {
-    for (const receipt of created) {
-      try {await closeOwnedPage(receipt, origin);}
+    for (let index = created.length - 1; index >= 0; index--) {
+      try {await closeOwnedPage(created[index], origin);}
       catch (error) {cleanupErrors.push(error);}
     }
     try {
