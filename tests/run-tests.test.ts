@@ -30,7 +30,7 @@ const SAMPLE_TESTS = [
   'cli.test.js',
   'e2e/telemetry.test.js',
   'tools/pages.test.js',
-  'tools/slim/tools.test.js',
+  'tools/nested/sample.test.js',
   'utils/bytes.test.js',
   'utils/id.test.js',
 ];
@@ -232,12 +232,15 @@ describe('run-tests', () => {
         true,
       );
       assert.strictEqual(
-        matchesTestPattern('tools/slim/tools.test.js', 'tests/tools/*.test.js'),
+        matchesTestPattern(
+          'tools/nested/sample.test.js',
+          'tests/tools/*.test.js',
+        ),
         false,
       );
       assert.strictEqual(
         matchesTestPattern(
-          'tools/slim/tools.test.js',
+          'tools/nested/sample.test.js',
           'tests/tools/**/*.test.js',
         ),
         true,
@@ -491,7 +494,7 @@ describe('run-tests', () => {
     ]) {
       it(`keeps ${name} scoped to their file`, async () => {
         const result = resolveTestSelection({
-          allTests: ['tools/pages.test.js', 'tools/slim/tools.test.js'],
+          allTests: ['tools/pages.test.js', 'tools/nested/sample.test.js'],
           userArgs: [],
           filterTokens,
           skippedTestNames,
@@ -505,7 +508,7 @@ describe('run-tests', () => {
           result.groups.map(group => group.files),
           [
             ['out/Default/gen/tests/tools/pages.test.js'],
-            ['out/Default/gen/tests/tools/slim/tools.test.js'],
+            ['out/Default/gen/tests/tools/nested/sample.test.js'],
           ],
         );
         using dir = createTempDir('run-tests-duplicate-');
@@ -579,22 +582,22 @@ describe('run-tests', () => {
     it('keeps case filters and TestExpectations scoped after sharding', () => {
       const expectedCases: Record<string, string[]> = {
         'out/Default/gen/tests/tools/pages.test.js': [],
-        'out/Default/gen/tests/tools/slim/tools.test.js': ['other case'],
+        'out/Default/gen/tests/tools/nested/sample.test.js': ['other case'],
       };
       const seen: string[] = [];
       for (let shardIndex = 0; shardIndex < 3; shardIndex++) {
         const result = resolveTestSelection({
           allTests: [
             'tools/pages.test.js',
-            'tools/slim/tools.test.js',
+            'tools/nested/sample.test.js',
             'utils/id.test.js',
           ],
           userArgs: [],
           filterTokens: [
             'tests/tools/pages.test.ts:same case',
-            'tests/tools/slim/tools.test.ts',
+            'tests/tools/nested/sample.test.ts',
             'tests/utils/id.test.ts',
-            '-tests/tools/slim/tools.test.ts:same case',
+            '-tests/tools/nested/sample.test.ts:same case',
           ],
           skippedTestNames: [
             'for_agents/tests/tools/pages.test.ts:same_case',

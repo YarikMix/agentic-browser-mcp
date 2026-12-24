@@ -34,7 +34,6 @@ for_agents_module("mcp_lib") {
   sources = [
     "McpContext.ts",
     "McpResponse.ts",
-    "SlimMcpResponse.ts",
     "TabPairs.ts",
     "ToolHandler.ts",
     "index.ts",
@@ -115,7 +114,6 @@ group("all") {
     "tools",
     "tools:categories",
     "tools:definition",
-    "tools/slim",
     "utils",
     "utils:disclaimers",
   ]

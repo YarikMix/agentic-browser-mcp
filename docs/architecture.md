@@ -153,6 +153,15 @@ sequenceDiagram
   [состав архива](../tests/verify-npm-package.test.ts),
   [version/discovery](../tests/e2e/lazy-startup.test.ts),
   [MCP и файловые корни](../tests/index.test.ts), [roots](../tests/roots.test.ts).
+- **Каталог и видео.** [createTools](../src/tools/tools.ts) формирует один полный
+  набор; категории и явные флаги по-прежнему ограничивают доступность.
+  [screencast](../src/tools/screencast.ts) пишет только MP4 viewport страницы
+  штатным recorder Chrome. `browserWindow`, WebM и старые флаги не включают
+  другие режимы и не подменяются записью страницы. Проверки:
+  [аргументы](../tests/cli.test.ts), [до подключения](../tests/ToolHandler.test.ts),
+  [параметры и уборка](../tests/tools/screencast.test.ts),
+  [пакет и отказ старой схеме](../tests/marketplace/probe.test.ts),
+  [установщик](../omp/tests/install.test.ts).
 - **Не та версия.** Сопоставьте [идентичность сервера](../src/serverInfo.ts),
   [упаковку](../omp/package-release.mjs) и [установщик](../marketplace/install-omp-browser.mjs).
   Проверки: [версия](../tests/serverInfo.test.ts), [установка](../omp/tests/install.test.ts),

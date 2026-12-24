@@ -181,7 +181,6 @@ export class BrowserManager {
         os.platform() !== 'darwin' ||
         args.headless ||
         args.executablePath ||
-        args.slim ||
         args.bringPagesToFront !== false ||
         !args.categoryNavigation ||
         !args.pageIdRouting ||

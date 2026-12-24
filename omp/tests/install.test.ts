@@ -1487,8 +1487,10 @@ for (const mode of [
   'catalog-bootstrap-missing',
   'catalog-duplicate',
   'catalog-runtime-mismatch',
+  'browser-window',
+  'legacy-video',
 ]) {
-  test(`profile-specific ${mode} fails before activation`, async () => {
+  test(`invalid package ${mode} fails before activation`, async () => {
     const f = await installerFixture();
     const next = await installation(mode, '1.17.0-y.1234567');
     const previousTrace = process.env.CDM_PROBE_TRACE;
@@ -1517,11 +1519,13 @@ for (const mode of [
         .trim()
         .split('\n')
         .map(line => JSON.parse(line));
-      assert.ok(
-        calls.some(
-          call => call.pid && call.extra === '--javascriptEvaluation=false',
-        ),
-      );
+      if (mode.startsWith('catalog-')) {
+        assert.ok(
+          calls.some(
+            call => call.pid && call.extra === '--javascriptEvaluation=false',
+          ),
+        );
+      }
       assert.ok(
         calls
           .filter(call => call.method === 'tools/call')

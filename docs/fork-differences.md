@@ -181,32 +181,36 @@ Upstream — только донор. Исключённые подсистем�
 
 ## 3. Видео и launcher
 
-Решение для 1.17: сохранить page MP4 по умолчанию и явный legacy WebM
-(`--experimentalScreencast`/`--experimentalFfmpegPath`). `browserWindow:true`
-разрешён только прямому приватному MCP stdio: один доверенный клиент, собственный
-временный Chrome 159+ по pipe через `--isolated`, без attach, заданного профиля
-или launch overrides. Одного флага/владения вкладкой недостаточно.
-Общий OMP отклоняет true до файла/записи, без fallback.
-В запись окна попадают UI и активная вкладка; автоматического переключения нет.
+Решение для 1.17: один полный каталог OMP и только встроенный MP4 viewport
+целевой страницы. Отдельный slim и его справочник удалены. Категории, opt-in
+инструменты, grants, uid/pageId, владение и подтверждения не расширяются.
+`browserWindow` (включая false), WebM, `--experimentalScreencast`,
+`--experimentalFfmpegPath` и alias `--experimentalScreencastFps` отклоняются;
+ни один старый запрос не превращается молча в запись страницы.
 
-**Зачем:** использовать встроенную запись upstream без зависимости от ffmpeg.
+**Зачем:** сохранить штатную запись Chrome без ffmpeg и недоступных OMP режимов.
 
-- Интеграция: [launcher](../plugins/chrome-devtools/bin/run.sh),
-  [OMP package](../omp/package.json),
-  [package checks](../marketplace/check-server.mjs).
-- Сохранить: наличие ffmpeg само по себе не включает legacy recorder;
-  по умолчанию используется встроенная MP4-запись upstream. Legacy включается
-  только явными аргументами пользователя. Сохранить ограничения filesystemRoot
-  и передачу аргументов launcher.
-- Проверки: [screencast tests](../tests/tools/screencast.test.ts), package checks
-  с ffmpeg/без него и с явным legacy; короткая запись новым пакетом отдельно
-  подтверждает реальное видео. Наличие tool в схеме не доказывает запись.
+- Интеграция: [каталог](../src/tools/tools.ts),
+  [recorder](../src/tools/screencast.ts), [launcher](../plugins/chrome-devtools/bin/run.sh),
+  [package checks](../marketplace/check-server.mjs) и
+  [installer probe](../marketplace/lib/probe.mjs).
+- Сохранить: `screencast_start`/`screencast_stop`, MP4, `--screencastFps`,
+  размеры viewport в физических пикселях, проверку пути и filesystemRoot,
+  освобождение recorder при stop/dispose. При отказе старта удаляется только
+  собственный временный каталог, исходная причина ошибки сохраняется.
+- Проверки: [аргументы и отказы до конфигурации](../tests/cli.test.ts),
+  [категории и каталог](../tests/McpServer.test.ts),
+  [screencast](../tests/tools/screencast.test.ts),
+  [dispose](../tests/McpPage.test.ts), [package schema](../tests/marketplace/probe.test.ts),
+  [installer](../omp/tests/install.test.ts). Пакет со старой схемой записи
+  отклоняется до активации. Реальное видео проверяется отдельно с явным разрешением;
+  наличие инструмента в схеме не доказывает запись.
 
 ## 4. Владение вкладками и восстановление сессии
 
 Решение для 1.17: сохранить guard, generation, selector и комментарии.
 Новый `performance_analyze_custom_track` имеет read effect как insights и не
-расширяет slim/grants: последняя трасса, custom track (не Main), группа,
+расширяет grants: последняя трасса, custom track (не Main), группа,
 абсолютные trace-clock bounds и пагинация 1–500/50, pageIdx с 0.
 [Response tests](../tests/McpResponse.test.ts),
 [handler tests](../tests/tools/performance.test.ts) и
@@ -264,7 +268,7 @@ CrUX «не запрошен» отличается от «нет данных»
   init/focus, handler и settlement mutation; plain page evaluate использует
   тот же guard. Read не включает focus; worker evaluate не трогает selected dialog.
   OMP page references получают admission generation до очереди и после reconnect
-  требуют успешного списка. Slim добавляет только явный new_page, не list/manage/bootstrap.
+  требуют успешного списка. Каталог единственный; new_page создаёт собственную вкладку.
   Уже недействительный admission отклоняется до очереди; повторная проверка после
   подключения не позволяет queued reconnect оживить старую ссылку. Неизвестный
   pageId не создаёт постоянную отдельную очередь.
@@ -476,7 +480,7 @@ Actions API должен подтвердить успех `verify` и всех 
   tools не проверяют и не запускают Chrome. Doctor и probe не получают нативный
   marker запуска; другие endpoints сохраняют прежнюю политику подключения.
 - `get_server_version` возвращает identity вызванного процесса без Chrome,
-  в полном и slim режимах. Development не маскируется под release.
+  независимо от разрешённых категорий. Development не маскируется под release.
   `server/package.json` сохраняет `version:1.17.0`, `omp/package.json` имеет
   `version:1.17.0-y.<первые 7 символов SHA>` и `browserApi:1`; в этих manifests
   нет `sourceCommit`. Полный source SHA согласуется между `SOURCE.md`,
@@ -675,7 +679,7 @@ Actions API должен подтвердить успех `verify` и всех 
 
 - Код: [cookie store](../src/network/Cookies.ts),
   [Network tools](../src/tools/cookies.ts), [McpContext](../src/McpContext.ts).
-  Только полный MCP Network, без CLI/slim/scenario. Явная живая своя вкладка
+  Только MCP Network, без scenario. Явная живая своя вкладка
   выбирает BrowserContext, а не ограничивает влияние одной вкладкой.
 - Сохранить: точный хранимый ASCII domain (начальная точка значима), строгий
   `one`/`all`, различение пропущенного partitionKey и null, путей и CHIPS.

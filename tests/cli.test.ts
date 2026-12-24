@@ -70,7 +70,6 @@ describe('cli args parsing', () => {
     experimentalToonFormat: false,
     experimentalIncludeAllPages: false,
     experimentalInteropTools: false,
-    experimentalScreencast: false,
     memoryDebugging: false,
     experimentalStructuredContent: false,
     pageIdRouting: true,
@@ -78,7 +77,6 @@ describe('cli args parsing', () => {
     maxNavigationSaved: 3,
     clearcutIncludePidHeader: false,
     screenshotFormat: 'png',
-    slim: false,
     devtoolsComments: true,
     watchConfig: false,
   };
@@ -94,6 +92,50 @@ describe('cli args parsing', () => {
   for (const flag of ['--viaCli', '--via-cli', '--no-via-cli', '--daemon']) {
     it(`rejects the removed client startup flag: ${flag}`, () => {
       assert.throws(() => parseConfig([flag]), /Unknown arguments?: /);
+    });
+  }
+
+  for (const flag of [
+    '--slim',
+    '--no-slim',
+    '--slim=false',
+    '--experimentalScreencast',
+    '--experimental-screencast=false',
+    '--experimentalFfmpegPath=private-value',
+    '--experimental-ffmpeg-path=private-value',
+    '--experimentalScreencastFps=10',
+    '--experimental-screencast-fps=10',
+  ]) {
+    it(`rejects the removed recording or tool mode before config access: ${flag}`, () => {
+      const locator = new ConfigLocator();
+      const locate = sinon.stub(locator, 'locate');
+      const parser = new ConfigParser(
+        '0.0.0',
+        ['node', 'main.js', flag],
+        {},
+        false,
+        locator,
+      );
+      assert.throws(() => parser.parse(), /Unknown arguments?: /);
+      sinon.assert.notCalled(locate);
+    });
+  }
+
+  for (const option of [
+    'slim',
+    'experimentalScreencast',
+    'experimentalFfmpegPath',
+    'experimentalScreencastFps',
+  ]) {
+    it(`rejects the removed config option ${option}`, () => {
+      assert.throws(
+        () =>
+          ConfigParser.parseConfigFile(
+            'config.json',
+            JSON.stringify({[option]: true}),
+          ),
+        /Unknown arguments?: /,
+      );
     });
   }
 
@@ -509,15 +551,6 @@ describe('cli args parsing', () => {
 
   it('parses screencast fps without requiring experimental screencast', async () => {
     const args = parseConfig(['--screencast-fps=5']);
-    assert.deepStrictEqual(args, {
-      ...defaultArgs,
-      channel: 'stable',
-      screencastFps: 5,
-    });
-  });
-
-  it('accepts --experimental-screencast-fps as an alias for --screencast-fps', async () => {
-    const args = parseConfig(['--experimental-screencast-fps=5']);
     assert.deepStrictEqual(args, {
       ...defaultArgs,
       channel: 'stable',
@@ -1086,7 +1119,7 @@ describe('cli args parsing', () => {
 
     function assertScriptName(help: string, expected: string): void {
       for (const name of scriptNames) {
-        const pattern = new RegExp(`^\\s+${name} --slim\\s`, 'm');
+        const pattern = new RegExp(`^\\s+${name} --help\\s`, 'm');
         if (name === expected) {
           assert.match(help, pattern);
         } else {

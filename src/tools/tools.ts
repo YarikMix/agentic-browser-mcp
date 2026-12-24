@@ -23,7 +23,6 @@ import * as pwaTools from './pwa.js';
 import * as screencastTools from './screencast.js';
 import * as screenshotTools from './screenshot.js';
 import * as scriptTools from './script.js';
-import * as slimTools from './slim/tools.js';
 import * as snapshotTools from './snapshot.js';
 import * as thirdPartyDeveloperTools from './thirdPartyDeveloper.js';
 import type {AnyToolDefinition} from './ToolDefinition.js';
@@ -50,7 +49,6 @@ export const createTools = (args: ParsedArguments): AnyToolDefinition[] => {
     ...Object.values(screencastTools),
     ...Object.values(screenshotTools),
     ...Object.values(scriptTools),
-    ...Object.values(slimTools),
     ...Object.values(snapshotTools),
     ...Object.values(thirdPartyDeveloperTools),
     ...Object.values(webauthnTools),
@@ -64,10 +62,7 @@ export const createTools = (args: ParsedArguments): AnyToolDefinition[] => {
   return tools;
 };
 
-/**
- * Returns true if the tool is gated behind a hidden (internal) flag. Such
- * tools are excluded from the generated documentation and CLI.
- */
+/** Исключает из справочника инструменты, требующие скрытых флагов. */
 export function requiresHiddenFlag(tool: AnyToolDefinition): boolean {
   for (const condition of tool.annotations.conditions ?? []) {
     const option: YargsOptions = mcpOptions[condition];

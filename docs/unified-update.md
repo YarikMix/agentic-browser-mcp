@@ -161,8 +161,11 @@ launcher, loopback endpoint, pageIdRouting, FS/URL/focus restrictions, env и ti
 `mcpServers.chrome-devtools` поддерживаемого stdio-контракта. Явный профиль не
 переопределяет конфликтующий существующий route. Unknown/foreign/lossy command,
 env и аргументы отклоняются до записи. Поддерживаются штатный local sh launcher,
-loopback HTTP endpoint и известные full-mode аргументы; `--config`, `--slim`,
-динамические env expressions и cwd override не допускаются.
+loopback HTTP endpoint и известные текущие аргументы; `--config`, `--slim`,
+`--experimentalScreencast`, `--experimentalFfmpegPath`, прежний alias fps,
+динамические env expressions и cwd override не допускаются. Каталог OMP один;
+видео — только штатный MP4 страницы, без WebM и записи окна. Пакет со старой
+схемой записи не проходит probe и не активируется.
 
 Optional native `timeout` — целое неотрицательное безопасное число миллисекунд,
 0 отключает timeout; отсутствие не добавляет default. `CDM_FILESYSTEM_ROOT` и

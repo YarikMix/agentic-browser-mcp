@@ -270,7 +270,7 @@ export class McpServer {
       }
     }
 
-    if (!previousArgs.performanceCrux || previousArgs.slim) {
+    if (!previousArgs.performanceCrux) {
       logCruxDisclaimer(nextArgs);
     }
 

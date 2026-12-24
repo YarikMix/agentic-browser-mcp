@@ -56,14 +56,13 @@ async function connect(server: SdkMcpServer) {
 }
 
 describe('server identity', () => {
-  for (const mode of ['regular', 'slim', 'categories disabled']) {
+  for (const mode of ['regular', 'categories disabled']) {
     it(`exposes immutable version without a browser in ${mode} mode`, async () => {
       const browserManager = createMockBrowserManager();
       await using server = await McpServer.from(
         createMockServerConfig({
           usageStatistics: false,
           allowUnrestrictedPaths: true,
-          slim: mode === 'slim',
           ...(mode === 'categories disabled'
             ? {
                 categoryInput: false,

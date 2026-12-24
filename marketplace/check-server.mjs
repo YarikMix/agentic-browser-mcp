@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Проверка собранного сервера плагина по MCP stdio через bin/run.sh. Браузер не нужен.
 // Проверяет штатные аргументы OMP, адрес браузера заменён на заведомо пустой порт.
-// Проверяет обычный запуск, отсутствие ffmpeg, extraArgs и явный legacy recorder. Бинарник ffmpeg не нужен.
+// Проверяет штатные профили, MP4 страницы и запуск без ffmpeg.
 // Запуск из корня репозитория: node marketplace/check-server.mjs. Код 0 — все проверки прошли.
 import {log} from 'node:console';
 import fs from 'node:fs';
@@ -116,7 +116,7 @@ function hasCookieSchemas(tools) {
 function hasForkSchemas(tools) {
   const property = (name, key, type) => toolProperty(tools, name, key)?.type === type;
   const ownership = toolProperty(tools, 'manage_page_ownership', 'action')?.enum;
-  return property('screencast_start', 'browserWindow', 'boolean') &&
+  return hasNativeVideo(tools) &&
     property('take_snapshot', 'selector', 'string') &&
     property('click', 'uid', 'string') &&
     property('click', 'dblClick', 'boolean') &&
@@ -174,12 +174,11 @@ const runs = [
   ],
   [
     'без ffmpeg',
-    {...base, PATH: `${nodeBin}:/usr/bin:/bin`, CDM_FFMPEG_DIRS: ''},
+    {...base, PATH: `${nodeBin}:/usr/bin:/bin`},
     r => [
       ['screencast_start есть без ffmpeg', hasTool(r.tools, 'screencast_start')],
       ['screencast_stop есть без ffmpeg', hasTool(r.tools, 'screencast_stop')],
       ['без ffmpeg встроенная запись MP4', hasNativeVideo(r.tools)],
-      ['нет предупреждения про ffmpeg', !r.ffmpegWarning],
     ],
   ],
   [
@@ -188,13 +187,6 @@ const runs = [
     r => [
       ['у new_page есть background', toolProperty(r.tools, 'new_page', 'background') !== undefined],
       ['у select_page есть bringToFront', toolProperty(r.tools, 'select_page', 'bringToFront') !== undefined],
-    ],
-  ],
-  [
-    'legacy recorder только по явному extraArgs',
-    {...base, CDM_EXTRA_ARGS: '--experimentalScreencast=true --experimentalFfmpegPath /not-used/ffmpeg'},
-    r => [
-      ['legacy поддерживает WebM', toolProperty(r.tools, 'screencast_start', 'filePath')?.description.includes('.webm') === true],
     ],
   ],
   [

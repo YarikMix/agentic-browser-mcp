@@ -133,7 +133,7 @@ process.stdout.write = (chunk, ...args) => {
 import {spawnSync} from 'node:child_process';
 import checkFs from 'node:fs';
 import checkPath from 'node:path';
-if (process.env.CDM_FFMPEG_DIRS === '') {
+if (process.env.PATH.split(checkPath.delimiter)[0] === checkPath.join(checkPath.dirname(process.env.HOME), 'bin')) {
   const node = spawnSync('node', ['--version'], {encoding: 'utf8'});
   const bin = process.env.PATH.split(checkPath.delimiter)[0];
   checkFs.appendFileSync(process.env.CDM_PROBE_TRACE, JSON.stringify({
@@ -293,7 +293,7 @@ if (process.env.CDM_FFMPEG_DIRS === '') {
         '--categoryExtensions=true',
       ]);
     }
-    assert.equal(trace.filter(item => item.pid).length, 5);
+    assert.equal(trace.filter(item => item.pid).length, 4);
     return {...result, trace};
   } finally {
     await f.cleanup();
@@ -1005,13 +1005,13 @@ describe('OMP package launcher', () => {
 describe('packaged checker CLI', () => {
   for (const layout of ['build/src', 'out/Default/gen/src']) {
     for (const strict of [false, true]) {
-      it(`preserves all five valid modes in ${layout} with strict=${strict}`, async () => {
+      it(`preserves all four supported profiles in ${layout} with strict=${strict}`, async () => {
         const result = await checker('release', strict, layout);
         assert.equal(result.code, 0, result.output);
         assert.match(result.output, /PASS/);
         assert.equal(
           result.trace.filter(item => item.method === 'tools/call').length,
-          strict ? 11 : 0,
+          strict ? 9 : 0,
         );
       });
     }
@@ -1059,7 +1059,7 @@ describe('packaged checker CLI', () => {
   }
 
   for (const damage of [
-    {tool: 'screencast_start', property: 'browserWindow'},
+    {tool: 'screencast_start', property: 'filePath'},
     {tool: 'take_snapshot', property: 'selector'},
     {tool: 'click', property: 'backgroundPopupUrl'},
     {tool: 'click', property: 'dblClick'},
@@ -1159,20 +1159,20 @@ describe('packaged checker CLI', () => {
     }
   }
 
+  for (const mode of ['browser-window', 'legacy-video']) {
+    it(`rejects the obsolete recording schema ${mode}`, async () => {
+      const result = await checker(mode, true, 'out/Default/gen/src');
+      assert.equal(result.code, 1, result.output);
+      assert.match(result.output, /FAIL/);
+    });
+  }
+
   it('rejects noisy extraArgs stdout without exposing child output', async () => {
     const result = await checker('checker-noisy', false);
     assert.equal(result.code, 1, result.output);
     assert.match(result.output, /FAIL/);
     assert.match(result.output, /extraArgs/);
     assert.equal(result.output.includes('private sentinel'), false);
-  });
-
-  it('rejects a no-ffmpeg warning split inside a UTF-8 character without exposing stderr', async () => {
-    const result = await checker('split-warning', false);
-    assert.equal(result.code, 1, result.output);
-    assert.match(result.output, /FAIL нет предупреждения про ffmpeg/);
-    assert.equal(result.output.includes('private sentinel'), false);
-    assert.equal(result.output.includes('ffmpeg не найден'), false);
   });
 
   for (const damage of [

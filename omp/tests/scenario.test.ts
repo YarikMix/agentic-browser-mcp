@@ -870,112 +870,100 @@ test('real wait_for marks the timeout with a code rather than its explanatory te
   );
 });
 
-for (const slim of [false, true]) {
-  for (const experimentalStructuredContent of [false, true]) {
-    for (const secondary of [false, true]) {
-      for (const sample of [
-        {
-          operation: 'fill',
-          code: 'INTERACTION_STALE_UID',
-          message: /Error: stale inner/,
-        },
-        {
-          operation: 'wait_for',
-          code: 'WAIT_TIMEOUT',
-          message: /Cause: TimeoutError: inner timeout/,
-        },
-        {operation: 'untyped', code: undefined, message: /Error: WAIT_TIMEOUT/},
-      ]) {
-        test(`real response paths ${sample.operation} slim=${slim} structured=${experimentalStructuredContent} secondary=${secondary}`, async () => {
-          const runtime = sourceResponseRuntime();
-          const {operation} = sample;
-          let calls = 0;
-          const page = {
-            id: 7,
-            init: async () => {},
-            throwIfDialogOpen() {},
-            getDialog() {},
-            waitForTextOnPage: async () => {
-              throw new runtime.TimeoutError('inner timeout');
-            },
-          };
-          const context = {
-            captureTabListAdmission() {},
-            assertTabListCurrent() {},
-            ensureBrowser: async () => ({process: () => true}),
-            consumeReconnectNotice: () => false,
-            getSelectedMcpPage: () => page,
-            getNetworkConditions: () => undefined,
-            getCpuThrottlingRate: () => 1,
-            createPagesSnapshot: async () => {
-              throw new Error('secondary formatter');
-            },
-          };
-          const config = {
-            resolved: {
-              categoryNavigation: true,
-              slim,
-              experimentalStructuredContent,
-            },
-          };
-          const wait = runtime.waitFor(config.resolved);
-          const tool = {
-            ...wait,
-            name: operation,
-            concurrency: 'none',
-            schema: {},
-            annotations: {
-              ...wait.annotations,
-              conditions: slim ? ['slim'] : [],
-            },
-            handler: async (
-              request: {params: object},
-              response: InstanceType<typeof runtime.McpResponse>,
-            ) => {
-              calls++;
-              if (secondary && slim) {
-                Object.defineProperty(response, 'responseLines', {
-                  get() {
-                    throw new Error('secondary formatter');
-                  },
-                });
-              } else if (secondary) {
-                response.setIncludePages(true);
-              }
-              if (operation === 'wait_for') {
-                return await wait.handler(
-                  {...request, params: {text: ['ready']}},
-                  response,
-                );
-              }
-              if (operation === 'fill') {
-                response.setErrorCode('INTERACTION_STALE_UID');
-                throw runtime.markToolError(
-                  new Error('stale inner'),
-                  'INTERACTION_TIMEOUT',
-                );
-              }
-              throw Object.assign(new Error('WAIT_TIMEOUT'), {
-                errorCode: 'WAIT_TIMEOUT',
-              });
-            },
-          };
-          const handler = new runtime.ToolHandler(
-            tool,
-            config,
-            async () => context,
-            () => {},
-          );
-          const result = await handler.handle();
-          assert.equal(result.isError, true);
-          const data = result.structuredContent;
-          assert.equal(data?.errorCode, sample.code);
-          assert.equal(data?.diagnostic.stage, 'execution');
-          assert.match(data?.diagnostic.message, sample.message);
-          assert.doesNotMatch(JSON.stringify(result), /secondary formatter/);
-          assert.equal(calls, 1);
-        });
-      }
+for (const experimentalStructuredContent of [false, true]) {
+  for (const secondary of [false, true]) {
+    for (const sample of [
+      {
+        operation: 'fill',
+        code: 'INTERACTION_STALE_UID',
+        message: /Error: stale inner/,
+      },
+      {
+        operation: 'wait_for',
+        code: 'WAIT_TIMEOUT',
+        message: /Cause: TimeoutError: inner timeout/,
+      },
+      {operation: 'untyped', code: undefined, message: /Error: WAIT_TIMEOUT/},
+    ]) {
+      test(`real response paths ${sample.operation} structured=${experimentalStructuredContent} secondary=${secondary}`, async () => {
+        const runtime = sourceResponseRuntime();
+        const {operation} = sample;
+        let calls = 0;
+        const page = {
+          id: 7,
+          init: async () => {},
+          throwIfDialogOpen() {},
+          getDialog() {},
+          waitForTextOnPage: async () => {
+            throw new runtime.TimeoutError('inner timeout');
+          },
+        };
+        const context = {
+          captureTabListAdmission() {},
+          assertTabListCurrent() {},
+          ensureBrowser: async () => ({process: () => true}),
+          consumeReconnectNotice: () => false,
+          getSelectedMcpPage: () => page,
+          getNetworkConditions: () => undefined,
+          getCpuThrottlingRate: () => 1,
+          createPagesSnapshot: async () => {
+            throw new Error('secondary formatter');
+          },
+        };
+        const config = {
+          resolved: {
+            categoryNavigation: true,
+            experimentalStructuredContent,
+          },
+        };
+        const wait = runtime.waitFor(config.resolved);
+        const tool = {
+          ...wait,
+          name: operation,
+          concurrency: 'none',
+          schema: {},
+          annotations: wait.annotations,
+          handler: async (
+            request: {params: object},
+            response: InstanceType<typeof runtime.McpResponse>,
+          ) => {
+            calls++;
+            if (secondary) {
+              response.setIncludePages(true);
+            }
+            if (operation === 'wait_for') {
+              return await wait.handler(
+                {...request, params: {text: ['ready']}},
+                response,
+              );
+            }
+            if (operation === 'fill') {
+              response.setErrorCode('INTERACTION_STALE_UID');
+              throw runtime.markToolError(
+                new Error('stale inner'),
+                'INTERACTION_TIMEOUT',
+              );
+            }
+            throw Object.assign(new Error('WAIT_TIMEOUT'), {
+              errorCode: 'WAIT_TIMEOUT',
+            });
+          },
+        };
+        const handler = new runtime.ToolHandler(
+          tool,
+          config,
+          async () => context,
+          () => {},
+        );
+        const result = await handler.handle();
+        assert.equal(result.isError, true);
+        const data = result.structuredContent;
+        assert.equal(data?.errorCode, sample.code);
+        assert.equal(data?.diagnostic.stage, 'execution');
+        assert.match(data?.diagnostic.message, sample.message);
+        assert.doesNotMatch(JSON.stringify(result), /secondary formatter/);
+        assert.equal(calls, 1);
+      });
     }
   }
 }

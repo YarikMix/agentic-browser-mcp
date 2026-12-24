@@ -246,7 +246,7 @@ describe('ServerConfig', () => {
           '--no-category-network',
           '--no-file-navigations',
           '--blockedUrlPattern=https://example.com/*',
-          '--slim',
+          '--screencastFps=10',
         ]),
       ).resolved;
 
@@ -256,7 +256,7 @@ describe('ServerConfig', () => {
       assert.deepStrictEqual(merged.blockedUrlPattern, [
         'https://example.com/*',
       ]);
-      assert.strictEqual(merged.slim, true);
+      assert.strictEqual(merged.screencastFps, 10);
     });
 
     it('switches between blockedUrlPattern and allowedUrlPattern across reloads', () => {
@@ -362,7 +362,7 @@ describe('ServerConfig', () => {
       const readonlyView: ReadonlyServerConfig = initial;
       const next = initial.mergeReloadable(
         ServerConfig.create({
-          cliArgs: {headless: true, slim: true},
+          cliArgs: {headless: true, screencastFps: 10},
           fileArgs: {memoryDebugging: true},
           env: {},
           suppressUsageStatisticsNotice: true,
@@ -371,9 +371,12 @@ describe('ServerConfig', () => {
 
       initial.commit(next);
 
-      assert.deepStrictEqual(initial.cliArgs, {headless: true, slim: true});
+      assert.deepStrictEqual(initial.cliArgs, {
+        headless: true,
+        screencastFps: 10,
+      });
       assert.deepStrictEqual(initial.fileArgs, {memoryDebugging: true});
-      assert.strictEqual(readonlyView.resolved.slim, true);
+      assert.strictEqual(readonlyView.resolved.screencastFps, 10);
       assert.strictEqual(readonlyView.resolved.memoryDebugging, true);
       assert.strictEqual(readonlyView.resolved.headless, true);
     });
@@ -404,7 +407,7 @@ describe('ServerConfig', () => {
       const next = parseConfig([
         '--memoryDebugging',
         '--no-category-network',
-        '--slim',
+        '--screencastFps=10',
       ]);
 
       assert.deepStrictEqual(previous.getRestartRequiredChanges(next), []);

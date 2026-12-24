@@ -56,7 +56,6 @@ import type {
   InstallPWAOptions,
   LaunchPWAOptions,
   PWAState,
-  ScreenRecorder,
   ScreenRecording,
   UninstallPWAOptions,
   Viewport,
@@ -164,11 +163,6 @@ export interface BaseToolDefinition<Schema extends ToolSchema = ToolSchema> {
      */
     readOnlyHint: boolean;
     title?: string;
-    /**
-     * If `'slim'` is included, the tool is only available with `--slim`. Tools
-     * without `'slim'` are only available without `--slim`, see
-     * {@link isAvailableInMode}.
-     */
     conditions?: Array<keyof ParsedArguments>;
   };
   schema: Schema;
@@ -431,7 +425,7 @@ export type SupportedExtensions =
  * Only add methods used by tools/*.
  */
 export interface ScreenRecorderData {
-  recorder: ScreenRecorder | ScreenRecording;
+  recorder: ScreenRecording;
   filePath: string;
 }
 
@@ -800,7 +794,7 @@ export function definePageTool<Schema extends ToolSchema>(
     return {
       ...tool,
       schema: {
-        ...(args.pageIdRouting && !isSlimTool(tool) ? pageIdSchema : {}),
+        ...(args.pageIdRouting ? pageIdSchema : {}),
         ...tool.schema,
       },
       pageScoped: true,
@@ -991,32 +985,11 @@ export function jsonObjectTransform(
   return jsonObjectSchema.parse(JSON.parse(arg));
 }
 
-export function isSlimTool(
-  tool: Pick<BaseToolDefinition, 'annotations'>,
-): boolean {
-  return Boolean(tool.annotations.conditions?.includes('slim'));
-}
-
-/**
- * Slim mode replaces the regular tools with the slim tools.
- */
-export function isAvailableInMode(
-  tool: Pick<BaseToolDefinition, 'annotations'>,
-  serverArgs: Pick<ParsedArguments, 'slim'>,
-): boolean {
-  return isSlimTool(tool) === Boolean(serverArgs.slim);
-}
-
-/**
- * Returns whether a capability gate is enabled under the given arguments.
- */
+/** Проверяет доступность возможности по категории и явным флагам. */
 export function isCapabilityEnabled(
   gate: CapabilityGate,
   serverArgs: ParsedArguments,
 ): boolean {
-  if (Boolean(gate.conditions?.includes('slim')) !== Boolean(serverArgs.slim)) {
-    return false;
-  }
   if (gate.category && !serverArgs[categoryToFlagName(gate.category)]) {
     return false;
   }

@@ -136,6 +136,8 @@ describe('isolated plugin stdio probe', () => {
     'schema',
     'focus',
     'mp4',
+    'browser-window',
+    'legacy-video',
     'extensions',
     'vision',
     'bad-rpc',

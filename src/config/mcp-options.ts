@@ -44,8 +44,6 @@ export interface McpArguments
   experimentalDataFormat?: 'default' | 'toon' | 'gcf';
   experimentalIncludeAllPages: boolean;
   experimentalInteropTools: boolean;
-  experimentalScreencast: boolean;
-  experimentalFfmpegPath?: string;
   screencastFps?: number;
   performanceCrux: boolean;
   usageStatistics: boolean;
@@ -57,7 +55,6 @@ export interface McpArguments
   clearcutEndpoint?: string;
   clearcutForceFlushIntervalMs?: number;
   clearcutIncludePidHeader: boolean;
-  slim: boolean;
   idleTimeout?: string;
   redactNetworkHeaders: boolean;
   allowUnrestrictedPaths: boolean;
@@ -178,22 +175,8 @@ export const mcpOptions: McpOptions = {
     hidden: true,
     reloadable: true,
   },
-  experimentalScreencast: {
-    type: 'boolean',
-    default: false,
-    describe:
-      'Use the legacy ffmpeg-based screencast implementation instead of the built-in Chrome recorder. Install ffmpeg https://www.ffmpeg.org/download.html and ensure it is available in the MCP server PATH. This option is deprecated and will be removed in favour of dependency-free screencast commands that are available by default.',
-    reloadable: true,
-  },
-  experimentalFfmpegPath: {
-    type: 'string',
-    describe:
-      'Path to ffmpeg executable for legacy screencast recording (requires --experimentalScreencast).',
-    reloadable: true,
-  },
   screencastFps: {
     type: 'number',
-    alias: 'experimentalScreencastFps',
     describe:
       'Frames per second to use for screencast recording. Lower values reduce file size and encoding load.',
     reloadable: true,
@@ -226,14 +209,14 @@ export const mcpOptions: McpOptions = {
     type: 'boolean',
     default: true,
     describe:
-      'Set to false to disable the server entry points for evaluating caller-provided JavaScript: evaluation tools (evaluate_script, set_logpoints, and slim evaluate) are disabled, the initScript parameter in navigate_page is turned off, and navigating to javascript:, data:, or vbscript: URLs is disallowed. This is not a JavaScript sandbox: page scripts and JavaScript triggered through other permitted browser interactions (e.g. clicks or typing) still run. If --experimentalDevtools is also enabled, the DevTools UI, including the Console that evaluates code in the inspected page, can be automated and is not restricted by this option. The client remains responsible for validating tool calls and parameters.',
+      'Set to false to disable the server entry points for evaluating caller-provided JavaScript: evaluation tools (evaluate_script and set_logpoints) are disabled, the initScript parameter in navigate_page is turned off, and navigating to javascript:, data:, or vbscript: URLs is disallowed. This is not a JavaScript sandbox: page scripts and JavaScript triggered through other permitted browser interactions (e.g. clicks or typing) still run. If --experimentalDevtools is also enabled, the DevTools UI, including the Console that evaluates code in the inspected page, can be automated and is not restricted by this option. The client remains responsible for validating tool calls and parameters.',
     reloadable: true,
   },
   fileNavigations: {
     type: 'boolean',
     default: true,
     describe:
-      'Set to false to disallow navigating to file: URLs. When disabled, new_page, navigate_page, the slim navigate tool, install_pwa and launch_pwa reject file: URLs, including view-source: URLs that target them. This restricts navigations the server performs. It is not a filesystem sandbox: it does not affect pages the browser already had open when the server connected, and the browser can reach the filesystem by other means. Use OS sandboxing for full filesystem confinement.',
+      'Set to false to disallow navigating to file: URLs. When disabled, new_page, navigate_page, install_pwa and launch_pwa reject file: URLs, including view-source: URLs that target them. This restricts navigations the server performs. It is not a filesystem sandbox: it does not affect pages the browser already had open when the server connected, and the browser can reach the filesystem by other means. Use OS sandboxing for full filesystem confinement.',
     reloadable: true,
   },
   backgroundNewPages: {
@@ -291,13 +274,6 @@ export const mcpOptions: McpOptions = {
     default: false,
     hidden: true,
     describe: 'Include watchdog PID in Clearcut request headers (for testing).',
-  },
-  slim: {
-    type: 'boolean',
-    default: false,
-    describe:
-      'Exposes a "slim" set of 4 tools: explicit new_page, navigation, script execution and screenshots. New pages are owned by the caller.',
-    reloadable: true,
   },
   idleTimeout: {
     type: 'string',
@@ -413,10 +389,6 @@ export const CLI_EXAMPLES: Array<[string, string]> = [
     '$0 --no-javascript-evaluation',
     'Disable server JavaScript evaluation entry points (evaluation tools, initScript in navigate_page, and navigating to javascript:, data:, or vbscript: URLs). Page scripts still run.',
   ],
-  [
-    '$0 --slim',
-    'Only 3 tools: navigation, JavaScript execution and screenshot',
-  ],
 ];
 
 export const CONFLICTING_ARGS: Array<Array<keyof McpOptions>> = [
@@ -433,7 +405,6 @@ export const CONFLICTING_ARGS: Array<Array<keyof McpOptions>> = [
 
 export const IMPLICATIONS: Array<[keyof McpOptions, keyof McpOptions]> = [
   ['wsHeaders', 'wsEndpoint'],
-  ['experimentalFfmpegPath', 'experimentalScreencast'],
 ];
 
 export function withoutDefaults(

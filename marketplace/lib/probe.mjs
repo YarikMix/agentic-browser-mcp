@@ -40,8 +40,6 @@ export async function probeStdio(root, args, timeoutMs = 30000, options = {}) {
   let counter = 0;
   let buffer = '';
   let bytes = 0;
-  let ffmpegWarning = false;
-  let stderrTail = '';
   const pending = new Map();
   const failure = new Promise((resolve, reject) => {
     failed = () => reject(new Error('Plugin stdio probe failed'));
@@ -55,12 +53,7 @@ export async function probeStdio(root, args, timeoutMs = 30000, options = {}) {
   child.stdin.on('error', failed);
   child.stdout.on('error', failed);
   child.stderr.on('error', failed);
-  child.stderr.setEncoding('utf8');
-  child.stderr.on('data', chunk => {
-    const text = stderrTail + chunk;
-    ffmpegWarning ||= text.includes('ffmpeg не найден');
-    stderrTail = text.slice(-64);
-  });
+  child.stderr.on('data', () => {});
   child.stdout.on('data', chunk => {
     bytes += chunk.length;
     if (bytes > 1024 * 1024) {
@@ -127,7 +120,7 @@ export async function probeStdio(root, args, timeoutMs = 30000, options = {}) {
         })
       : undefined;
     if (buffer.length) {throw new Error('Unexpected stdout');}
-    return {initialize, tools, version, repeated, bootstrap, ffmpegWarning};
+    return {initialize, tools, version, repeated, bootstrap};
   };
   try {
     return await Promise.race([run(), failure]);
@@ -163,15 +156,26 @@ export const hasHiddenFocus = tools =>
 export const hasRightButton = (tools, name) =>
   isDeepStrictEqual(toolProperty(tools, name, 'button')?.enum, ['left', 'right']);
 export const hasNativeVideo = tools => {
-  const video = toolProperty(tools, 'screencast_start', 'filePath')?.description;
-  return typeof video === 'string' && video.includes('.mp4') && !video.includes('.webm');
+  for (const name of ['screencast_start', 'screencast_stop']) {
+    const schema = tools.find(tool => tool.name === name)?.inputSchema;
+    const properties = schema?.properties;
+    const keys = name === 'screencast_start' ? ['filePath', 'pageId'] : ['pageId'];
+    if (schema?.type !== 'object' || schema.additionalProperties !== false ||
+        !isDeepStrictEqual(schema.required, ['pageId']) ||
+        !isDeepStrictEqual(Object.keys(properties ?? {}).sort(), keys) ||
+        properties.pageId?.type !== 'number') {return false;}
+  }
+  const filePath = toolProperty(tools, 'screencast_start', 'filePath');
+  const video = filePath?.description;
+  return filePath?.type === 'string' && typeof video === 'string' &&
+    video.includes('.mp4') && !video.toLowerCase().includes('.webm');
 };
 
 function verifySchemas(tools, vision) {
   if (!hasHiddenFocus(tools)) {throw new Error('Focus schema check failed');}
   if (!hasRightButton(tools, 'click') || (vision && !hasRightButton(tools, 'click_at')))
     {throw new Error('Click schema check failed');}
-  if (!hasNativeVideo(tools) || !hasTool(tools, 'screencast_stop') || !hasTool(tools, 'list_extensions'))
+  if (!hasNativeVideo(tools) || !hasTool(tools, 'list_extensions'))
     {throw new Error('MP4 or extension schema check failed');}
 }
 

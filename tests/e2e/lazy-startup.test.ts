@@ -125,6 +125,44 @@ function createStartupPreload(directory: string, attempts: string): string {
 }
 
 describe('lazy browser bundle startup', () => {
+  for (const flag of [
+    '--slim',
+    '--experimentalScreencast',
+    '--experimentalFfmpegPath=unused',
+    '--experimentalScreencastFps=10',
+  ]) {
+    it(`refuses removed mode ${flag} without loading browser code`, () => {
+      using directory = createTempDir('startup-modes-');
+      const attempts = path.join(directory.path, 'attempts.log');
+      const logPath = path.join(directory.path, 'loaded-modules.log');
+      const preload = createStartupPreload(directory.path, attempts);
+      const result = spawnSync(
+        process.execPath,
+        ['--import', pathToFileURL(preload).href, SERVER_ENTRY, flag],
+        {
+          encoding: 'utf8',
+          timeout: 5000,
+          env: {
+            ...process.env,
+            HOME: directory.path,
+            USERPROFILE: directory.path,
+            XDG_CONFIG_HOME: directory.path,
+            MCP_MODULE_LOAD_LOG: logPath,
+            CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS: 'true',
+            CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY: 'true',
+          },
+        },
+      );
+      assert.equal(result.status, 1, result.stderr);
+      assert.match(result.stderr, /Unknown arguments?: /);
+      assert.equal(
+        readLoadedFilePaths(logPath).has(BROWSER_BUNDLE_PATH),
+        false,
+      );
+      assert.equal(fs.existsSync(attempts), false);
+    });
+  }
+
   for (const flag of ['--help', '--version']) {
     for (const cached of [false, true]) {
       it(`server ${flag} leaves ${cached ? 'newer upstream' : 'empty'} cache untouched without an update subprocess or request`, () => {

@@ -6,7 +6,6 @@
  */
 
 import assert from 'node:assert';
-import {ChildProcess} from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,14 +15,10 @@ import sinon from 'sinon';
 
 import {ConfigLocator} from '../../src/config/ConfigLocator.js';
 import {ConfigParser} from '../../src/config/ConfigParser.js';
-import type {ParsedArguments} from '../../src/config/mcp-options.js';
-import {
-  CdpScreenRecording,
-  ScreenRecorder,
-} from '../../src/third_party/browser.js';
-import {zod} from '../../src/third_party/index.js';
+import {CdpScreenRecording} from '../../src/third_party/browser.js';
 import {startScreencast, stopScreencast} from '../../src/tools/screencast.js';
-import {createHandlerMocks, createMockPuppeteerBrowser} from '../mocks.js';
+import {parseToolParams} from '../../src/tools/ToolDefinition.js';
+import {createHandlerMocks} from '../mocks.js';
 import {createTempDir, html, withMcpContext} from '../utils.js';
 
 function parseArgs(...argv: string[]) {
@@ -41,12 +36,10 @@ function parseArgs(...argv: string[]) {
 function createScreencastMocks() {
   const {page, context, response, args} = createHandlerMocks();
   const mockRecording = sinon.createStubInstance(CdpScreenRecording);
-  const mockRecorder = sinon.createStubInstance(ScreenRecorder);
   page.pptrPage.record.resolves(mockRecording);
   page.pptrPage.evaluate.resolves({width: 800, height: 600, dpr: 2});
-  page.pptrPage.screencast.resolves(mockRecorder);
   page.getScreenRecorder.returns(null);
-  return {page, context, response, mockRecording, mockRecorder, args};
+  return {page, context, response, mockRecording, args};
 }
 
 describe('screencast', () => {
@@ -92,10 +85,9 @@ describe('screencast', () => {
     it('starts a recording with temp file when no filePath', async () => {
       const {page, context, response, mockRecording, args} =
         createScreencastMocks();
-      const expectedPath: `${string}.mp4` = `${path.join(
-        os.tmpdir(),
-        'temp-screencast',
-      )}.mp4`;
+      using directory = createTempDir();
+      sinon.stub(fs, 'mkdtemp').resolves(directory.path);
+      const expectedPath: `${string}.mp4` = `${directory.path}/screencast.mp4`;
       context.ensureExtension.resolves(expectedPath);
 
       await startScreencast(args).handler(
@@ -161,23 +153,6 @@ describe('screencast', () => {
       });
     });
 
-    it('passes screencast fps from --experimental-screencast-fps to puppeteer', async () => {
-      const {page, context, response} = createScreencastMocks();
-      const filePath: `${string}.mp4` = `${path.join(os.tmpdir(), 'test')}.mp4`;
-      context.ensureExtension.resolves(filePath);
-
-      await startScreencast(
-        parseArgs('--experimental-screencast-fps=10'),
-      ).handler({params: {filePath}, page}, response, context);
-
-      sinon.assert.calledOnceWithExactly(page.pptrPage.record, {
-        path: filePath,
-        fps: 10,
-        maxWidth: 1600,
-        maxHeight: 1200,
-      });
-    });
-
     it('provides a clear error when Chrome does not support recording', async () => {
       const {page, context, response, args} = createScreencastMocks();
       context.ensureExtension.callsFake(async filePath => `${filePath}.mp4`);
@@ -198,483 +173,104 @@ describe('screencast', () => {
       sinon.assert.notCalled(page.setScreenRecorder);
     });
 
-    describe('browserWindow', () => {
-      function createWindowMocks() {
-        const mocks = createScreencastMocks();
-        const browser = createMockPuppeteerBrowser();
-        const child = sinon.createStubInstance(ChildProcess);
-        browser.process.returns(child);
-        browser.wsEndpoint.returns('');
-        browser.version.resolves('Chrome/159.0.0.0');
-        mocks.page.pptrPage.browser.returns(browser);
-        return {...mocks, browser};
-      }
-
-      const unsafeOptions: Array<[string, Partial<ParsedArguments>]> = [
-        ['browserUrl', {browserUrl: 'http://localhost:9222'}],
-        ['wsEndpoint', {wsEndpoint: 'ws://localhost:9222/devtools/browser/id'}],
-        ['autoConnect', {autoConnect: true}],
-        ['non-isolated', {isolated: false}],
-        ['external profile', {userDataDir: '/external/profile'}],
-        ['launch args', {chromeArg: ['--user-data-dir=/external/profile']}],
-        [
-          'default launch args override',
-          {ignoreDefaultChromeArg: ['--remote-debugging-pipe']},
-        ],
-        ['executable override', {executablePath: '/external/chrome'}],
-        ['legacy', {experimentalScreencast: true}],
-      ];
-
-      for (const [name, overrides] of unsafeOptions) {
-        it(`rejects ${name} before filesystem writes or recording`, async () => {
-          const {page, context, response, args} = createWindowMocks();
-          const mkdir = sinon
-            .stub(fs, 'mkdtemp')
-            .rejects(new Error('unexpected filesystem write'));
-          const tool = startScreencast({...args, isolated: true, ...overrides});
-          const params = zod.object(tool.schema).parse({
-            pageId: 1,
-            browserWindow: true,
-          });
-          assert.strictEqual(params.browserWindow, true);
-
-          await assert.rejects(
-            tool.handler({params, page}, response, context),
-            /browserWindow.*requires/,
-          );
-
-          sinon.assert.notCalled(mkdir);
-          sinon.assert.notCalled(context.ensureExtension);
-          sinon.assert.notCalled(page.pptrPage.record);
-          sinon.assert.notCalled(page.pptrPage.screencast);
-          sinon.assert.notCalled(page.setScreenRecorder);
-        });
-      }
-
-      for (const version of [
-        'Chrome/158.0.0.0',
-        'unknown',
-        'Chromium/unknown',
-      ]) {
-        it(`rejects unsupported version ${version} before writes`, async () => {
-          const {page, context, response, args, browser} = createWindowMocks();
-          browser.version.resolves(version);
-          const mkdir = sinon
-            .stub(fs, 'mkdtemp')
-            .rejects(new Error('unexpected filesystem write'));
-          await assert.rejects(
-            startScreencast({...args, isolated: true}).handler(
-              {params: {browserWindow: true}, page},
-              response,
-              context,
-            ),
-            /browserWindow.*requires/,
-          );
-          sinon.assert.notCalled(mkdir);
-          sinon.assert.notCalled(context.ensureExtension);
-          sinon.assert.notCalled(page.pptrPage.record);
-          sinon.assert.notCalled(page.pptrPage.screencast);
-        });
-      }
-
-      for (const mode of ['connected', 'websocket']) {
-        it(`rejects unconfirmed ${mode} launch despite isolated=true`, async () => {
-          const {page, context, response, args, browser} = createWindowMocks();
-          if (mode === 'connected') {
-            browser.process.returns(null);
-          } else {
-            browser.wsEndpoint.returns(
-              'ws://localhost:9222/devtools/browser/id',
-            );
-          }
-          const mkdir = sinon
-            .stub(fs, 'mkdtemp')
-            .rejects(new Error('unexpected filesystem write'));
-          await assert.rejects(
-            startScreencast({...args, isolated: true}).handler(
-              {params: {browserWindow: true}, page},
-              response,
-              context,
-            ),
-            /browserWindow.*requires/,
-          );
-          sinon.assert.notCalled(mkdir);
-          sinon.assert.notCalled(context.ensureExtension);
-          sinon.assert.notCalled(page.pptrPage.record);
-          sinon.assert.notCalled(page.pptrPage.screencast);
-        });
-      }
-
-      const windowSizes: Array<[string, number, number, number]> = [
-        ['Chrome/159.0.0.0', 2, 2560, 1800],
-        ['Chrome/160.0.0.0', 0.5, 1280, 900],
-        ['HeadlessChrome/159.0.0.0', 1, 1280, 900],
-      ];
-      for (const [version, dpr, maxWidth, maxHeight] of windowSizes) {
-        it(`records an isolated window on ${version} with DPR ${dpr}`, async () => {
-          const {page, context, response, args, browser, mockRecording} =
-            createWindowMocks();
-          browser.version.resolves(version);
-          page.pptrPage.evaluate.resolves({width: 1280, height: 900, dpr});
-          const filePath = '/tmp/window.mp4';
-          context.ensureExtension.resolves(filePath);
-          await startScreencast({...args, isolated: true}).handler(
-            {params: {filePath, browserWindow: true}, page},
-            response,
-            context,
-          );
-          sinon.assert.calledOnceWithExactly(
-            page.pptrPage.evaluate,
-            sinon.match.func,
-            true,
-          );
-          sinon.assert.calledOnceWithExactly(page.pptrPage.record, {
-            path: filePath,
-            fps: undefined,
-            maxWidth,
-            maxHeight,
-            browserWindow: true,
-          });
-          sinon.assert.notCalled(page.pptrPage.screencast);
-          sinon.assert.calledOnceWithExactly(page.setScreenRecorder, {
-            recorder: mockRecording,
-            filePath,
-          });
-        });
-      }
-
-      const measurements = [
-        {
-          browserWindow: true,
-          outerWidth: 1280,
-          outerHeight: 900,
-          dpr: 2,
-          maxWidth: 2560,
-          maxHeight: 1800,
-        },
-        {
-          browserWindow: true,
-          outerWidth: 1280,
-          outerHeight: 900,
-          dpr: 0.5,
-          maxWidth: 1280,
-          maxHeight: 900,
-        },
-        {
-          browserWindow: true,
-          outerWidth: 0,
-          outerHeight: 0,
-          dpr: 0.5,
-          maxWidth: 800,
-          maxHeight: 600,
-        },
-        {
-          browserWindow: false,
-          outerWidth: 1280,
-          outerHeight: 900,
-          dpr: 0.5,
-          maxWidth: 400,
-          maxHeight: 300,
-        },
-      ];
-      for (const measurement of measurements) {
-        it(`measures outer=${measurement.outerWidth} window=${measurement.browserWindow} DPR=${measurement.dpr}`, async () => {
-          const {page, context, response, args} = createWindowMocks();
-          const window = {
-            innerWidth: 800,
-            innerHeight: 600,
-            outerWidth: measurement.outerWidth,
-            outerHeight: measurement.outerHeight,
-            devicePixelRatio: measurement.dpr,
-          };
-          page.pptrPage.evaluate.callsFake(async (fn, ...args) => {
-            assert.equal(typeof fn, 'function');
-            return runInNewContext(`(${fn.toString()})(...args)`, {
-              window,
-              args,
-            });
-          });
-          const filePath = '/tmp/measured.mp4';
-          context.ensureExtension.resolves(filePath);
-          await startScreencast({...args, isolated: true}).handler(
-            {
-              params: {filePath, browserWindow: measurement.browserWindow},
-              page,
-            },
-            response,
-            context,
-          );
-          sinon.assert.calledOnceWithExactly(page.pptrPage.record, {
-            path: filePath,
-            fps: undefined,
-            maxWidth: measurement.maxWidth,
-            maxHeight: measurement.maxHeight,
-            ...(measurement.browserWindow ? {browserWindow: true} : {}),
-          });
-        });
-      }
-
-      for (const browserWindow of [false, undefined]) {
-        it(`keeps page recording for browserWindow=${browserWindow} in attach mode`, async () => {
-          const {page, context, response, args} = createScreencastMocks();
-          page.pptrPage.evaluate.resolves({width: 800, height: 600, dpr: 0.5});
-          const filePath = '/tmp/page.mp4';
-          context.ensureExtension.resolves(filePath);
-          await startScreencast({
-            ...args,
-            browserUrl: 'http://localhost:9222',
-          }).handler(
-            {params: {filePath, browserWindow}, page},
-            response,
-            context,
-          );
-          sinon.assert.calledOnceWithExactly(page.pptrPage.record, {
-            path: filePath,
-            fps: undefined,
-            maxWidth: 400,
-            maxHeight: 300,
-          });
-          sinon.assert.notCalled(page.pptrPage.browser);
-          sinon.assert.notCalled(page.pptrPage.screencast);
-        });
-      }
-
-      it('preserves the Chrome error and removes temporary output on window failure', async () => {
-        const {page, context, response, args} = createWindowMocks();
-        context.ensureExtension.callsFake(async filePath => `${filePath}.mp4`);
-        page.pptrPage.record.rejects(
-          new Error(
-            'Protocol error (Page.startScreenRecording): Recording the browser window is not supported for an undocked DevTools window.',
-          ),
-        );
-        await assert.rejects(
-          startScreencast({...args, isolated: true}).handler(
-            {params: {browserWindow: true}, page},
-            response,
-            context,
-          ),
-          /not supported for an undocked DevTools window/,
-        );
-        const tempPath = page.pptrPage.record.firstCall.args[0]?.path;
-        assert.ok(tempPath);
-        await assert.rejects(fs.access(path.dirname(tempPath)));
-        sinon.assert.notCalled(page.setScreenRecorder);
-      });
-    });
-
-    describe('with --experimental-screencast', () => {
-      const legacyArgs = parseArgs('--experimental-screencast');
-
-      it('starts a screencast recording with filePath', async () => {
-        const {page, context, response, mockRecorder} = createScreencastMocks();
-
-        const filePath: `${string}.mp4` = `${path.join(
-          os.tmpdir(),
-          'test-recording',
-        )}.mp4`;
-        context.ensureExtension.resolves(filePath);
-
-        await startScreencast(legacyArgs).handler(
-          {params: {filePath}, page},
-          response,
-          context,
-        );
-
-        sinon.assert.calledOnceWithExactly(
-          context.ensureExtension,
-          filePath,
-          '.mp4',
-        );
-        sinon.assert.calledOnceWithExactly(page.pptrPage.screencast, {
-          path: filePath,
-          format: 'mp4',
-          ffmpegPath: undefined,
-          fps: undefined,
-        });
-        sinon.assert.notCalled(page.pptrPage.record);
-        sinon.assert.calledOnceWithExactly(page.setScreenRecorder, {
-          recorder: mockRecorder,
-          filePath,
-        });
-        sinon.assert.calledOnceWithExactly(
-          response.appendResponseLine,
-          `Screencast recording started. The recording will be saved to ${filePath}. Use screencast_stop to stop recording.`,
-        );
-      });
-
-      it('records WebM for an uppercase extension (case-insensitive)', async () => {
-        const {page, context, response, mockRecorder} = createScreencastMocks();
-
-        const requestedPath = `${path.join(os.tmpdir(), 'test-recording')}.WEBM`;
-        const expectedPath: `${string}.webm` = `${path.join(
-          os.tmpdir(),
-          'test-recording',
-        )}.webm`;
-        context.ensureExtension.resolves(expectedPath);
-
-        await startScreencast(legacyArgs).handler(
-          {params: {filePath: requestedPath}, page},
-          response,
-          context,
-        );
-
-        sinon.assert.calledOnceWithExactly(
-          context.ensureExtension,
-          requestedPath,
-          '.webm',
-        );
-        sinon.assert.calledOnceWithExactly(page.pptrPage.screencast, {
-          path: expectedPath,
-          format: 'webm',
-          ffmpegPath: undefined,
-          fps: undefined,
-        });
-        sinon.assert.calledOnceWithExactly(page.setScreenRecorder, {
-          recorder: mockRecorder,
-          filePath: expectedPath,
-        });
-      });
-
-      it('rejects an unsupported extension instead of silently using mp4', async () => {
-        const {page, context, response} = createScreencastMocks();
-        const filePath = `${path.join(os.tmpdir(), 'recording')}.avi`;
-
-        await assert.rejects(
-          startScreencast(legacyArgs).handler(
-            {params: {filePath}, page},
-            response,
-            context,
-          ),
-          /Unsupported screencast file extension/,
-        );
-
+    for (const params of [
+      {browserWindow: true},
+      {browserWindow: false},
+      {filePath: '/tmp/recording.webm'},
+      {filePath: '/tmp/recording.WEBM'},
+      {filePath: '/tmp/recording.avi'},
+      {format: 'webm'},
+    ]) {
+      it(`rejects unsupported recording input ${JSON.stringify(params)} without side effects`, async () => {
+        const {page, context, response, args} = createScreencastMocks();
+        const mkdir = sinon.stub(fs, 'mkdtemp');
+        const tool = startScreencast(args);
+        await assert.rejects(async () => {
+          const parsed = parseToolParams(tool.schema, {pageId: 1, ...params});
+          await tool.handler({params: parsed, page}, response, context);
+        }, /Invalid tool arguments/);
+        sinon.assert.notCalled(mkdir);
         sinon.assert.notCalled(context.ensureExtension);
+        sinon.assert.notCalled(page.pptrPage.evaluate);
+        sinon.assert.notCalled(page.pptrPage.record);
         sinon.assert.notCalled(page.pptrPage.screencast);
         sinon.assert.notCalled(page.setScreenRecorder);
       });
+    }
 
-      it('starts a screencast recording with temp file when no filePath', async () => {
-        const {page, context, response, mockRecorder} = createScreencastMocks();
-        const expectedPath: `${string}.mp4` = `${path.join(
-          os.tmpdir(),
-          'temp-screencast',
-        )}.mp4`;
-        context.ensureExtension.resolves(expectedPath);
-
-        await startScreencast(legacyArgs).handler(
-          {params: {}, page},
-          response,
-          context,
-        );
-
-        sinon.assert.calledOnce(context.ensureExtension);
-        assert.ok(context.ensureExtension.firstCall.args[0].endsWith('.mp4'));
-        assert.strictEqual(context.ensureExtension.firstCall.args[1], '.mp4');
-        sinon.assert.calledOnceWithExactly(page.pptrPage.screencast, {
-          path: expectedPath,
-          format: 'mp4',
-          ffmpegPath: undefined,
-          fps: undefined,
+    for (const [dpr, maxWidth, maxHeight] of [
+      [2, 1600, 1200],
+      [0.5, 400, 300],
+      [0, 1, 1],
+    ]) {
+      it(`records only the page viewport at DPR ${dpr}`, async () => {
+        const {page, context, response, args} = createScreencastMocks();
+        page.pptrPage.evaluate.callsFake(async fn => {
+          assert.equal(typeof fn, 'function');
+          return runInNewContext(`(${fn.toString()})()`, {
+            window: {
+              innerWidth: 800,
+              innerHeight: 600,
+              outerWidth: 1280,
+              outerHeight: 900,
+              devicePixelRatio: dpr,
+            },
+          });
         });
-        sinon.assert.calledOnceWithExactly(page.setScreenRecorder, {
-          recorder: mockRecorder,
-          filePath: expectedPath,
-        });
-      });
-
-      it('provides a clear error when ffmpeg is not found', async () => {
-        const {page, context, response} = createScreencastMocks();
-        const filePath: `${string}.mp4` = `${path.join(os.tmpdir(), 'test')}.mp4`;
+        const filePath = '/tmp/page.mp4';
         context.ensureExtension.resolves(filePath);
-        page.pptrPage.screencast.rejects(new Error('spawn ffmpeg ENOENT'));
-
-        await assert.rejects(
-          startScreencast(legacyArgs).handler(
-            {params: {filePath}, page},
-            response,
-            context,
-          ),
-          /ffmpeg is required for screencast recording/,
-        );
-
-        sinon.assert.calledOnceWithExactly(
-          context.ensureExtension,
-          filePath,
-          '.mp4',
-        );
-        sinon.assert.notCalled(page.setScreenRecorder);
-      });
-
-      it('cleans up the generated temp directory if recording fails to start', async () => {
-        const {page, context, response} = createScreencastMocks();
-        context.ensureExtension.callsFake(async filePath => `${filePath}.mp4`);
-        page.pptrPage.screencast.rejects(new Error('spawn ffmpeg ENOENT'));
-
-        await assert.rejects(
-          startScreencast(legacyArgs).handler(
-            {params: {}, page},
-            response,
-            context,
-          ),
-          /ffmpeg is required for screencast recording/,
-        );
-
-        const tempPath = page.pptrPage.screencast.firstCall.args[0]?.path;
-        assert.ok(tempPath);
-        await assert.rejects(fs.access(path.dirname(tempPath)));
-        sinon.assert.notCalled(page.setScreenRecorder);
-      });
-
-      it('passes ffmpegPath from args to puppeteer', async () => {
-        const {page, context, response, mockRecorder} = createScreencastMocks();
-        const filePath: `${string}.mp4` = `${path.join(os.tmpdir(), 'test')}.mp4`;
-        context.ensureExtension.resolves(filePath);
-
-        const experimentalFfmpegPath = '/custom/path/to/ffmpeg';
-        const args = parseArgs(
-          '--experimental-screencast',
-          `--experimental-ffmpeg-path=${experimentalFfmpegPath}`,
-        );
         await startScreencast(args).handler(
           {params: {filePath}, page},
           response,
           context,
         );
-
-        sinon.assert.calledOnceWithExactly(page.pptrPage.screencast, {
+        sinon.assert.calledOnceWithExactly(page.pptrPage.record, {
           path: filePath,
-          format: 'mp4',
-          ffmpegPath: experimentalFfmpegPath,
           fps: undefined,
+          maxWidth,
+          maxHeight,
         });
-        sinon.assert.calledOnceWithExactly(page.setScreenRecorder, {
-          recorder: mockRecorder,
-          filePath,
-        });
+        sinon.assert.notCalled(page.pptrPage.browser);
+        sinon.assert.notCalled(page.pptrPage.screencast);
       });
+    }
 
-      it('passes screencast fps from args to puppeteer', async () => {
-        const {page, context, response} = createScreencastMocks();
-        const filePath: `${string}.mp4` = `${path.join(os.tmpdir(), 'test')}.mp4`;
-        context.ensureExtension.resolves(filePath);
+    it('removes generated output if path resolution fails before recording', async () => {
+      const {page, context, response, args} = createScreencastMocks();
+      using directory = createTempDir();
+      sinon.stub(fs, 'mkdtemp').resolves(directory.path);
+      const error = new Error('output path unavailable');
+      context.ensureExtension.rejects(error);
+      await assert.rejects(
+        startScreencast(args).handler({params: {}, page}, response, context),
+        failure => failure === error,
+      );
+      await assert.rejects(fs.access(directory.path));
+      sinon.assert.notCalled(page.pptrPage.record);
+      sinon.assert.notCalled(page.setScreenRecorder);
+    });
 
-        const args = parseArgs(
-          '--experimental-screencast',
-          '--screencast-fps=10',
-        );
-        await startScreencast(args).handler(
+    it('preserves caller output and the original cause when native recording fails', async () => {
+      const {page, context, response, args} = createScreencastMocks();
+      using directory = createTempDir();
+      const filePath = `${directory.path}/existing.mp4`;
+      await fs.writeFile(filePath, 'existing recording');
+      context.ensureExtension.resolves(filePath);
+      const error = new Error('native recording failed', {
+        cause: new Error('inner'),
+      });
+      page.pptrPage.record.rejects(error);
+      await assert.rejects(
+        startScreencast(args).handler(
           {params: {filePath}, page},
           response,
           context,
-        );
-
-        sinon.assert.calledOnceWithExactly(page.pptrPage.screencast, {
-          path: filePath,
-          format: 'mp4',
-          ffmpegPath: undefined,
-          fps: 10,
-        });
-      });
+        ),
+        failure => failure === error,
+      );
+      assert.equal(await fs.readFile(filePath, 'utf8'), 'existing recording');
+      sinon.assert.notCalled(page.pptrPage.screencast);
+      sinon.assert.notCalled(page.setScreenRecorder);
     });
   });
 

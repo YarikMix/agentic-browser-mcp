@@ -20,7 +20,6 @@ import {ownershipStoreError} from '../src/ownership/FileLocks.js';
 import {loadState, resolveClientKey} from '../src/ownership/session-state.mjs';
 import {OwnershipError} from '../src/ownership/types.js';
 import {HeapSnapshotManager} from '../src/processors/HeapSnapshotManager.js';
-import {SlimMcpResponse} from '../src/SlimMcpResponse.js';
 import {ClearcutLogger} from '../src/telemetry/ClearcutLogger.js';
 import {FilePersistence} from '../src/telemetry/persistence.js';
 import {McpClient, WatchdogMessageType} from '../src/telemetry/types.js';
@@ -51,6 +50,7 @@ import {
   selectPage,
   tabSession,
 } from '../src/tools/pages.js';
+import {startScreencast} from '../src/tools/screencast.js';
 import {screenshot} from '../src/tools/screenshot.js';
 import {evaluateScript} from '../src/tools/script.js';
 import {takeSnapshot, waitFor} from '../src/tools/snapshot.js';
@@ -471,9 +471,8 @@ describe('ToolHandler', () => {
   }
 
   for (const structured of [false, true]) {
-    it(`returns exact new_page target in slim mode (structured=${structured})`, async () => {
+    it(`returns exact new_page target in full output (structured=${structured})`, async () => {
       const args = createMockParsedArguments({
-        slim: true,
         experimentalStructuredContent: structured,
         backgroundNewPages: true,
       });
@@ -487,6 +486,7 @@ describe('ToolHandler', () => {
       const context = createMockMcpContext({selectedPage: selected});
       context.ensureBrowser.resolves(createMockPuppeteerBrowser());
       context.getPages.returns([created, selected]);
+      context.createPagesSnapshot.resolves([created, selected]);
       context.newPage.resolves(created);
       const result = await new ToolHandler(
         newPage(args),
@@ -496,17 +496,14 @@ describe('ToolHandler', () => {
       ).handle({url: 'https://example.com/'});
 
       assert.notEqual(result.isError, true);
-      assert.deepEqual(result.content, [{type: 'text', text: ''}]);
-      assert.deepEqual(
-        result.structuredContent,
-        structured
-          ? {
-              type: 'text',
-              text: '',
-              createdPage: {id: 7, targetId: 'target-A'},
-            }
-          : undefined,
-      );
+      if (structured) {
+        assert.deepEqual(result.structuredContent?.createdPage, {
+          id: 7,
+          targetId: 'target-A',
+        });
+      } else {
+        assert.equal(result.structuredContent, undefined);
+      }
       sinon.assert.notCalled(context.selectPage);
     });
   }
@@ -562,9 +559,9 @@ describe('ToolHandler', () => {
     }
   }
 
-  it('does not enable screenshots in slim mode for structured output', async () => {
+  it('does not enable screenshots in a disabled category for structured output', async () => {
     const args = createMockParsedArguments({
-      slim: true,
+      categoryDebugging: false,
       experimentalStructuredContent: true,
     });
     const page = createMockMcpPage({id: 1});
@@ -581,6 +578,29 @@ describe('ToolHandler', () => {
     sinon.assert.notCalled(page.pptrPage.screenshot);
     sinon.assert.notCalled(context.saveTemporaryFile);
   });
+
+  for (const params of [
+    {browserWindow: true},
+    {browserWindow: false},
+    {filePath: '/tmp/recording.webm'},
+    {format: 'webm'},
+  ]) {
+    it(`rejects unsupported recording input before browser access: ${JSON.stringify(params)}`, async () => {
+      const args = createMockParsedArguments();
+      const context = createMockMcpContext();
+      const result = await new ToolHandler(
+        startScreencast(args),
+        createMockServerConfig(args),
+        async () => context,
+        () => {},
+      ).handle({pageId: 1, ...params});
+      assert.equal(result.isError, true);
+      assert.match(getTextContent(result.content[0]), /Input validation error/);
+      sinon.assert.notCalled(context.ensureBrowser);
+      sinon.assert.notCalled(context.validatePath);
+      sinon.assert.notCalled(context.getPageById);
+    });
+  }
 
   it('rejects temporary + filePath before capturing a screenshot', async () => {
     const args = createMockParsedArguments();
@@ -1335,78 +1355,58 @@ describe('ToolHandler', () => {
     });
   }
 
-  for (const slim of [false, true]) {
-    for (const {error, message} of [
-      {
-        error: ownershipStoreError(),
-        message:
-          'OwnershipError: OWNERSHIP_STORE_UNAVAILABLE: Tab ownership store is unavailable or invalid.',
-      },
-      {
-        error: new OwnershipError('OWNERSHIP_BUSY', 'Session is closing.'),
-        message: 'OwnershipError: OWNERSHIP_BUSY: Session is closing.',
-      },
-      {
-        error: new OwnershipError('TAB_UNOWNED'),
-        message: 'OwnershipError: TAB_UNOWNED',
-      },
-      {
-        error: new OwnershipError(
-          'TAB_NOT_FOUND',
-          'TAB_NOT_FOUND: target disappeared.',
-        ),
-        message: 'OwnershipError: TAB_NOT_FOUND: target disappeared.',
-      },
-      {error: new Error('Legacy failure.'), message: 'Error: Legacy failure.'},
-    ]) {
-      it(`preserves public error codes for ${error.message} (slim=${slim})`, async () => {
-        const args = createMockParsedArguments({
-          slim,
-          experimentalStructuredContent: true,
-        });
-        const context = createMockMcpContext();
-        context.ensureBrowser.resolves(createMockPuppeteerBrowser());
-        if (slim) {
-          const response = new SlimMcpResponse(createMockServerConfig(args));
-          response.setError(error);
-          const result = await response.handle(context);
-          assert.deepStrictEqual(result.content, [
-            {type: 'text', text: message},
-          ]);
-          assert.equal(
-            Reflect.get(result.structuredContent, 'errorMessage'),
-            message,
-          );
-          assert.equal(
-            Reflect.get(result.structuredContent, 'diagnostic').message,
-            message,
-          );
-          return;
-        }
-        context.managePageOwnership.rejects(error);
-        const handler = new ToolHandler(
-          managePageOwnership(args),
-          createMockServerConfig(args),
-          async () => context,
-          () => {},
-        );
-        const result = await handler.handle({
-          pageId: 1,
-          action: 'adopt',
-          confirm: true,
-        });
-        assert.equal(result.isError, true);
-        assert.deepStrictEqual(result.content, [{type: 'text', text: message}]);
-        const structured = result.structuredContent;
-        assert.ok(structured !== null && typeof structured === 'object');
-        assert.equal(Reflect.get(structured, 'errorMessage'), message);
-        assert.equal(Reflect.get(structured, 'diagnostic').message, message);
-        sinon.assert.calledOnceWithExactly(context.managePageOwnership, 1, {
-          action: 'adopt',
-          confirm: true,
-        });
+  for (const {error, message} of [
+    {
+      error: ownershipStoreError(),
+      message:
+        'OwnershipError: OWNERSHIP_STORE_UNAVAILABLE: Tab ownership store is unavailable or invalid.',
+    },
+    {
+      error: new OwnershipError('OWNERSHIP_BUSY', 'Session is closing.'),
+      message: 'OwnershipError: OWNERSHIP_BUSY: Session is closing.',
+    },
+    {
+      error: new OwnershipError('TAB_UNOWNED'),
+      message: 'OwnershipError: TAB_UNOWNED',
+    },
+    {
+      error: new OwnershipError(
+        'TAB_NOT_FOUND',
+        'TAB_NOT_FOUND: target disappeared.',
+      ),
+      message: 'OwnershipError: TAB_NOT_FOUND: target disappeared.',
+    },
+    {error: new Error('Legacy failure.'), message: 'Error: Legacy failure.'},
+  ]) {
+    it(`preserves public error codes for ${error.message}`, async () => {
+      const args = createMockParsedArguments({
+        experimentalStructuredContent: true,
       });
-    }
+      const context = createMockMcpContext();
+      context.ensureBrowser.resolves(createMockPuppeteerBrowser());
+      context.managePageOwnership.rejects(error);
+      const handler = new ToolHandler(
+        managePageOwnership(args),
+        createMockServerConfig(args),
+        async () => context,
+        () => {},
+      );
+      const result = await handler.handle({
+        pageId: 1,
+        action: 'adopt',
+        confirm: true,
+      });
+      assert.equal(result.isError, true);
+      assert.deepStrictEqual(result.content, [{type: 'text', text: message}]);
+      const structured = result.structuredContent;
+      assert.ok(structured !== null && typeof structured === 'object');
+      assert.equal(Reflect.get(structured, 'errorMessage'), message);
+      assert.equal(Reflect.get(structured, 'diagnostic').message, message);
+      sinon.assert.calledOnceWithExactly(context.managePageOwnership, 1, {
+        action: 'adopt',
+        confirm: true,
+      });
+    });
   }
 
   it('omits ownership parameters from logs without mutating handler input', async () => {
@@ -3043,43 +3043,6 @@ describe('ToolHandler', () => {
     );
   });
 
-  it('disables slim evaluate tool when javascriptEvaluation is false', async () => {
-    const mockContext = createMockMcpContext();
-
-    const defaultConfig = parseConfig(['--slim']);
-    const defaultTool = createTools(defaultConfig.resolved).find(
-      t => t.name === 'evaluate',
-    );
-    if (!defaultTool) {
-      assert.fail('evaluate not found');
-    }
-    const defaultHandler = new ToolHandler(
-      defaultTool,
-      defaultConfig,
-      async () => mockContext,
-      sinon.spy(),
-    );
-    assert.strictEqual(defaultHandler.disabled, false);
-
-    const disabledConfig = parseConfig([
-      '--slim',
-      '--javascriptEvaluation=false',
-    ]);
-    const disabledTool = createTools(disabledConfig.resolved).find(
-      t => t.name === 'evaluate',
-    );
-    if (!disabledTool) {
-      assert.fail('evaluate not found');
-    }
-    const disabledHandler = new ToolHandler(
-      disabledTool,
-      disabledConfig,
-      async () => mockContext,
-      sinon.spy(),
-    );
-    assert.strictEqual(disabledHandler.disabled, true);
-  });
-
   it('disables set_logpoints when javascriptEvaluation is false', async () => {
     const mockContext = createMockMcpContext();
 
@@ -3120,119 +3083,6 @@ describe('ToolHandler', () => {
         : '',
       /Tool set_logpoints requires flag --javascriptEvaluation and is currently disabled/,
     );
-  });
-
-  describe('slim mode', () => {
-    function createHandler(toolName: string, argv: string[]) {
-      const config = parseConfig(argv);
-      const tool = createTools(config.resolved).find(t => t.name === toolName);
-      if (!tool) {
-        assert.fail(`${toolName} not found`);
-      }
-      return new ToolHandler(
-        tool,
-        config,
-        async () => createMockMcpContext(),
-        sinon.spy(),
-      );
-    }
-
-    it('disables slim tools without --slim', async () => {
-      const handler = createHandler('navigate', []);
-
-      assert.strictEqual(handler.disabled, true);
-      const result = await handler.handle({url: 'https://example.com'});
-      assert.strictEqual(result.isError, true);
-      assert.deepStrictEqual(result.content, [
-        {
-          type: 'text',
-          text: 'Error: Tool navigate is only available with --slim.',
-        },
-      ]);
-    });
-
-    it('disables non-slim tools with --slim', async () => {
-      const handler = createHandler('navigate_page', ['--slim']);
-
-      assert.strictEqual(handler.disabled, true);
-      const result = await handler.handle({url: 'https://example.com'});
-      assert.strictEqual(result.isError, true);
-      assert.deepStrictEqual(result.content, [
-        {
-          type: 'text',
-          text: 'Error: Tool navigate_page is not available with --slim.',
-        },
-      ]);
-    });
-
-    function createResponseRecordingHandler(slim: boolean) {
-      const config = parseConfig(slim ? ['--slim'] : []);
-      const toolHandler = sinon.stub().resolves();
-      const tool = defineBrowserlessTool(() => ({
-        name: 'response_tool',
-        description: 'A tool that records the response it gets',
-        annotations: {
-          category: ToolCategory.MEMORY,
-          readOnlyHint: true,
-          conditions: slim ? ['slim'] : [],
-        },
-        schema: {},
-        blockedByDialog: false,
-        verifyFilesSchema: {},
-        handler: toolHandler,
-      }))(config.resolved);
-      const context = createMockMcpContext();
-      const handler = new ToolHandler(
-        tool,
-        config,
-        async () => context,
-        sinon.spy(),
-      );
-      return {handler, toolHandler, context};
-    }
-
-    it('creates a SlimMcpResponse for slim tools', async () => {
-      const {handler, toolHandler, context} =
-        createResponseRecordingHandler(true);
-
-      await handler.handle({});
-
-      sinon.assert.calledOnceWithExactly(
-        toolHandler,
-        {params: {}, signal: sinon.match.instanceOf(AbortSignal)},
-        sinon.match.instanceOf(SlimMcpResponse),
-        context,
-      );
-    });
-
-    it('creates an McpResponse that is not a SlimMcpResponse for other tools', async () => {
-      sinon
-        .stub(McpResponse.prototype, 'handle')
-        .resolves({content: [], structuredContent: {}});
-      const {handler, toolHandler, context} =
-        createResponseRecordingHandler(false);
-
-      await handler.handle({});
-
-      sinon.assert.calledOnceWithExactly(
-        toolHandler,
-        {params: {}, signal: sinon.match.instanceOf(AbortSignal)},
-        sinon.match(
-          response =>
-            response instanceof McpResponse &&
-            !(response instanceof SlimMcpResponse),
-        ),
-        context,
-      );
-    });
-
-    it('enables slim tools with --slim', () => {
-      assert.strictEqual(createHandler('navigate', ['--slim']).disabled, false);
-    });
-
-    it('disables slim tools in the full server mode', () => {
-      assert.strictEqual(createHandler('navigate', []).disabled, true);
-    });
   });
 
   it('validates files specified in verifyFilesSchema and rewrites input with validated paths/URLs', async () => {

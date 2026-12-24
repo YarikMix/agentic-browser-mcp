@@ -28,7 +28,6 @@ function sourceModules() {
     'src/ownership/types.ts': true,
     'src/ToolHandler.ts': true,
     'src/McpResponse.ts': true,
-    'src/SlimMcpResponse.ts': true,
     'src/tools/ToolDefinition.ts': true,
     'src/tools/categories.ts': true,
     'src/tools/pages.ts': true,
@@ -105,7 +104,6 @@ export function sourceResponseRuntime() {
   return {
     ...load(path.join(root, 'src/ToolHandler.ts')),
     ...load(path.join(root, 'src/McpResponse.ts')),
-    ...load(path.join(root, 'src/SlimMcpResponse.ts')),
     ...load(path.join(root, 'src/tools/snapshot.ts')),
     ...load(path.join(root, 'src/tools/pages.ts')),
     ...load(path.join(root, 'src/tools/ToolDefinition.ts')),

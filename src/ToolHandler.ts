@@ -23,10 +23,8 @@ import {
 } from './third_party/index.js';
 import {labels} from './tools/categories.js';
 import {
-  isAvailableInMode,
   isBrowserlessTool,
   isPageScopedTool,
-  isSlimTool,
   type AnyToolDefinition,
   type BrowserlessToolDefinition,
   type DefinedPageTool,
@@ -81,26 +79,17 @@ function isCookieTool(tool: AnyToolDefinition): boolean {
 
 class ToolCallTimeoutError extends Error {}
 
-type ResponseFactory = (
-  slim: boolean,
-  config: ReadonlyServerConfig,
-) => McpResponse;
+type ResponseFactory = (config: ReadonlyServerConfig) => McpResponse;
 
 let responseFactory: Promise<ResponseFactory> | undefined;
 
-/**
- * Loads the response classes on first use, because they import the browser
- * bundle through the formatters.
- */
+// Форматтеры загружают browser bundle, поэтому ответ создаётся по требованию.
 function loadResponseFactory(): Promise<ResponseFactory> {
-  responseFactory ??= Promise.all([
-    import('./McpResponse.js'),
-    import('./SlimMcpResponse.js'),
-  ]).then(([mcpResponseModule, slimMcpResponseModule]) => (slim, config) => {
-    return slim
-      ? new slimMcpResponseModule.SlimMcpResponse(config)
-      : new mcpResponseModule.McpResponse(config);
-  });
+  responseFactory ??= import('./McpResponse.js').then(
+    ({McpResponse}) =>
+      config =>
+        new McpResponse(config),
+  );
   return responseFactory;
 }
 
@@ -120,12 +109,6 @@ function getDisabledReason(
   tool: AnyToolDefinition,
   serverArgs: ParsedArguments,
 ): string | undefined {
-  if (!isAvailableInMode(tool, serverArgs)) {
-    return isSlimTool(tool)
-      ? `Tool ${tool.name} is only available with --slim.`
-      : `Tool ${tool.name} is not available with --slim.`;
-  }
-
   const category = tool.annotations.category;
   if (category) {
     const flag = categoryToFlagName(category);
@@ -281,11 +264,10 @@ function errorResult(error: unknown, stage: string): CallToolResult {
  * the selected page. `args` can be the raw or the parsed arguments.
  */
 function routedPageId(
-  tool: AnyToolDefinition,
   serverArgs: ParsedArguments,
   args: Record<string, unknown>,
 ): number | undefined {
-  if (!serverArgs.pageIdRouting || isSlimTool(tool)) {
+  if (!serverArgs.pageIdRouting) {
     return undefined;
   }
   const {pageId} = args;
@@ -470,7 +452,7 @@ export class ToolHandler {
         context.assertTabListCurrent(tabListAdmission);
       }
       if (isPageScopedTool(tool)) {
-        const pageId = routedPageId(tool, this.#config.resolved, params);
+        const pageId = routedPageId(this.#config.resolved, params);
         const targetPage =
           pageId !== undefined
             ? context.getPageById(pageId)
@@ -558,7 +540,7 @@ export class ToolHandler {
       case 'none':
         return undefined;
       case 'page': {
-        const pageId = routedPageId(tool, this.#config.resolved, rawArgs);
+        const pageId = routedPageId(this.#config.resolved, rawArgs);
         return pageId !== undefined
           ? context.pageTaskQueue(pageId)
           : context.taskQueue;
@@ -647,7 +629,7 @@ export class ToolHandler {
     let response: McpResponse | undefined;
     try {
       logger?.(`${tool.name} request`);
-      response = createResponse(isSlimTool(tool), this.#config);
+      response = createResponse(this.#config);
       // The execution owns the queue even when its caller stops waiting.
       const execution = isBrowserlessTool(tool)
         ? this.#runBrowserlessTool(tool, params, response, context, signal)
