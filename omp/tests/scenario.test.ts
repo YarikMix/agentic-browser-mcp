@@ -559,6 +559,85 @@ test('diagnostic text never authorizes evidence and partial replies keep their s
   }
 });
 
+test('native and namespace select substantive response text without reading diagnostic or block getters', async () => {
+  for (const namespace of [false, true]) {
+    let getterCalls = 0;
+    const inaccessible = Object.defineProperties(
+      {},
+      {
+        type: {value: 'text'},
+        text: {
+          get() {
+            getterCalls++;
+            throw new Error('SECRET_GETTER');
+          },
+        },
+      },
+    );
+    for (const content of [
+      'Error: original WAIT_TIMEOUT\nCause: Error: response body',
+      [
+        inaccessible,
+        {type: 'text', text: ' \t '},
+        {type: 'image', text: 'SECRET_IMAGE'},
+        {type: 'text', text: 'Error: original WAIT_TIMEOUT'},
+        {type: 'text', text: 'Cause: Error: response body'},
+      ],
+    ]) {
+      const data = Object.defineProperty(
+        {
+          errorMessage: ' \t\n ',
+          agentBrowser: {
+            generation: 'generation-one',
+            structured: true,
+            background: true,
+            tools: operations.map(name => names[name]),
+          },
+        },
+        'diagnostic',
+        {
+          get() {
+            getterCalls++;
+            throw new Error('SECRET_GETTER');
+          },
+        },
+      );
+      const f = browserFixture({
+        namespace,
+        reply: ({name}) => {
+          if (name !== 'click') {
+            return undefined;
+          }
+          return {
+            response: namespace
+              ? {isError: true, structured: data, content}
+              : {
+                  details: {
+                    isError: true,
+                    structuredContent: data,
+                    rawContent: content,
+                  },
+                },
+          };
+        },
+      });
+      const report = await runScenario(f.bridge, plan);
+      assert.equal(report.status, 'blocked');
+      assert.equal(report.reason, 'TOOL_REJECTED');
+      assert.equal(report.error.stage, 'tool');
+      assert.equal(
+        report.error.message,
+        'Error: original WAIT_TIMEOUT\nCause: Error: response body',
+      );
+      assert.equal(report.error.code, undefined);
+      assert.equal(f.calls.at(-1)?.name, 'click');
+      assert.equal(f.calls.filter(call => call.name === 'click').length, 1);
+      assert.equal(getterCalls, 0);
+      secretFree(report);
+    }
+  }
+});
+
 test('namespace error with forged fields remains uncertain', async () => {
   const f = browserFixture({
     namespace: true,

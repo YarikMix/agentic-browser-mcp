@@ -45,6 +45,7 @@ import {
 import {listNetworkRequests} from '../src/tools/network.js';
 import {
   managePageOwnership,
+  navigatePage,
   newPage,
   openTabPair,
   selectPage,
@@ -642,6 +643,66 @@ describe('ToolHandler', () => {
     sinon.assert.calledOnce(page.pptrPage.screenshot);
     sinon.assert.notCalled(context.saveFile);
   });
+
+  for (const structured of [false, true]) {
+    for (const [type, method] of [
+      ['url', 'goto'],
+      ['back', 'goBack'],
+      ['forward', 'goForward'],
+      ['reload', 'reload'],
+    ] satisfies Array<
+      [
+        'url' | 'back' | 'forward' | 'reload',
+        'goto' | 'goBack' | 'goForward' | 'reload',
+      ]
+    >) {
+      it(`returns ${method} failure once with pages and its original cause (structured=${structured})`, async () => {
+        const args = createMockParsedArguments({
+          experimentalStructuredContent: structured,
+        });
+        const page = createMockMcpPage({id: 1});
+        const context = createMockMcpContext({selectedPage: page});
+        context.ensureBrowser.resolves(createMockPuppeteerBrowser());
+        context.getPageById.returns(page);
+        page.pptrPage.url.returns('https://example.test/current');
+        const error = new TypeError('Navigation refused', {
+          cause: new Error('transport failed'),
+        });
+        page.pptrPage[method].rejects(error);
+        const setError = sinon.spy(McpResponse.prototype, 'setError');
+        const result = await new ToolHandler(
+          navigatePage(args),
+          createMockServerConfig(args),
+          async () => context,
+          () => {},
+        ).handle({pageId: 1, type, url: 'https://example.test/'});
+        assert.equal(result.isError, true);
+        assert.ok(result.structuredContent);
+        assert.deepEqual(Reflect.get(result.structuredContent, 'diagnostic'), {
+          stage: 'execution',
+          message:
+            'TypeError: Navigation refused\nCause: Error: transport failed',
+        });
+        assert.equal(
+          Reflect.get(result.structuredContent, 'errorCode'),
+          undefined,
+        );
+        const output = JSON.stringify(result.content);
+        assert.equal(output.match(/Navigation refused/g)?.length, 1);
+        assert.doesNotMatch(output, /Successfully|Unable to/);
+        assert.match(output, /https:\/\/example\.test\/current/);
+        if (structured) {
+          assert.match(
+            JSON.stringify(Reflect.get(result.structuredContent, 'pages')),
+            /"id":1/,
+          );
+        }
+        sinon.assert.calledOnceWithExactly(setError, error, 'execution');
+        sinon.assert.calledOnce(page.pptrPage[method]);
+        sinon.assert.notCalled(context.getDevToolsData);
+      });
+    }
+  }
 
   for (const structured of [false, true]) {
     for (const failure of ['text', 'transport', 'tool']) {
