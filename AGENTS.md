@@ -1,4 +1,13 @@
-This repository contains an MCP server and CLI for Chrome DevTools.
+This repository contains the native OMP browser server and its development tools.
+
+## Граница продукта
+
+Upstream — донор исходников, не цель совместимости. Единственный продукт —
+нативный OMP. Не восстанавливай исключённые подсистемы, навыки, npm-проверку
+обновлений или старые пути ради прежних установок без отдельного запроса.
+При переносе upstream проверь вызовы, динамические имена, GN, fixtures,
+состав пакета и тесты; удаляй предшественника вместе с прямыми потребителями.
+Выпуск доставляется только проверенным архивом Actions, не upstream npm.
 
 # Instructions
 

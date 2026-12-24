@@ -3,9 +3,12 @@
 // found in the LICENSE file.
 
 import assert from 'node:assert';
+import {spawnSync} from 'node:child_process';
+import {writeFileSync} from 'node:fs';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {after, describe, it} from 'node:test';
+import {pathToFileURL} from 'node:url';
 import sinon from 'sinon';
 
 import type {ParsedArguments} from '../src/config/mcp-options.js';
@@ -99,6 +102,62 @@ after(() => {
 });
 
 describe('McpResponse', () => {
+  for (const [format, codec] of [
+    ['toon', '@toon-format/toon'],
+    ['gcf', '@blackwell-systems/gcf'],
+  ]) {
+    it(`preserves the unavailable ${format} codec cause without suggesting an upstream server`, () => {
+      using directory = createTempDir('codec-unavailable-');
+      const hooks = join(directory.path, 'hooks.mjs');
+      const register = join(directory.path, 'register.mjs');
+      writeFileSync(
+        hooks,
+        [
+          'export async function resolve(specifier, context, nextResolve) {',
+          `  if (specifier === ${JSON.stringify(codec)}) throw new Error('Codec unavailable for test');`,
+          '  return nextResolve(specifier, context);',
+          '}',
+        ].join('\n'),
+      );
+      writeFileSync(
+        register,
+        [
+          "import {register} from 'node:module';",
+          `register(${JSON.stringify(pathToFileURL(hooks).href)});`,
+        ].join('\n'),
+      );
+      const responseModule = pathToFileURL(
+        join(import.meta.dirname, '../src/McpResponse.js'),
+      ).href;
+      const mocksModule = pathToFileURL(
+        join(import.meta.dirname, 'mocks.js'),
+      ).href;
+      const result = spawnSync(
+        process.execPath,
+        [
+          '--import',
+          pathToFileURL(register).href,
+          '--input-type=module',
+          '--eval',
+          [
+            "import assert from 'node:assert/strict';",
+            `import {McpResponse} from ${JSON.stringify(responseModule)};`,
+            `import {createMockMcpContext, createMockServerConfig} from ${JSON.stringify(mocksModule)};`,
+            'const response = new McpResponse(createMockServerConfig());',
+            `await assert.rejects(response.handle(createMockMcpContext(), ${JSON.stringify(format)}), error => {`,
+            `  assert.ok(error.message.includes(${JSON.stringify(codec)}));`,
+            '  assert.doesNotMatch(error.message, /npx|chrome-devtools-mcp@latest|npm install/);',
+            "  assert.equal(error.cause?.message, 'Codec unavailable for test');",
+            '  return true;',
+            '});',
+          ].join('\n'),
+        ],
+        {encoding: 'utf8', timeout: 15_000},
+      );
+      assert.equal(result.status, 0, result.stderr);
+    });
+  }
+
   it('reports trusted uncertain pair failure without enumerating pages or cleanup diagnostics', async () => {
     const context = createMockMcpContext();
     const response = new McpResponse(createMockServerConfig());

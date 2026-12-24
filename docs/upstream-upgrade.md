@@ -44,6 +44,11 @@ upstream-базу, атрибуцию и generated references в одном PR.
 Не трогайте пользовательские профили, авторизацию, общий Chrome и конфиги других
 клиентов.
 
+Upstream — донор, не цель совместимости. Не возвращайте удалённые навыки,
+Gerrit/tag helpers, npm update checker или старые пути без отдельного запроса.
+При переносе сверяйте не только импорты, но и динамические имена, GN, fixtures,
+потребителей eval и фактический состав архива.
+
 ## 2. Проверить исходники в CI
 
 Полные sync/build/gen, GN/Ninja и их отдельные стадии выполняются только
@@ -89,6 +94,28 @@ GN `cli-options.ts` не отслеживается. Грязная generation �
 новые файлы, логи или секреты. Для OMP используются Bun и три изолированных exact
 SDK dev-пакета **19.5.0** в `omp/`; runtime использует SDK хоста без exact gate.
 
+### Разрешённая генерация серии очистки
+
+Возвращайте только diff из Actions, соответствующий принятому исходному изменению:
+
+- `docs/tool-reference.md` — удаление неактивных `mock_network`/`remove_network_mock`,
+  WebM и `browserWindow`; остальные имена OMP tools, навигация и grants сохраняются.
+- `docs/slim-tool-reference.md` — только удаление справочника вместе с генератором
+  при снятии slim-режима; не создавать заменяющий формат.
+- Автоблок `docs/configuration.md` и generated CLI options — снятие slim,
+  `categoryNetworkMocks`, `experimentalToonFormat`, `allowUnrestrictedPaths`,
+  `--workspace` и дублирующих написаний; `--filesystemRoot` и defaults остаются.
+- Generated CLI reference — только согласованные удаления CLI/daemon вместе
+  с генератором; без новых входов совместимости.
+- Метрики — только пересчёт действующего каталога; исторические ID не удалять.
+- `tests/third_party_notices.test.js.snapshot` — фактическая дельта notices от
+  снятых runtime imports, без скрытия лицензий оставшихся bundled dependencies.
+
+Этот этап выпуска не меняет tool schemas, flags или metrics; возможна только
+дельта notices после удаления runtime semver. Не принимать посторонние генерации,
+pin/dependency updates или изменение CI. Каждый diff отдельно просматривается
+перед включением и повторной проверкой чистого SHA.
+
 Запишите команды, exit status, pass/fail/cancel/skip и RED/GREEN. Полные проверки
 после интеграции выполняет один ответственный; недоступная среда не считается PASS.
 
@@ -121,7 +148,7 @@ SDK или несовпадение identity останавливают упак
 части GN и `verify` в одной попытке. Повтор только `package` не использует успех
 предыдущей попытки. Если нужен повтор проверки того же SHA, выберите
 **Re-run all jobs**. Ошибку теста сначала разберите, не повторяйте до успеха.
-Не запускайте унаследованные upstream Gerrit/tag/publish helpers.
+Upstream Gerrit/tag/publish helpers удалены, не восстанавливайте их при переносе.
 Нет npm/registry/store публикации или обещания готового выпуска до успешного CI.
 
 ## 4. Установка и отдельная живая приёмка

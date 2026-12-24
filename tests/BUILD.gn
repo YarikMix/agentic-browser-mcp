@@ -60,6 +60,7 @@ for_agents_test_module("root_tests") {
     "cli-imports.test.ts",
     "cli.test.ts",
     "discarded_tabs.test.ts",
+    "eval-prompt.test.ts",
     "fork-cookies.test.ts",
     "fork-network-overrides.test.ts",
     "index.test.ts",
@@ -78,6 +79,7 @@ for_agents_test_module("root_tests") {
 
   public_inputs = [
     "../scripts/build-info.d.mts",
+    "../scripts/eval-prompt.d.mts",
     "../scripts/lint-fork.d.mts",
     "../src/agentChrome/startup.d.mts",
     "../src/ownership/session-state.d.mts",

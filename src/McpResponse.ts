@@ -1173,28 +1173,24 @@ export class McpResponse implements Response {
       geolocation?: {latitude: number; longitude: number};
     } = {};
 
-    // Resolve the compact encoder based on the chosen format
+    // Загружаем кодек только для выбранного компактного формата.
     let compactEncode: ((val: unknown) => string) | undefined;
     if (dataFormat === 'toon') {
       try {
         compactEncode = await getToonEncode();
-      } catch {
+      } catch (cause) {
         throw new Error(
-          'The `@toon-format/toon` package is required to use --experimentalDataFormat=toon. ' +
-            'Make sure the peer dependency is installed:\n' +
-            '- For npx: npx --package chrome-devtools-mcp@latest --package @toon-format/toon@latest chrome-devtools-mcp --experimentalDataFormat=toon\n' +
-            '- For npm: npm install @toon-format/toon (add -g if installed globally)',
+          'The `@toon-format/toon` codec could not be loaded for --experimentalDataFormat=toon. Check the verified server package.',
+          {cause},
         );
       }
     } else if (dataFormat === 'gcf') {
       try {
         compactEncode = await getGcfEncode();
-      } catch {
+      } catch (cause) {
         throw new Error(
-          'The `@blackwell-systems/gcf` package is required to use --experimentalDataFormat=gcf. ' +
-            'Make sure the peer dependency is installed:\n' +
-            '- For npx: npx --package chrome-devtools-mcp@latest --package @blackwell-systems/gcf@latest chrome-devtools-mcp --experimentalDataFormat=gcf\n' +
-            '- For npm: npm install @blackwell-systems/gcf (add -g if installed globally)',
+          'The `@blackwell-systems/gcf` codec could not be loaded for --experimentalDataFormat=gcf. Check the verified server package.',
+          {cause},
         );
       }
     }

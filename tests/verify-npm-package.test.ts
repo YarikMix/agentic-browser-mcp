@@ -102,6 +102,22 @@ describe('npm package verification', () => {
     });
   }
 
+  for (const checker of [
+    'bin/check-latest-version.js',
+    'utils/check-for-updates.js',
+  ]) {
+    it(`rejects an old package containing ${checker}`, () => {
+      using directory = createTempDir('verify-package-');
+      packageFixture(directory.path);
+      const target = path.join(directory.path, 'out/Default/gen/src', checker);
+      fs.mkdirSync(path.dirname(target), {recursive: true});
+      fs.writeFileSync(target, '');
+      const result = verify(directory.path);
+      assert.equal(result.status, 1, result.stderr);
+      assert.ok(result.stderr.includes(checker), result.stderr);
+    });
+  }
+
   it('rejects malformed JavaScript that is included in the package', () => {
     using directory = createTempDir('verify-package-');
     packageFixture(directory.path);

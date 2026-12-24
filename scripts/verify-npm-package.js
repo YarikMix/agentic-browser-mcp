@@ -16,7 +16,7 @@ function verifyPackageContents() {
     const data = JSON.parse(output);
     const pkgData = Array.isArray(data) ? data[0] : data['chrome-devtools-mcp'];
     const files = pkgData.files.map(f => f.path);
-    // Check some important files.
+    // Проверяем обязательные компоненты поставки.
     const requiredPaths = [
       'LICENSE',
       'LICENSE-APACHE',
@@ -69,6 +69,8 @@ function verifyPackageContents() {
       if (
         file.startsWith('skills/') ||
         file.startsWith('out/Default/gen/skills/') ||
+        file === 'out/Default/gen/src/bin/check-latest-version.js' ||
+        file === 'out/Default/gen/src/utils/check-for-updates.js' ||
         forbiddenSuffixes.some(suffix => file.endsWith(suffix))
       ) {
         console.error(

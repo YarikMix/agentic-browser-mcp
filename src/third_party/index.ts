@@ -21,7 +21,7 @@ export type RunnerResult = LighthouseBundle.RunnerResult;
 export type OutputMode = LighthouseBundle.OutputMode;
 
 export type {YargsOptions, InferredOptionTypes} from './cli.js';
-export {yargs, hideBin, semver, PipeTransport} from './cli.js';
+export {yargs, hideBin, PipeTransport} from './cli.js';
 export {
   McpServer,
   ProtocolError,

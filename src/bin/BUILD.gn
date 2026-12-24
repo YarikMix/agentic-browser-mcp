@@ -6,7 +6,6 @@ import("../../for_agents.gni")
 
 for_agents_module("bin") {
   sources = [
-    "check-latest-version.ts",
     "chrome-devtools-mcp-main.ts",
     "chrome-devtools-mcp.ts",
     "chrome-devtools.ts",

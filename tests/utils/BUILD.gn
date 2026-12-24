@@ -10,7 +10,6 @@ for_agents_test_module("utils") {
     "TaskRunner.test.ts",
     "WaitForHelper.test.ts",
     "bytes.test.ts",
-    "check-for-updates.test.ts",
     "duration.test.ts",
     "errorHandling.test.ts",
     "files.test.ts",

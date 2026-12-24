@@ -15,6 +15,7 @@ import {parseArgs} from 'node:util';
 
 import {TestServer} from '../../out/Default/gen/for_agents/tests/server.js';
 
+import {prepareEvalPrompt} from './eval-prompt.mjs';
 import {
   Result,
   type CapturedFunctionCall,
@@ -24,7 +25,6 @@ import {
 // npm запускает копию скрипта в for_agents из корня форка.
 const ROOT_DIR = process.cwd();
 const SCENARIOS_DIR = path.join(ROOT_DIR, 'scripts', 'eval_scenarios');
-const SKILL_PATH = path.join(ROOT_DIR, 'skills', 'chrome-devtools', 'SKILL.md');
 export type {CapturedFunctionCall, TestScenario};
 export {Result};
 
@@ -44,8 +44,7 @@ async function runSingleScenario(
   server: TestServer,
   modelId: string,
   debug: boolean,
-  includeSkill: boolean,
-  skillPath: string = SKILL_PATH,
+  skillPath: string | undefined,
   extraServerArgs: string[] = [],
 ): Promise<void> {
   const debugLog = (...args: unknown[]) => {
@@ -65,16 +64,7 @@ async function runSingleScenario(
     const loadedScenario = await loadScenario(absolutePath);
     const scenario = {...loadedScenario};
 
-    // Prepend skill content if requested
-    if (includeSkill) {
-      if (!fs.existsSync(skillPath)) {
-        throw new Error(
-          `Skill file not found at ${skillPath}. Please ensure the skill file exists.`,
-        );
-      }
-      const skillContent = fs.readFileSync(skillPath, 'utf-8');
-      scenario.prompt = `${skillContent}\n\n---\n\n${scenario.prompt}`;
-    }
+    scenario.prompt = prepareEvalPrompt(scenario.prompt, skillPath);
 
     // Append random queryid to avoid caching issues and test distinct runs
     const randomId = Math.floor(Math.random() * 1000000);
@@ -202,10 +192,6 @@ async function main() {
         type: 'boolean',
         default: false,
       },
-      'include-skill': {
-        type: 'boolean',
-        default: false,
-      },
       'skill-path': {
         type: 'string',
       },
@@ -219,10 +205,10 @@ async function main() {
   const modelId = values.model;
   const debug = values.debug;
   const repeat = values.repeat;
-  const includeSkill = values['include-skill'] || Boolean(values['skill-path']);
-  const skillPath = values['skill-path']
-    ? path.resolve(ROOT_DIR, values['skill-path'])
-    : SKILL_PATH;
+  const skillPath =
+    values['skill-path'] === undefined
+      ? undefined
+      : path.resolve(ROOT_DIR, values['skill-path']);
   const extraServerArgs = values['server-args']
     ? values['server-args'].split(/\s+/)
     : [];
@@ -256,7 +242,6 @@ async function main() {
             server,
             modelId,
             debug,
-            includeSkill,
             skillPath,
             extraServerArgs,
           );
