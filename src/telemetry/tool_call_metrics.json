@@ -139,7 +139,8 @@
         "name": "script_length",
         "argType": "number"
       }
-    ]
+    ],
+    "isDeprecated": true
   },
   {
     "name": "evaluate_script",
@@ -405,7 +406,8 @@
         "name": "url_length",
         "argType": "number"
       }
-    ]
+    ],
+    "isDeprecated": true
   },
   {
     "name": "navigate_page",
@@ -577,7 +579,8 @@
       },
       {
         "name": "browser_window",
-        "argType": "boolean"
+        "argType": "boolean",
+        "isDeprecated": true
       }
     ]
   },
@@ -597,7 +600,8 @@
         "name": "file_path_length",
         "argType": "number"
       }
-    ]
+    ],
+    "isDeprecated": true
   },
   {
     "name": "select_page",

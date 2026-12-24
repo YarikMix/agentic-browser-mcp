@@ -196,16 +196,7 @@ The Chrome DevTools MCP server supports the following configuration option:
   - **Type:** boolean
   - **Default:** `false`
 
-- **`--experimentalScreencast`/ `--experimental-screencast`**
-  Use the legacy ffmpeg-based screencast implementation instead of the built-in Chrome recorder. Install ffmpeg https://www.ffmpeg.org/download.html and ensure it is available in the MCP server PATH. This option is deprecated and will be removed in favour of dependency-free screencast commands that are available by default.
-  - **Type:** boolean
-  - **Default:** `false`
-
-- **`--experimentalFfmpegPath`/ `--experimental-ffmpeg-path`**
-  Path to ffmpeg executable for legacy screencast recording (requires --experimentalScreencast).
-  - **Type:** string
-
-- **`--screencastFps`/ `--screencast-fps`, `--experimentalScreencastFps`**
+- **`--screencastFps`/ `--screencast-fps`**
   Frames per second to use for screencast recording. Lower values reduce file size and encoding load.
   - **Type:** number
 
@@ -220,12 +211,12 @@ The Chrome DevTools MCP server supports the following configuration option:
   - **Default:** `true`
 
 - **`--javascriptEvaluation`/ `--javascript-evaluation`**
-  Set to false to disable the server entry points for evaluating caller-provided JavaScript: evaluation tools (evaluate_script, set_logpoints, and slim evaluate) are disabled, the initScript parameter in navigate_page is turned off, and navigating to javascript:, data:, or vbscript: URLs is disallowed. This is not a JavaScript sandbox: page scripts and JavaScript triggered through other permitted browser interactions (e.g. clicks or typing) still run. If --experimentalDevtools is also enabled, the DevTools UI, including the Console that evaluates code in the inspected page, can be automated and is not restricted by this option. The client remains responsible for validating tool calls and parameters.
+  Set to false to disable the server entry points for evaluating caller-provided JavaScript: evaluation tools (evaluate_script and set_logpoints) are disabled, the initScript parameter in navigate_page is turned off, and navigating to javascript:, data:, or vbscript: URLs is disallowed. This is not a JavaScript sandbox: page scripts and JavaScript triggered through other permitted browser interactions (e.g. clicks or typing) still run. If --experimentalDevtools is also enabled, the DevTools UI, including the Console that evaluates code in the inspected page, can be automated and is not restricted by this option. The client remains responsible for validating tool calls and parameters.
   - **Type:** boolean
   - **Default:** `true`
 
 - **`--fileNavigations`/ `--file-navigations`**
-  Set to false to disallow navigating to file: URLs. When disabled, new_page, navigate_page, the slim navigate tool, install_pwa and launch_pwa reject file: URLs, including view-source: URLs that target them. This restricts navigations the server performs. It is not a filesystem sandbox: it does not affect pages the browser already had open when the server connected, and the browser can reach the filesystem by other means. Use OS sandboxing for full filesystem confinement.
+  Set to false to disallow navigating to file: URLs. When disabled, new_page, navigate_page, install_pwa and launch_pwa reject file: URLs, including view-source: URLs that target them. This restricts navigations the server performs. It is not a filesystem sandbox: it does not affect pages the browser already had open when the server connected, and the browser can reach the filesystem by other means. Use OS sandboxing for full filesystem confinement.
   - **Type:** boolean
   - **Default:** `true`
 
@@ -248,11 +239,6 @@ The Chrome DevTools MCP server supports the following configuration option:
   Number of navigations (including the current one) for which network requests and console messages are retained per page. Must be between 1 and 25. For earlier navigations, request URLs, status codes, and request and response headers are retained, which is sufficient to trace redirect hops, but response bodies are generally no longer available.
   - **Type:** number
   - **Default:** `3`
-
-- **`--slim`**
-  Exposes a "slim" set of 4 tools: explicit new_page, navigation, script execution and screenshots. New pages are owned by the caller.
-  - **Type:** boolean
-  - **Default:** `false`
 
 - **`--idleTimeout`/ `--idle-timeout`**
   Close or disconnect an idle browser after this duration without a tool call, as an integer followed by s, m or h, for example `90s`, `30m` or `2h` (at most 596h). Closes a launched browser (closing all open pages), or disconnects when using `--browserUrl`, `--wsEndpoint` or `--autoConnect` while leaving that browser open; the next tool call relaunches or reconnects automatically. Disabled by default.
