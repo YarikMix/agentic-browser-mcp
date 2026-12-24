@@ -1303,11 +1303,16 @@ test('real cold launch lease blocks overlapping follower even after failed leade
 
 test('real overlapping cold callers share one successful launch then attach concurrently', async () => {
   const f = await startupHarness(true);
+  const failed = Promise.withResolvers<never>();
+  const calls: Array<Promise<string>> = [];
   try {
-    const first = f.run();
-    await f.entered.promise;
+    const first = f.run({readinessMs: 1500});
+    first.catch(failed.reject);
+    calls.push(first);
+    await Promise.race([f.entered.promise, failed.promise]);
     const observed = Promise.withResolvers<void>();
     const second = f.run({
+      readinessMs: 1500,
       locks: {
         async tryAcquire(key: string) {
           const lease = await new FileLocks(f.root).tryAcquire(key);
@@ -1317,11 +1322,20 @@ test('real overlapping cold callers share one successful launch then attach conc
         },
       },
     });
-    await observed.promise;
+    second.catch(failed.reject);
+    calls.push(second);
+    await Promise.race([observed.promise, failed.promise]);
     f.release.resolve();
-    assert.equal(await first, await second);
+    const [firstEndpoint, secondEndpoint] = await Promise.all([first, second]);
+    assert.match(
+      firstEndpoint,
+      /^ws:\/\/127\.0\.0\.1:\d+\/devtools\/browser\/12345678-1234-4123-8123-123456789abc$/,
+    );
+    assert.equal(firstEndpoint, secondEndpoint);
     assert.equal(f.kicks, 1);
   } finally {
+    f.release.resolve();
+    await Promise.allSettled(calls);
     await f.close();
   }
 });
