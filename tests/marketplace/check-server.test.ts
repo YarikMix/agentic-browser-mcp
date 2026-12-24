@@ -349,15 +349,16 @@ describe('bridge admission checkpoints', () => {
     assert.equal(f.input.listenerCount('data'), 0);
   });
 
-  it('accepts only the exact current step plus newline and releases listeners', async () => {
+  it('accepts a split acknowledgement and releases the step listeners', async () => {
     const f = await checkpointFixture(true);
     const pending = f.call('A');
     assert.deepEqual(JSON.parse(f.text()), {phase: 'checkpoint', step: 'A'});
     f.input.write('A');
     f.input.write('\n');
     await pending;
-    assert.equal(f.input.listenerCount('data'), 0);
     assert.equal(f.input.listenerCount('end'), 0);
+    assert.equal(f.input.listenerCount('error'), 1);
+    assert.equal(f.input.listenerCount('close'), 0);
   });
 
   for (const response of ['B\n', 'A\nB\n', 'A\r\n']) {
@@ -366,16 +367,35 @@ describe('bridge admission checkpoints', () => {
       const pending = assert.rejects(f.call('A'), /Checkpoint acknowledgement/);
       f.input.write(response);
       await pending;
-      assert.equal(f.input.listenerCount('data'), 0);
+      assert.equal(f.input.listenerCount('end'), 0);
     });
   }
+
+  it('rejects an after-popup acknowledgement sent during the click', async () => {
+    const f = await checkpointFixture(true);
+    const before = f.call('before-popup');
+    f.input.write('before-popup\n');
+    await before;
+    f.input.write('after-popup\n');
+    await assert.rejects(f.call('after-popup'), /Checkpoint acknowledgement/);
+  });
+
+  it('accepts a fresh acknowledgement after each popup checkpoint', async () => {
+    const f = await checkpointFixture(true);
+    for (const step of ['before-popup', 'after-popup']) {
+      const pending = f.call(step);
+      f.input.write(`${step}\n`);
+      await pending;
+      assert.equal(f.input.listenerCount('data'), 1);
+    }
+  });
 
   it('refuses EOF while waiting for checkpoint acknowledgement', async () => {
     const f = await checkpointFixture(true);
     const pending = assert.rejects(f.call('B'), /Checkpoint input ended/);
     f.input.end();
     await pending;
-    assert.equal(f.input.listenerCount('data'), 0);
+    assert.equal(f.input.listenerCount('end'), 0);
   });
 
   it('refuses a checkpoint that never receives an acknowledgement', async () => {
@@ -386,8 +406,9 @@ describe('bridge admission checkpoints', () => {
     );
     f.expire();
     await pending;
-    assert.equal(f.input.listenerCount('data'), 0);
     assert.equal(f.input.listenerCount('end'), 0);
+    assert.equal(f.input.listenerCount('error'), 1);
+    assert.equal(f.input.listenerCount('close'), 0);
   });
 });
 

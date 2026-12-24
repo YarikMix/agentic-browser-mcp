@@ -57,6 +57,12 @@ async function until(read, predicate, label) {
 async function cleanup() {
   cleaning ??= (async () => {
     const errors = [];
+    if (watchingInput) {
+      process.stdin.off('data', receiveCheckpointInput);
+      process.stdin.off('error', recordInputError);
+      process.stdin.pause();
+      watchingInput = false;
+    }
     if (client || transport) {
       try {
         await bounded(client ? client.close() : transport.close(), 'MCP cleanup', 3000);
@@ -231,15 +237,19 @@ async function bridgeCheckpoint(step) {
   let timer;
   const onData = chunk => {
     received += chunk.toString('utf8');
-    if (received === `${step}\n`) {acknowledged.resolve();}
-    else if (received.includes('\n') || received.length > step.length) {
+    if (received === `${step}\n`) {
+      pendingInput = undefined;
+      acknowledged.resolve();
+    } else if (received.includes('\n') || received.length > step.length) {
       acknowledged.reject(new Error('Checkpoint acknowledgement does not match the current step'));
     }
   };
   const onEnd = () => acknowledged.reject(new Error('Checkpoint input ended before acknowledgement'));
   const onError = error => acknowledged.reject(error);
   if (checkpoints) {
-    process.stdin.on('data', onData);
+    watchCheckpointInput();
+    assert.ok(!earlyInput, 'Checkpoint acknowledgement arrived before the current step');
+    pendingInput = onData;
     process.stdin.once('end', onEnd);
     process.stdin.once('close', onEnd);
     process.stdin.once('error', onError);
@@ -253,8 +263,8 @@ async function bridgeCheckpoint(step) {
     });
     if (checkpoints) {
       if (process.stdin.readableEnded || process.stdin.destroyed) {onEnd();}
-      else {process.stdin.resume();}
       await Promise.all([flushed.promise, acknowledged.promise]);
+      assert.ok(!earlyInput, 'Checkpoint acknowledgement arrived before the next step');
     } else {
       await flushed.promise;
     }
@@ -262,13 +272,31 @@ async function bridgeCheckpoint(step) {
   } finally {
     if (checkpoints) {
       clearTimeout(timer);
-      process.stdin.pause();
-      process.stdin.off('data', onData);
+      pendingInput = undefined;
       process.stdin.off('end', onEnd);
       process.stdin.off('close', onEnd);
       process.stdin.off('error', onError);
     }
   }
+}
+
+// Между шагами ввод нельзя буферизовать как подтверждение будущего замера.
+let watchingInput = false;
+let earlyInput = false;
+let pendingInput;
+function receiveCheckpointInput(chunk) {
+  if (pendingInput) {pendingInput(chunk);}
+  else {earlyInput = true;}
+}
+function recordInputError() {
+  earlyInput = true;
+}
+function watchCheckpointInput() {
+  if (watchingInput) {return;}
+  watchingInput = true;
+  earlyInput = process.stdin.readableLength > 0;
+  process.stdin.on('error', recordInputError);
+  process.stdin.on('data', receiveCheckpointInput);
 }
 
 async function writeBridgeMonitor(extension) {
@@ -679,6 +707,7 @@ async function runSwitchTabMode(root) {
   }
   assert.ok(checkpoints, 'Live switch-tab requires external --checkpoints; no unattended acceptance');
   assert.equal(process.platform, 'darwin');
+  watchCheckpointInput();
   // Холодный старт ранее забирал фокус ещё до пары: внешнее наблюдение начинается до запуска.
   console.warn('ВНИМАНИЕ: только отдельно разрешённый видимый запуск; cold start может забрать фокус до пары.');
   await checkTabProbePressure('pressure-before-switch-chrome');
@@ -928,6 +957,7 @@ async function runPrivateProbe() {
     log('PASS: packaged public click exposes backgroundPopupUrl (no Chrome launched)');
   } else {
     assert.equal(process.platform, 'darwin', 'Visible activation acceptance requires macOS');
+    if (checkpoints) {watchCheckpointInput();}
     console.warn('ВНИМАНИЕ: запуск отдельного видимого Chrome с временным профилем может перехватить фокус.');
     await checkTabProbePressure('pressure-before-chrome');
     server = http.createServer((request, response) => {
@@ -1034,7 +1064,7 @@ document.querySelector('form').addEventListener('submit', event => {
 try {
   assert.ok(!process.argv.some(arg => arg === '--control-only' || arg.startsWith('--control-only=')),
     '--control-only has been removed');
-  assert.ok(!tabsOnly || bridgeOnly || switchTab || process.argv.includes('--schema-only'),
+  assert.ok(!tabsOnly || bridgeOnly || switchTab,
     'Use --bridge-only or --switch-tab instead of the retired tabs experiment');
   const pluginFlags = process.argv.filter(arg => arg === '--plugin-dir').length;
   for (const name of ['--switch-tab', '--bridge-only', '--plugin-dir', '--tabs-only', '--schema-only', '--checkpoints']) {

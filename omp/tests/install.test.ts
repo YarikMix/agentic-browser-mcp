@@ -469,6 +469,11 @@ test('retired focus modes and unattended popup never launch a process', async ()
     [['--control-only', '--checkpoints'], /--control-only/],
     [['--tabs-only'], /--bridge-only.*--switch-tab/],
     [['--tabs-only', '--checkpoints'], /--bridge-only.*--switch-tab/],
+    [['--tabs-only', '--schema-only'], /--bridge-only.*--switch-tab/],
+    [
+      ['--tabs-only', '--schema-only', '--checkpoints'],
+      /--bridge-only.*--switch-tab/,
+    ],
   ];
   for (const [args, reason] of cases) {
     const result = await acceptanceFixture(args);
