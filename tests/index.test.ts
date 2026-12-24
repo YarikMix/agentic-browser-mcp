@@ -259,7 +259,6 @@ describe('e2e', {concurrency: true}, () => {
   it('evaluates inline and local JavaScript through server MCP with explicit roots', async () => {
     using directory = createTempDir('evaluate-script-server-');
     const sourcePath = path.join(directory.path, 'script.js');
-    const outputPath = path.join(directory.path, 'result.json');
     await fs.writeFile(
       sourcePath,
       'document.title = "Local script"; document.title',
@@ -278,9 +277,17 @@ describe('e2e', {concurrency: true}, () => {
           undefined,
           JSON.stringify(inline.content),
         );
-        assert.match(JSON.stringify(inline.content), /\b42\b/);
+        const inlineText = inline.content[0];
+        assert.ok(inlineText?.type === 'text');
+        const jsonResult = inlineText.text.match(/```json\n([\s\S]*?)\n```/);
+        assert.ok(jsonResult, inlineText.text);
+        assert.strictEqual(JSON.parse(jsonResult[1]), 42);
 
-        for (const source of [sourcePath, pathToFileURL(sourcePath).href]) {
+        for (const {source, fileName} of [
+          {source: sourcePath, fileName: 'path-result.json'},
+          {source: pathToFileURL(sourcePath).href, fileName: 'url-result.json'},
+        ]) {
+          const outputPath = path.join(directory.path, fileName);
           const result = await client.callTool({
             name: 'evaluate_script',
             arguments: {

@@ -14,7 +14,7 @@ import {
   DEFAULT_FILESYSTEM_ROOT,
   DEFAULT_TAB_OWNERSHIP_DIR,
 } from './config/mcp-options.js';
-import {ServerConfig} from './config/ServerConfig.js';
+import type {ServerConfig} from './config/ServerConfig.js';
 import {loadIssueDescriptions} from './devtools/issueDescriptions.js';
 import type {McpContext} from './McpContext.js';
 import {OwnershipStore} from './ownership/OwnershipStore.js';
