@@ -44,6 +44,21 @@ if (import.meta.main) {
     );
     tests += summary.counts.tests;
   }
-  assert.equal(remaining.size, 0, 'Missing GN completion summaries');
+  if (remaining.size > 0) {
+    // Корень привязан к build текущего checkout, а не к совпадениям в пути файла.
+    const genRoot = fs.realpathSync('build/devtools-frontend/out/Default/gen');
+    const testsRoot = path.join(
+      genRoot,
+      path.relative(genRoot, files[0]).startsWith(`for_agents${path.sep}`)
+        ? 'for_agents/tests'
+        : 'tests',
+    );
+    const missing = Array.from(remaining, file =>
+      path.relative(testsRoot, file),
+    ).join(', ');
+    assert.fail(
+      `Missing GN completion summaries (${remaining.size}): ${missing}`,
+    );
+  }
   console.log(`GN completion verified: ${files.length} files, ${tests} tests`);
 }
