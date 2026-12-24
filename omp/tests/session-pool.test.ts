@@ -16,6 +16,7 @@ import {ensureAgentChrome} from '../../src/agentChrome/startup.mjs';
 import {FileLocks, OwnershipFiles} from '../../src/ownership/FileLocks.ts';
 import {saveState} from '../../src/ownership/session-state.mjs';
 import type {CallToolResult} from '../../src/third_party/index.js';
+import {assertOpposingPairLockOrder} from '../../tests/ownership/pair-lock-scenario.js';
 
 import {
   callContext,
@@ -280,56 +281,11 @@ test('source opposing pairs paused after the first real lease complete without l
   const registry = new TabRegistry(store, session);
   const adapter = new TabOwnershipContext(session, registry, 'browser');
   const locks = new FileLocks(root, {waitTimeoutMs: 100, pollIntervalMs: 1});
-  const firstLocked = Promise.withResolvers<void>();
-  const secondAttempted = Promise.withResolvers<void>();
-  const releaseFirst = Promise.withResolvers<void>();
-  let acquisitions = 0;
-  let firstKey: string | undefined;
-  let first: Promise<string> | undefined;
-  let second: Promise<string> | undefined;
   try {
     await adapter.registerCreated('a', async () => {});
     await adapter.registerCreated('b', async () => {});
-    store.locks.acquire = async (key: string) => {
-      const position = ++acquisitions;
-      if (position === 1) {
-        const lease = await locks.acquire(key);
-        firstKey = key;
-        firstLocked.resolve();
-        await releaseFirst.promise;
-        return lease;
-      }
-      if (position === 2) {
-        if (key === firstKey) {
-          const waiting = locks.acquire(key);
-          secondAttempted.resolve();
-          return await waiting;
-        }
-        // Мутант без сортировки должен войти во взаимное ожидание двух lease.
-        const lease = await locks.acquire(key);
-        secondAttempted.resolve();
-        return lease;
-      }
-      return await locks.acquire(key);
-    };
-    first = adapter.withOwnedPair('b', 'a', async () => 'first');
-    await firstLocked.promise;
-    second = adapter.withOwnedPair('a', 'b', async () => 'second');
-    const completed = Promise.allSettled([first, second]);
-    await secondAttempted.promise;
-    releaseFirst.resolve();
-    assert.deepEqual(await completed, [
-      {status: 'fulfilled', value: 'first'},
-      {status: 'fulfilled', value: 'second'},
-    ]);
-    for (const key of ['tab:["browser","a"]', 'tab:["browser","b"]']) {
-      const lease = await locks.tryAcquire(key);
-      assert.ok(lease);
-      await lease.release();
-    }
+    await assertOpposingPairLockOrder(adapter, store.locks, locks);
   } finally {
-    releaseFirst.resolve();
-    await Promise.allSettled([first, second]);
     await registry.close();
     await session.close();
     await f.close();

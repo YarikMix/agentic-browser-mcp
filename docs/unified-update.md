@@ -49,8 +49,9 @@ pageIdRouting, JavaScript evaluation, `bringPagesToFront=false`, штатное 
    npm run marketplace:focus-tabs -- --switch-tab --schema-only --plugin-dir /absolute/verified/chrome-devtools
    ```
 
-   Это browserless проверка пакета, расширения и обеих схем. Старый или
-   несовместимый пакет обязан отказать без запуска Chrome; fallback запрещён.
+   Это browserless проверка пакета, расширения, схем `new_page`/`select_page`
+   без foreground-аргументов и обеих схем пары. Старый или несовместимый пакет
+   обязан отказать без запуска Chrome; fallback запрещён.
 
 3. Установите проверенный MCP через preview и явный apply ниже. Сохраните
    точную проверенную папку `tab-switch-extension/` в стабильном каталоге вне
@@ -84,11 +85,18 @@ CDP с `--remote-debugging-port=0`, `--enable-automation`, `--no-startup-window`
 без headless и протокольных логов. Расширение берётся из проверенного пакета,
 без подмены активами checkout. Контролируйте frontmost до запуска; при смене
 или неоднозначности остановитесь, не возвращайте фокус самостоятельно.
-Он не собирает сервер и не активирует окна принудительно. Для каждого
-прохода (`sameUrl:false`, `sameUrl:true`) контроллер получает пять свежих
+Он не собирает сервер и не активирует окна принудительно. Сначала проверяются
+фоновые `new_page` и `select_page` того же пакета с совпадающим URL соседа.
+Контроллер подтверждает пять свежих точек: `before-new-page`, `after-new-page`,
+`before-select-page`, `after-select-page`, `after-selection-closed`. Неизменный
+foreground не заменяет успешный ответ tool и точный свежий mine: оба ID,
+owner=self, origin и selected. Даже при отказе `new_page` его `createdPage`
+учитывается для отдельной проверенной уборки; неизвестную identity не угадывают
+по URL и действие не повторяют. Отказ уборки также исключает успех.
+Для каждого прохода пары (`sameUrl:false`, `sameUrl:true`) контроллер получает пять свежих
 Peekaboo frontmost без ввода/снимков: `before-pair`, `A`, `B`, `return`,
 `after-pair-closed`. Сохраняйте одно стабильное не-Chrome приложение; лишь
-после совпадения свежего замера подтверждайте точное имя checkpoint в stdin
+после совпадения имени и PID свежего замера подтверждайте точное имя checkpoint в stdin
 с `\n` в течение 10 секунд. Старые/пакетные подтверждения, EOF, timeout,
 смена приложения, рестарт monitor или любое `windows.onFocusChanged` — не PASS.
 Monitor непрерывен на создании/переходах/уборке; холодный старт и завершение

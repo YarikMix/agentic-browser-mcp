@@ -17,6 +17,7 @@ import childProcess from 'node:child_process';
 import {createHash} from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import {PassThrough} from 'node:stream';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import sinon from 'sinon';
 
@@ -285,8 +286,11 @@ async function retentionFixture(webMcpProfile = true) {
 // Ошибочная ветка запуска браузера падает в памяти, а не открывает окно.
 async function acceptanceFixture(
   args: string[],
-  tools: object[] = [],
-  identity = {},
+  {
+    tools = [],
+    identity = {},
+    root = workspace,
+  }: {tools?: object[]; identity?: object; root?: string} = {},
 ) {
   const output: string[] = [];
   const effects: string[] = [];
@@ -297,6 +301,7 @@ async function acceptanceFixture(
     execPath: process.execPath,
     exitCode: 0,
     once() {},
+    stdin: new PassThrough(),
     stdout: {
       write(value: string, callback: () => void) {
         output.push(value);
@@ -332,7 +337,10 @@ async function acceptanceFixture(
       const value = binding.startsWith('{') ? binding : `{default: ${binding}}`;
       return `const ${value} = await dependency(${JSON.stringify(specifier)});`;
     })
-    .replaceAll('import.meta.dirname', JSON.stringify(path.dirname(file)))
+    .replaceAll(
+      'import.meta.dirname',
+      JSON.stringify(path.join(root, 'marketplace')),
+    )
     .replaceAll('import.meta.url', JSON.stringify(pathToFileURL(file).href));
   const dependency = async (specifier: string) => {
     if (specifier === '@modelcontextprotocol/client') {
@@ -404,6 +412,22 @@ test('switch acceptance validates shipped assets and both tools before admitting
     };
     const tools = [
       {
+        name: 'new_page',
+        inputSchema: {
+          properties: {url: {type: 'string'}},
+          required: ['url'],
+          additionalProperties: false,
+        },
+      },
+      {
+        name: 'select_page',
+        inputSchema: {
+          properties: {pageId: {type: 'number'}},
+          required: ['pageId'],
+          additionalProperties: false,
+        },
+      },
+      {
         name: 'open_tab_pair',
         inputSchema: {
           properties: {firstUrl: {type: 'string'}, secondUrl: {type: 'string'}},
@@ -423,27 +447,37 @@ test('switch acceptance validates shipped assets and both tools before admitting
     ];
     const args = ['--switch-tab', '--schema-only', '--plugin-dir', f.plugin];
     const before = await snapshot(f.root);
-    for (const catalog of [[], tools.slice(0, 1), tools.slice(1)]) {
-      const result = await acceptanceFixture(args, catalog, identity);
+    for (const catalog of [
+      [],
+      ...tools.map(omitted => tools.filter(tool => tool !== omitted)),
+      tools.map(tool =>
+        tool.name === 'new_page'
+          ? {
+              ...tool,
+              inputSchema: {...tool.inputSchema, additionalProperties: true},
+            }
+          : tool,
+      ),
+    ]) {
+      const result = await acceptanceFixture(args, {tools: catalog, identity});
       assert.equal(result.exitCode, 1);
       assert.deepEqual(result.effects, []);
       assert.doesNotMatch(result.output, /PASS/);
     }
-    const good = await acceptanceFixture(args, tools, identity);
+    const good = await acceptanceFixture(args, {tools, identity});
     assert.equal(good.exitCode, 0, good.output);
     assert.deepEqual(good.effects, []);
     assert.match(good.output, /schema verified; no Chrome launched/);
     const unattended = await acceptanceFixture(
       ['--switch-tab', '--plugin-dir', f.plugin],
-      tools,
-      identity,
+      {tools, identity},
     );
     assert.equal(unattended.exitCode, 1);
     assert.deepEqual(unattended.effects, []);
     assert.match(unattended.output, /--checkpoints/);
-    const mismatch = await acceptanceFixture(args, tools, {
-      ...identity,
-      sourceCommit: 'f'.repeat(40),
+    const mismatch = await acceptanceFixture(args, {
+      tools,
+      identity: {...identity, sourceCommit: 'f'.repeat(40)},
     });
     assert.equal(mismatch.exitCode, 1);
     assert.deepEqual(mismatch.effects, []);
@@ -454,9 +488,89 @@ test('switch acceptance validates shipped assets and both tools before admitting
       manifest,
       JSON.stringify({...JSON.parse(original), permissions: ['tabs']}),
     );
-    const unsafe = await acceptanceFixture(args, tools, identity);
+    const unsafe = await acceptanceFixture(args, {tools, identity});
     assert.equal(unsafe.exitCode, 1);
     assert.deepEqual(unsafe.effects, []);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('both focus modes reject substituted MV3 assets before any external launch', async () => {
+  const f = await installation();
+  try {
+    for (const name of [
+      'TabSwitchBridge.ts',
+      'TabVisibility.ts',
+      'utils/tabSwitchOrigin.ts',
+      'utils/errorHandling.ts',
+      'utils/logger.ts',
+    ]) {
+      const target = path.join(f.root, 'src', name);
+      await fs.mkdir(path.dirname(target), {recursive: true});
+      await fs.cp(path.join(workspace, 'src', name), target);
+    }
+    const plugin = path.join(f.root, 'plugins/chrome-devtools');
+    await fs.mkdir(path.dirname(plugin), {recursive: true});
+    await fs.cp(f.plugin, plugin, {recursive: true});
+    const extension = path.join(plugin, 'tab-switch-extension');
+    const source = path.join(
+      workspace,
+      'plugins/chrome-devtools/tab-switch-extension',
+    );
+    await fs.cp(source, extension, {recursive: true});
+    const admitted = await acceptanceFixture(
+      ['--bridge-only', '--checkpoints'],
+      {root: f.root},
+    );
+    assert.deepEqual(admitted.effects, ['process'], admitted.output);
+    const modes = [
+      ['--switch-tab', '--schema-only', '--plugin-dir', plugin],
+      ['--bridge-only', '--checkpoints'],
+    ];
+    for (const damage of [
+      'name',
+      'key',
+      'permissions',
+      'extra',
+      'file-link',
+      'directory-link',
+    ]) {
+      await fs.rm(extension, {recursive: true, force: true});
+      await fs.cp(source, extension, {recursive: true});
+      if (damage === 'extra') {
+        await fs.writeFile(path.join(extension, 'worker.js'), 'unexpected');
+      } else if (damage === 'file-link') {
+        await fs.rm(path.join(extension, 'marker.html'));
+        await fs.symlink('control.html', path.join(extension, 'marker.html'));
+      } else if (damage === 'directory-link') {
+        const linked = path.join(f.root, 'linked-extension');
+        await fs.cp(source, linked, {recursive: true});
+        await fs.rm(extension, {recursive: true});
+        await fs.symlink(linked, extension);
+      } else {
+        const file = path.join(extension, 'manifest.json');
+        const manifest = JSON.parse(await fs.readFile(file, 'utf8'));
+        if (damage === 'name') {
+          manifest.name = 'Unrelated extension';
+        }
+        if (damage === 'key') {
+          manifest.key = 'unrelated-public-key';
+        }
+        if (damage === 'permissions') {
+          manifest.permissions = ['tabs'];
+        }
+        await fs.writeFile(file, JSON.stringify(manifest));
+      }
+      const before = await snapshot(f.root);
+      for (const args of modes) {
+        const result = await acceptanceFixture(args, {root: f.root});
+        assert.equal(result.exitCode, 1, `${damage}: ${result.output}`);
+        assert.deepEqual(result.effects, [], damage);
+        assert.doesNotMatch(result.output, /PASS/);
+      }
+      assert.deepEqual(await snapshot(f.root), before, damage);
+    }
   } finally {
     await f.cleanup();
   }
@@ -467,6 +581,7 @@ test('retired focus modes and unattended popup never launch a process', async ()
     [[], /--checkpoints/],
     [['--control-only'], /--control-only/],
     [['--control-only', '--checkpoints'], /--control-only/],
+    [['--bridge-only'], /--checkpoints/],
     [['--tabs-only'], /--bridge-only.*--switch-tab/],
     [['--tabs-only', '--checkpoints'], /--bridge-only.*--switch-tab/],
     [['--tabs-only', '--schema-only'], /--bridge-only.*--switch-tab/],

@@ -15,6 +15,7 @@ for_agents_test_module("ownership") {
     "fixtures/worker.ts",
     "harness.test.ts",
     "harness.ts",
+    "pair-lock-scenario.ts",
     "redactTokens.test.ts",
     "utils.ts",
   ]

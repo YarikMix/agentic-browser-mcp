@@ -53,7 +53,11 @@ Upstream — только донор. Исключённые подсистем�
 - Проверки: [pages tools](../tests/tools/pages.test.ts),
   [browser](../tests/browser.test.ts), [McpContext](../tests/McpContext.test.ts),
   [проверка пакета](../marketplace/check-server.mjs),
-  [живая проверка фокуса](../marketplace/focus-check.mjs).
+  [изолированная приёмка](../marketplace/background-popup-focus-check.mjs).
+  Режим `--switch-tab` проверяет также `new_page`/`select_page` проверенного
+  пакета: отказ tools не считается успехом при неизменном внешнем foreground.
+  Привязка и точечная уборка используют `createdPage` и свежий mine с обоими ID,
+  владельцем и origin, не URL; неизвестный результат не повторяется.
 - Явный `click.backgroundPopupUrl` обслуживает только известную GET-preview-кнопку:
   одиночная синхронная DOM-активация в main world перехватывает один
   `window.open(url, '_blank')` и возвращает `null`, восстанавливая исходный
@@ -125,9 +129,12 @@ Upstream — только донор. Исключённые подсистем�
 - Вместо старого эксперимента `npm run marketplace:focus-tabs` укажите режим
   после `--`. [Runner](../marketplace/background-popup-focus-check.mjs) с `--bridge-only`
   проверяет исходный мост, `--switch-tab --plugin-dir <absolute-package>` —
-  настоящие команды неизменённого пакета. Оба режима обходятся без принудительной
-  активации окон. `--schema-only` в switch-режиме проверяет package identity,
-  точные активы и обе схемы без Chrome; старый пакет обязан отказать.
+  настоящие команды неизменённого пакета. Оба режима требуют `--checkpoints`
+  для живой проверки и обходятся без принудительной активации окон.
+  Общая проверка MV3 отвергает другое имя, key/ID, права, лишние файлы и ссылки;
+  эталон исходного моста не заменяет независимый эталон пакета.
+  `--schema-only` в switch-режиме проверяет package identity, точные активы,
+  схемы фонового выбора и пары без Chrome; старый пакет обязан отказать.
 - [Installer tests](../omp/tests/install.test.ts) исполняют runner с запретом
   внешних запусков, проверяют старый пакет, неполные схемы, identity, permissions,
   отдельный staging активов и сохранность retained release при rollback.
