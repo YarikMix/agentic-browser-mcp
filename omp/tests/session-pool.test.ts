@@ -372,31 +372,58 @@ test('source opposing pairs serialize and recheck ownership after waiting for th
       waitTimeoutMs: 25,
       pollIntervalMs: 1,
     });
-    await contender.withLock('tab:["browser","b"]', async () => {
-      const waiting = adapter.withOwnedPair('a', 'b', async () => {
-        effects++;
-      });
-      const rejected = assert.rejects(waiting, {code: 'TAB_OWNED_BY_OTHER'});
-      // Первая блокировка доказывает, что пара уже ожидает вторую.
-      const lockDeadline = performance.now() + 1000;
-      for (;;) {
-        const lease = await contender.tryAcquire('tab:["browser","a"]');
-        if (!lease) {
-          break;
+    const {waiting} = await contender.withLock(
+      'tab:["browser","b"]',
+      async () => {
+        const blocked = Promise.withResolvers<boolean>();
+        const tryAcquire = store.locks.tryAcquire;
+        store.locks.tryAcquire = async (key: string) => {
+          const lease = await tryAcquire.call(store.locks, key);
+          if (key === 'tab:["browser","b"]' && !lease) {
+            // Сигнал приходит только после реальной неудачной попытки взять B.
+            blocked.resolve(true);
+          }
+          return lease;
+        };
+        try {
+          const waiting = adapter.withOwnedPair('a', 'b', async () => {
+            effects++;
+          });
+          second = waiting;
+          // Раннее завершение тоже будит ожидание и сразу обрабатывает отказ.
+          void waiting.then(
+            () => blocked.resolve(false),
+            () => blocked.resolve(false),
+          );
+          assert.equal(
+            await blocked.promise,
+            true,
+            'pair settled before waiting for the second guard',
+          );
+          const lease = await contender.tryAcquire('tab:["browser","a"]');
+          try {
+            assert.equal(lease, undefined, 'pair did not retain first guard');
+          } finally {
+            await lease?.release();
+          }
+          await store.writeTab({...old, ownerSessionId: 'other-session'});
+          return {waiting};
+        } finally {
+          store.locks.tryAcquire = tryAcquire;
         }
-        await lease.release();
-        assert.ok(
-          performance.now() < lockDeadline,
-          'pair did not acquire first guard',
-        );
-      }
-      await store.writeTab({...old, ownerSessionId: 'other-session'});
-      // Освобождение второй блокировки должно предшествовать ожиданию отказа.
-      second = rejected;
-    });
-    await second;
+      },
+    );
+    // Освобождение B должно предшествовать ожиданию точного отказа пары.
+    await assert.rejects(waiting, {code: 'TAB_OWNED_BY_OTHER'});
     assert.equal(effects, 1);
-    await adapter.withOwnedTab('a', async () => {});
+    for (const key of ['tab:["browser","a"]', 'tab:["browser","b"]']) {
+      const lease = await contender.tryAcquire(key);
+      try {
+        assert.ok(lease);
+      } finally {
+        await lease?.release();
+      }
+    }
   } finally {
     release.resolve();
     await Promise.allSettled([first, second]);
