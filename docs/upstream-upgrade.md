@@ -96,25 +96,33 @@ SDK dev-пакета **19.5.0** в `omp/`; runtime использует SDK хо
 
 ### Разрешённая генерация серии очистки
 
-Возвращайте только diff из Actions, соответствующий принятому исходному изменению:
+Возвращайте только diff из Actions, соответствующий принятому исходному изменению.
+Действующий [check-generated.sh](../.github/scripts/check-generated.sh) сохраняет
+в `generated.patch` ровно пять отслеживаемых путей:
 
 - `docs/tool-reference.md` — удаление неактивных `mock_network`/`remove_network_mock`,
   WebM и `browserWindow`; остальные имена OMP tools, навигация и grants сохраняются.
 - `docs/slim-tool-reference.md` — только удаление справочника вместе с генератором
   при снятии slim-режима; не создавать заменяющий формат.
-- Автоблок `docs/configuration.md` и generated CLI options — снятие slim,
-  `categoryNetworkMocks`, `experimentalToonFormat`, `allowUnrestrictedPaths`,
-  `--workspace` и дублирующих написаний; `--filesystemRoot` и defaults остаются.
-- Generated CLI reference — только согласованные удаления CLI/daemon вместе
-  с генератором; без новых входов совместимости.
-- Метрики — только пересчёт действующего каталога; исторические ID не удалять.
-- `tests/third_party_notices.test.js.snapshot` — фактическая дельта notices от
-  снятых runtime imports, без скрытия лицензий оставшихся bundled dependencies.
+- `docs/configuration.md` — в автоблоке опций снятие slim, `categoryNetworkMocks`,
+  `experimentalToonFormat`, `allowUnrestrictedPaths`, `--workspace` и дублирующих
+  написаний; `--filesystemRoot` и defaults остаются.
+- `src/telemetry/tool_call_metrics.json` — пересчёт действующего каталога tools;
+  исторические ID не удалять.
+- `src/telemetry/flag_usage_metrics.json` — пересчёт действующих флагов;
+  исторические ID не удалять.
 
-Этот этап выпуска не меняет tool schemas, flags или metrics; возможна только
-дельта notices после удаления runtime semver. Не принимать посторонние генерации,
-pin/dependency updates или изменение CI. Каждый diff отдельно просматривается
-перед включением и повторной проверкой чистого SHA.
+GN `cli-options.ts`, generated CLI reference, snapshot notices и новые файлы
+не входят в этот канал и не разрешены к включению как generated diff.
+В частности, `tests/third_party_notices.test.js.snapshot` нельзя возвращать
+через него после удаления runtime semver. Если проверка требует такой дельты,
+зафиксируйте конфликт границы приёмки и остановите включение: разрешение на неё
+нужно согласовать отдельно, не расширяя CI в этой задаче.
+
+Этот этап выпуска не меняет tool schemas, flags или metrics. Каждый разрешённый
+diff отдельно просматривается перед включением и повторной проверкой чистого SHA.
+Не принимать посторонние генерации, pin/dependency updates или изменение CI;
+наличие файла в результатах генерации само по себе не разрешает его включение.
 
 Запишите команды, exit status, pass/fail/cancel/skip и RED/GREEN. Полные проверки
 после интеграции выполняет один ответственный; недоступная среда не считается PASS.
