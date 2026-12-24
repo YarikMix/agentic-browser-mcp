@@ -20,12 +20,12 @@ import {resolveServerEntrypoint} from './lib/server-entry.mjs';
 
 const plugin = path.resolve(import.meta.dirname, '../plugins/chrome-devtools');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-let browser, client, transport, observer, server, directory, mcpPid;
+let browser, client, transport, server, directory, mcpPid;
 const requests = [];
 const tabsOnly = process.argv.includes('--tabs-only');
 const bridgeOnly = process.argv.includes('--bridge-only');
 const switchTab = process.argv.includes('--switch-tab');
-const checkpoints = (bridgeOnly || switchTab) && process.argv.includes('--checkpoints');
+const checkpoints = process.argv.includes('--checkpoints');
 const documentRequests = [];
 let cleaning;
 let stopRequested = false;
@@ -57,9 +57,6 @@ async function until(read, predicate, label) {
 async function cleanup() {
   cleaning ??= (async () => {
     const errors = [];
-    if (observer) {
-      try { await observer.close(); } catch (error) { errors.push(error); }
-    }
     if (client || transport) {
       try {
         await bounded(client ? client.close() : transport.close(), 'MCP cleanup', 3000);
@@ -118,79 +115,6 @@ async function checkTabProbePressure(phase) {
   assert.equal(output.trim(), '1', 'Tab probe requires normal Darwin memory pressure (level 1)');
 }
 
-async function startObserver() {
-  console.warn('ВНИМАНИЕ: изолированная проверка откроет тестовое окно и контрольное приложение; рабочий профиль не используется.');
-  if (tabsOnly) {await checkTabProbePressure('pressure-before-swift');}
-  const bundleId = `org.chromedevtools.fixture.${path.basename(directory)}`;
-  const bundle = path.join(directory, 'PopupFocusControl.app');
-  const contents = path.join(bundle, 'Contents');
-  const executable = path.join(contents, 'MacOS', 'PopupFocusControl');
-  await fs.mkdir(path.dirname(executable), {recursive: true});
-  await fs.writeFile(path.join(contents, 'Info.plist'), `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>${bundleId}</string>
-<key>CFBundleExecutable</key><string>PopupFocusControl</string>
-<key>CFBundleName</key><string>Private Popup Focus Control</string>
-<key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>1</string>
-</dict></plist>`);
-  const compiler = track(spawn('/usr/bin/swiftc', [
-    path.join(import.meta.dirname, 'fixtures/popup-focus-observer.swift'),
-    '-o', executable, '-module-cache-path', path.join(directory, 'swift-module-cache'),
-  ], {stdio: ['ignore', 'ignore', 'pipe'], env: {...process.env, TMPDIR: directory}}));
-  let diagnostics = '';
-  compiler.stderr.on('data', chunk => { diagnostics += chunk; });
-  await bounded(childExits.get(compiler), 'owned control compilation', 60000);
-  assert.equal(compiler.exitCode, 0, `Owned control compilation failed: ${diagnostics}`);
-  // A Swift interpreter process is not a LaunchServices application. A real private
-  // bundle is required for reliable foreground admission and frontmost PID identity.
-  const launch = track(spawn('/usr/bin/open', ['-n', '-W', bundle, '--args', directory],
-    {stdio: ['ignore', 'ignore', 'pipe']}));
-  launch.stderr.on('data', chunk => process.stderr.write(chunk));
-  const responseFile = path.join(directory, 'control-response.json');
-  async function response() {
-    try { return JSON.parse(await fs.readFile(responseFile, 'utf8')); }
-    catch (error) { if (error.code === 'ENOENT') {return undefined;} throw error; }
-  }
-  const initial = await until(response, value => value?.id === 0, 'LaunchServices control readiness');
-  assert.equal(initial.bundleId, bundleId, 'Wrong owned control identity');
-  assert.equal(initial.activationPolicy, 0, 'Control must be a regular application');
-  log(JSON.stringify({phase: 'control-ready', ...initial}));
-  let nextId = 0;
-  const control = {
-    pid: initial.pid,
-    async call(action) {
-      assert.equal(stopRequested, false, 'Fixture interrupted');
-      if (action === 'foreground') {
-        // LaunchServices can reactivate our exact bundle after Chrome takes focus;
-        // a background app's self-activation request can be refused by macOS.
-        const activation = track(spawn('/usr/bin/open', ['-a', bundle],
-          {stdio: ['ignore', 'ignore', 'pipe']}));
-        activation.stderr.on('data', chunk => process.stderr.write(chunk));
-        await bounded(childExits.get(activation), 'LaunchServices foreground');
-        return {...await send('snapshot'), launchServicesExit: activation.exitCode};
-      }
-      return send(action);
-    },
-    async close() {
-      try { await send('terminate'); }
-      finally {
-        try { process.kill(initial.pid, 'SIGTERM'); }
-        catch (error) { if (error.code !== 'ESRCH') {throw error;} }
-      }
-    },
-  };
-  async function send(action) {
-    const id = ++nextId;
-    const temporary = path.join(directory, 'control-request.tmp');
-    await fs.writeFile(temporary, JSON.stringify({id, action}));
-    await fs.rename(temporary, path.join(directory, 'control-request.json'));
-    return until(response, value => value?.id === id, `NSWorkspace ${action}`);
-  }
-  return control;
-}
-
 async function call(name, args = {}) {
   assert.equal(stopRequested, false, 'Fixture interrupted');
   const result = await client.callTool({name, arguments: args}, undefined, {timeout: 20000});
@@ -213,198 +137,92 @@ async function buttonUid(pageId) {
   return matches[0][1];
 }
 
-async function runTabProbe(monitor, origin, activationState) {
-  observer = await startObserver();
-  const sourceUrl = `${origin}/tab-a`;
-  await call('new_page', {url: sourceUrl});
-  await call('new_page', {url: `${origin}/tab-b`});
-  const owned = await pages();
-  const a = owned.find(page => page.url === sourceUrl);
-  const b = owned.find(page => page.url === `${origin}/tab-b`);
-  assert.equal(a?.ownership.state, 'self');
-  assert.equal(b?.ownership.state, 'self');
-  let source = (await browser.pages()).find(page => page.url() === sourceUrl);
-  assert.ok(source);
-  // URL используется только для первичной привязки уникальных синтетических страниц.
-  const tabs = await monitor.evaluate(() => chrome.tabs.query({currentWindow: true}));
-  let aTab = tabs.find(tab => tab.url === sourceUrl);
-  let bTab = tabs.find(tab => tab.url === `${origin}/tab-b`);
-  assert.ok(aTab && bTab && aTab.windowId === bTab.windowId);
-  const windowId = aTab.windowId;
-  const activate = tabId => monitor.evaluate(id => chrome.tabs.update(id, {active: true}), tabId);
-  const visibility = () => source.evaluate(() => ({
-    documentId: window.documentId, state: document.visibilityState,
-    events: window.visibilityEvents.slice(),
+async function createPrivateWindow(monitor) {
+  const startup = await monitor.evaluate(() => chrome.windows.create({
+    focused: false, type: 'normal', url: 'about:blank',
   }));
-  async function reset() {
-    await source.evaluate(() => { window.visibilityEvents.length = 0; });
-    await monitor.evaluate(() => { window.activationEvents.length = 0; window.windowFocusEvents.length = 0; });
-    return observer.call('reset');
-  }
-  async function observe(phase, beforeRequests) {
-    await sleep(1000);
-    const observation = {phase, tabs: await activationState(), visibility: await visibility(),
-      apps: await observer.call('snapshot'), gets: requests.length - beforeRequests};
-    log(JSON.stringify(observation));
-    return observation;
-  }
-  function noOSChange(value) {
-    assert.equal(value.apps.frontPid, observer.pid, 'Control lost foreground');
-    assert.deepEqual(value.apps.events, [], 'Transient application activation');
-    assert.deepEqual(value.apps.spaceEvents, [], 'Active Space changed');
-    assert.deepEqual(value.apps.windowEvents, [], 'Control window changed key state');
-    assert.deepEqual(value.tabs.windowFocusEvents, [], 'Chrome window focus changed');
-  }
-  await observer.call('foreground');
-  await until(() => observer.call('snapshot'),
-    state => state.frontPid === observer.pid && state.controlKey, 'control key window admission');
-  await reset();
-  // Положительный контроль затрагивает только собственное окно Chrome и контрольное приложение.
-  await monitor.evaluate(id => chrome.windows.update(id, {focused: true}), windowId);
-  const chromeCalibration = await until(() => observer.call('snapshot'),
-    state => state.frontPid === browser.process().pid &&
-      state.confirmedForeground.includes(browser.process().pid), 'private Chrome foreground calibration');
-  await until(activationState, state => state.windowFocusEvents.includes(windowId),
-    'Chrome window focus observer calibration');
-  log(JSON.stringify({phase: 'chrome-calibration', apps: chromeCalibration,
-    tabs: await activationState()}));
-  await observer.call('foreground');
-  const calibration = await until(() => observer.call('snapshot'),
-    state => state.frontPid === observer.pid && state.controlKey &&
-      state.confirmedForeground.includes(observer.pid), 'control return calibration');
-  const calibratedTabs = await until(activationState,
-    state => state.windowFocusEvents.includes(-1), 'Chrome window blur observer calibration');
-  log(JSON.stringify({phase: 'control-calibration', apps: calibration, tabs: calibratedTabs}));
-  assert.ok(calibration.events.includes(browser.process().pid), 'Application activation observer missed Chrome');
-  assert.ok(calibration.confirmedForeground.includes(browser.process().pid), 'Chrome foreground not confirmed');
-  assert.ok(calibration.events.includes(observer.pid), 'Application activation observer missed control return');
-  assert.ok(calibration.events.every(pid => [browser.process().pid, observer.pid].includes(pid)),
-    'Another application intervened during calibration');
-  assert.deepEqual(calibration.spaceEvents, [], 'Space changed during calibration');
-  assert.ok(calibration.windowEvents.includes('resigned-key'), 'Control key-window observer missed departure');
-  assert.ok(calibration.windowEvents.includes('became-key'), 'Control key-window observer missed return');
-  assert.ok(calibratedTabs.windowFocusEvents.every(id => [windowId, -1].includes(id)),
-    'Another Chrome window intervened during calibration');
-  const foreign = (await activationState()).active;
-  assert.equal(foreign.length, 1);
-  assert.ok(![aTab.id, bTab.id].includes(foreign[0]), 'Startup must retain the synthetic foreign active tab');
-  await reset();
-  let count = requests.length;
-  // Отрицательный контроль: select_page меняет адресата MCP, а не активную вкладку.
-  await call('select_page', {pageId: b.id});
-  const negative = await observe('foreign-active-select-page', count);
-  assert.deepEqual(negative.tabs.active, foreign);
-  assert.deepEqual(negative.tabs.events, []);
-  assert.equal(negative.gets, 0);
-  noOSChange(negative);
-  log(JSON.stringify({phase: 'foreign-start', outcome: 'unsupported-no-production-route',
-    mutationAttempted: false}));
-
-  // Эталон только в собственном расширении; это не мост для рабочего профиля.
-  await activate(aTab.id);
-  await until(activationState, value => value.active[0] === aTab.id, 'source A active');
-  noOSChange(await observe('source-active-after-mcp-init', requests.length));
-  await reset();
-  count = requests.length;
-  await source.emulateFocusedPage(false);
-  noOSChange(await observe('initial-emulation-disable-only', count));
-  await until(visibility, value => value.state === 'visible', 'source A visible');
-  const documentId = (await visibility()).documentId;
-  await source.evaluate(() => { window.returnArmed = true; });
-  for (const emulated of [false, true, false]) {
-    await reset();
-    count = requests.length;
-    await source.emulateFocusedPage(emulated);
-    noOSChange(await observe(`emulation-only-${emulated}`, count));
-    await reset();
-    count = requests.length;
-    await activate(bTab.id);
-    await until(activationState, value => value.active[0] === bTab.id, 'B active');
-    const away = await observe(`mcp-A-to-B-harness-emulated-${emulated}`, count);
-    noOSChange(away);
-    assert.ok(away.tabs.events.some(event => event.tabId === bTab.id && event.windowId === windowId));
-    await activate(aTab.id);
-    await until(activationState, value => value.active[0] === aTab.id, 'A active');
-    const back = await observe(`mcp-B-to-A-harness-emulated-${emulated}`, count);
-    noOSChange(back);
-    assert.equal(back.visibility.documentId, documentId, 'Source document replaced');
-    assert.ok(back.tabs.events.some(event => event.tabId === aTab.id && event.windowId === windowId));
-    const [hidden, visible] = back.visibility.events;
-    const trustedReturnObserved = back.visibility.events.length === 2 &&
-      hidden.state === 'hidden' && hidden.trusted && visible.state === 'visible' && visible.trusted && back.gets === 1;
-    log(JSON.stringify({phase: 'mcp-session-return-evidence', harnessEmulated: emulated,
-      trustedReturnObserved, productionReturnProven: false,
-      limitation: trustedReturnObserved ? 'extension-reference-not-production-route' : 'no-real-return-under-mcp-emulation'}));
-  }
-
-  // Эмуляция принадлежит CDP-сессии MCP: другая сессия не может надёжно её выключить.
-  await source.evaluate(() => { window.returnArmed = false; });
-  await reset();
-  count = requests.length;
-  await bounded(client.close(), 'MCP close before clean reference', 3000);
-  client = undefined;
-  const cleanSourceUrl = `${sourceUrl}?fixture=unemulated-a`;
-  [aTab, bTab] = await monitor.evaluate(async ({url, otherUrl, windowId}) => [
-    await chrome.tabs.create({url, windowId, active: false}),
-    await chrome.tabs.create({url: otherUrl, windowId, active: false}),
-  ], {url: cleanSourceUrl, otherUrl: `${origin}/tab-b?fixture=unemulated-b`, windowId});
-  assert.equal(aTab.windowId, windowId);
-  assert.equal(bTab.windowId, windowId);
-  const cleanTarget = await browser.waitForTarget(target => target.url() === cleanSourceUrl, {timeout: 15000});
-  source = await cleanTarget.page();
-  assert.ok(source, 'Fresh extension-created source missing');
-  await until(() => source.evaluate(() => typeof window.documentId),
-    value => value === 'string', 'clean source document ready');
-  await activate(aTab.id);
-  await until(visibility, value => value.state === 'visible', 'clean source A visible');
-  noOSChange(await observe('clean-source-prepared-without-mcp-init', count));
-  const cleanDocumentId = (await visibility()).documentId;
-  await source.evaluate(() => { window.returnArmed = true; });
-  await reset();
-  count = requests.length;
-  await activate(bTab.id);
-  await until(visibility, value => value.state === 'hidden', 'clean A hidden');
-  const cleanAway = await observe('clean-A-to-B-unemulated', count);
-  noOSChange(cleanAway);
-  assert.deepEqual(cleanAway.tabs.events.map(event => event.tabId), [bTab.id]);
-  assert.deepEqual(cleanAway.visibility.events.map(event => [event.state, event.trusted]), [['hidden', true]]);
-  assert.equal(cleanAway.gets, 0);
-  await activate(aTab.id);
-  await until(visibility, value => value.events.length === 2, 'clean A real return');
-  const cleanBack = await observe('clean-B-to-A-unemulated', count);
-  noOSChange(cleanBack);
-  assert.equal(cleanBack.visibility.documentId, cleanDocumentId, 'Clean source document replaced');
-  assert.deepEqual(cleanBack.tabs.events.map(event => event.tabId), [bTab.id, aTab.id]);
-  assert.deepEqual(cleanBack.visibility.events.map(event => [event.state, event.trusted]),
-    [['hidden', true], ['visible', true]], 'Real trusted hidden → visible required');
-  assert.equal(cleanBack.gets, 1, 'Exactly one return-handler GET');
-  assert.equal(requests[count].method, 'GET');
-  assert.equal(requests[count].query, `?document=${cleanDocumentId}`);
-  const duplicate = await monitor.evaluate(async ({url, windowId}) =>
-    chrome.tabs.create({url, windowId, active: false}), {url: cleanSourceUrl, windowId});
-  await reset();
-  count = requests.length;
-  await activate(duplicate.id);
-  await until(visibility, value => value.state === 'hidden', 'same-URL neighbor hides A');
-  await activate(aTab.id);
-  await until(visibility, value => value.events.length === 2, 'same-URL return');
-  const sameUrl = await observe('same-url-distinct-tab-id', count);
-  noOSChange(sameUrl);
-  assert.deepEqual(sameUrl.tabs.events.map(event => event.tabId), [duplicate.id, aTab.id]);
-  assert.equal(sameUrl.gets, 1);
-  await reset();
-  count = requests.length;
-  await monitor.evaluate(id => chrome.windows.update(id, {state: 'minimized'}), windowId);
-  await until(visibility, value => value.state === 'hidden', 'minimized source hidden');
-  const minimized = await observe('minimized-window', count);
-  noOSChange(minimized);
-  assert.equal(minimized.gets, 0);
-  log(JSON.stringify({phase: 'support-decision', productionRoute: 'unproven',
-    otherSpace: 'not-tested-no-space-switch', windowObservation: 'control-key-and-chrome-focus-events-only',
-    safeSwitchSupported: false}));
-  log('OBSERVED: isolated extension reference only; production switch NOT proven');
+  assert.equal(startup.focused, false);
+  assert.equal(startup.tabs.length, 1);
+  assert.ok(Number.isSafeInteger(startup.tabs[0].id));
+  return startup;
 }
 
+async function runPopupProbe(monitor, origin) {
+  const epoch = await monitor.evaluate(() => globalThis.readSignals().epoch);
+  assert.equal(typeof epoch, 'string', 'Independent monitor identity unavailable');
+  const startup = await createPrivateWindow(monitor);
+  const blankId = startup.tabs[0].id;
+  await call('new_page', {url: `${origin}/source`});
+  const initialPages = await pages();
+  const source = initialPages.find(page => page.url === `${origin}/source`);
+  assert.ok(source && Number.isSafeInteger(source.id));
+  assert.equal(source.ownership.state, 'self');
+  assert.equal(source.selected, true);
+  const sourcePage = (await browser.pages()).find(page => page.url() === `${origin}/source`);
+  assert.ok(sourcePage);
+
+  // В единственном окне временного профиля есть только стартовая вкладка и источник.
+  const tabId = await monitor.evaluate(async ({windowId, blankId}) => {
+    const tabs = await chrome.tabs.query({windowId});
+    if (tabs.length !== 2 || !tabs.some(tab => tab.id === blankId)) {
+      throw new Error('Unexpected tabs in private popup window');
+    }
+    const other = tabs.find(tab => tab.id !== blankId);
+    if (!Number.isSafeInteger(other?.id)) {throw new Error('Popup source tab missing');}
+    await chrome.tabs.update(other.id, {active: true});
+    return other.id;
+  }, {windowId: startup.id, blankId});
+  const state = () => monitor.evaluate(async windowId => {
+    const win = await chrome.windows.get(windowId, {populate: true});
+    const active = win.tabs.filter(tab => tab.active).map(tab => tab.id);
+    return {...globalThis.readSignals(), activeTabs: active, focused: win.focused};
+  }, startup.id);
+  const before = await until(state, value => value.active.at(-1)?.tabId === tabId,
+    'Private popup source activation');
+  function verifyBackground(current) {
+    assert.equal(current.epoch, epoch, 'Popup monitor restarted');
+    assert.equal(current.focused, false, 'Popup window took focus');
+    assert.deepEqual(current.focus, [], 'Chrome window focus changed');
+    assert.deepEqual(current.activeTabs, [tabId], 'Popup source is no longer active');
+    assert.deepEqual(current.active, before.active, 'Background preview activated a Chrome tab');
+  }
+  verifyBackground(before);
+  const uid = await buttonUid(source.id);
+  await bridgeCheckpoint('before-popup');
+  verifyBackground(await state());
+  assert.equal(requests.length, 0);
+  const result = await call('click', {pageId: source.id, uid, backgroundPopupUrl: `${origin}/destination`});
+  await sleep(1500);
+  await bridgeCheckpoint('after-popup');
+  verifyBackground(await state());
+  assert.equal(requests.length, 1, 'Exactly one destination request');
+  assert.ok(requests[0].method === 'GET' && requests[0].query === '?ref=branch&var=x%2By',
+    'Destination must receive the exact synthetic GET query');
+  const after = await pages();
+  assert.equal(new Set(after.map(page => page.id)).size, after.length, 'Page IDs must be unique');
+  const destinations = after.filter(page => page.url === `${origin}/destination?ref=branch&var=x%2By`);
+  assert.equal(destinations.length, 1);
+  const destination = destinations[0];
+  assert.ok(Number.isSafeInteger(destination.id) && destination.id !== source.id);
+  assert.equal(destination.ownership.state, 'unowned');
+  assert.equal(destination.ownership.canClose, false);
+  assert.equal(destination.selected, false);
+  assert.equal(after.find(page => page.id === source.id)?.ownership.state, 'self');
+  assert.deepEqual(after.filter(page => page.selected).map(page => page.id), [source.id]);
+  assert.match(text(result), new RegExp(`\\b${destination.id}\\b`), 'Click must return the real new page ID');
+  assert.ok(!text(result).includes('?ref='), 'Click diagnostics must not expose query');
+  const descriptorRestored = await sourcePage.evaluate(() => {
+    const current = Object.getOwnPropertyDescriptor(window, 'open');
+    const original = window.originalOpenDescriptor;
+    return ['value', 'get', 'set', 'writable', 'enumerable', 'configurable'].every(key => current[key] === original[key]);
+  });
+  assert.equal(descriptorRestored, true, 'window.open descriptor must be restored');
+  assert.equal(await sourcePage.evaluate(() => window.submitCount), 1);
+  verifyBackground(await state());
+  log(JSON.stringify({phase: 'background', requests: 1, tabActivations: 0,
+    chromeFocusEvents: 0, sourceId: source.id, destinationId: destination.id}));
+  log('OBSERVED: background popup; OS foreground requires external samples');
+}
 async function bridgeCheckpoint(step) {
   assert.equal(stopRequested, false, 'Fixture interrupted');
   const flushed = Promise.withResolvers();
@@ -625,13 +443,8 @@ async function runBridgeProbe(monitor, origin, runtime) {
     previous = current;
     return current;
   }
-  const startup = await monitor.evaluate(() => chrome.windows.create({
-    focused: false, type: 'normal', url: 'about:blank',
-  }));
-  assert.equal(startup.focused, false);
-  assert.equal(startup.tabs.length, 1);
+  const startup = await createPrivateWindow(monitor);
   const neighborId = startup.tabs[0].id;
-  assert.ok(Number.isSafeInteger(neighborId));
   const neighborTarget = await browser.waitForTarget(target =>
     target.type() === 'page' && target.url() === 'about:blank', {timeout: 5000});
   const neighbor = await neighborTarget.page();
@@ -854,7 +667,7 @@ async function runSwitchTabMode(root) {
   await fs.mkdir(home, {mode: 0o700});
   const profile = path.join(home, 'chrome-profile');
   await fs.mkdir(profile, {mode: 0o700});
-  // Схемы проверяются до любой возможности запуска Chrome, Swift или observer.
+  // Проверка схем завершается до запуска Chrome.
   if (process.argv.includes('--schema-only')) {
     const candidate = await connectSwitchCandidate(entry, identity, home,
       'ws://127.0.0.1:1/devtools/browser/00000000-0000-4000-8000-000000000000');
@@ -1074,22 +887,11 @@ document.addEventListener('visibilitychange', async event => {
   log('OBSERVED: packaged command evidence only; external five-sample acceptance required per case; other Space untested');
 }
 
-try {
-  const pluginFlags = process.argv.filter(arg => arg === '--plugin-dir').length;
-  for (const name of ['--switch-tab', '--bridge-only', '--plugin-dir']) {
-    assert.ok(!process.argv.some(arg => arg.startsWith(name + '=')), `Use exact ${name} argument`);
-  }
-  assert.ok(!pluginFlags || switchTab, '--plugin-dir requires explicit --switch-tab');
-  assert.ok(!switchTab || !['--bridge-only', '--control-only'].some(flag => process.argv.includes(flag)),
-    'Switch-tab cannot be combined with legacy modes');
-  if (switchTab) {
-    assert.equal(pluginFlags, 1, 'Switch-tab requires one absolute --plugin-dir');
-    const root = process.argv[process.argv.indexOf('--plugin-dir') + 1];
-    assert.ok(typeof root === 'string' && path.isAbsolute(root), 'Switch-tab requires absolute --plugin-dir');
-    await runSwitchTabMode(root);
-  } else {
-  assert.ok(!bridgeOnly || !['--control-only', '--schema-only'].some(flag => process.argv.includes(flag)),
-    'Bridge admission cannot be combined with legacy observer/schema modes');
+async function runPrivateProbe() {
+  assert.ok(!bridgeOnly || !process.argv.includes('--schema-only'),
+    'Bridge admission cannot be combined with --schema-only');
+  assert.ok(bridgeOnly || process.argv.includes('--schema-only') || checkpoints,
+    'Live popup requires external --checkpoints');
   const entry = bridgeOnly ? undefined : await resolveServerEntrypoint(plugin);
   directory = await fs.mkdtemp(path.join(os.tmpdir(), 'cdm-popup-focus-'));
   const home = path.join(directory, 'home');
@@ -1121,28 +923,21 @@ try {
     log(JSON.stringify({candidate: (await call('get_server_version')).structuredContent}));
   }
 
-  if (process.argv.includes('--control-only')) {
-    observer = await startObserver();
-    const admission = await observer.call('foreground');
-    log(JSON.stringify({phase: 'control-admission', ...admission}));
-    assert.equal(admission.launchServicesExit, 0, 'LaunchServices control foreground failed');
-    const actual = await until(() => observer.call('snapshot'),
-      value => value.frontPid === observer.pid, 'owned control foreground');
-    log(JSON.stringify({phase: 'control-foreground', ...actual}));
-    log('PASS: owned LaunchServices foreground control');
-  } else if (process.argv.includes('--schema-only')) {
+  if (process.argv.includes('--schema-only')) {
     await connect('ws://127.0.0.1:1/devtools/browser/unreachable-fixture');
     log('PASS: packaged public click exposes backgroundPopupUrl (no Chrome launched)');
   } else {
     assert.equal(process.platform, 'darwin', 'Visible activation acceptance requires macOS');
+    console.warn('ВНИМАНИЕ: запуск отдельного видимого Chrome с временным профилем может перехватить фокус.');
+    await checkTabProbePressure('pressure-before-chrome');
     server = http.createServer((request, response) => {
       const url = new URL(request.url, 'http://fixture.invalid');
-      if ((tabsOnly || bridgeOnly) && url.pathname === '/return') {
+      if (bridgeOnly && url.pathname === '/return') {
         requests.push({method: request.method, query: url.search});
         response.writeHead(204);
         response.end();
-      } else if ((tabsOnly || bridgeOnly) && ['/tab-a', '/tab-b'].includes(url.pathname)) {
-        if (bridgeOnly) {documentRequests.push({method: request.method});}
+      } else if (bridgeOnly && ['/tab-a', '/tab-b'].includes(url.pathname)) {
+        documentRequests.push({method: request.method});
         response.writeHead(200, {'Content-Type': 'text/html', 'Cache-Control': 'no-store'});
         response.end(`<!doctype html><title>Private tab visibility fixture</title>
 <script>
@@ -1205,164 +1000,56 @@ document.querySelector('form').addEventListener('submit', event => {
       assert.equal(id, bridgeRuntime.TAB_SWITCH_EXTENSION_ID, 'Bridge public key identity mismatch');
     }
     const extension = path.join(directory, 'activation-extension');
-    if (bridgeOnly) {
-      await writeBridgeMonitor(extension);
-    } else {
-    await fs.mkdir(extension);
-    await fs.writeFile(path.join(extension, 'manifest.json'), JSON.stringify({
-      manifest_version: 3, name: 'Private activation monitor', version: '1.0',
-      ...(tabsOnly ? {permissions: ['tabs']} : {}),
-      background: {service_worker: 'worker.js'},
-    }));
-    await fs.writeFile(path.join(extension, 'worker.js'), `chrome.runtime.onInstalled.addListener(() => chrome.tabs.create({url: 'monitor.html', active: false}));`);
-    await fs.writeFile(path.join(extension, 'monitor.html'), '<!doctype html><title>Private activation monitor</title><script src="monitor.js"></script>');
-    await fs.writeFile(path.join(extension, 'monitor.js'), `
-window.activationEvents = [];
-window.windowFocusEvents = [];
-chrome.tabs.onActivated.addListener(info => activationEvents.push(info));
-chrome.windows.onFocusChanged.addListener(id => windowFocusEvents.push(id));
-window.readActivationState = async () => ({events: activationEvents.slice(), windowFocusEvents: windowFocusEvents.slice(),
-  active: (await chrome.tabs.query({active: true, currentWindow: true})).map(tab => tab.id)});
-`);
-    }
+    await writeBridgeMonitor(extension);
     assert.equal(stopRequested, false, 'Fixture interrupted');
-    if (tabsOnly && !bridgeOnly) {
-      console.warn('ВНИМАНИЕ: будет запущен отдельный Chrome Beta с временным профилем для проверки вкладок.');
-      await checkTabProbePressure('pressure-before-chrome');
-    }
     browser = await puppeteer.launch({headless: false, pipe: false,
-      ...(tabsOnly || bridgeOnly ? {channel: 'chrome-beta'} : {}),
+      ...(bridgeOnly ? {channel: 'chrome-beta'} : {}),
       userDataDir: path.join(directory, 'chrome-profile'), defaultViewport: null,
       enableExtensions: [extension, ...(productionExtension ? [productionExtension] : [])], timeout: 30000,
-      ...(bridgeOnly ? {waitForInitialPage: false, env: {...process.env, HOME: home, TMPDIR: directory},
-        targetFilter: target => {
-          const url = target.url();
-          if (!url.startsWith(bridgeRuntime.TAB_SWITCH_ORIGIN)) {return true;}
-          return bridgeRuntime.isTabSwitchMarker(url);
-        }} : {}),
-      args: ['--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check',
-        ...(bridgeOnly ? ['--no-startup-window'] : [])]});
+      waitForInitialPage: false, env: {...process.env, HOME: home, TMPDIR: directory},
+      ...(bridgeOnly ? {targetFilter: target => {
+        const url = target.url();
+        if (!url.startsWith(bridgeRuntime.TAB_SWITCH_ORIGIN)) {return true;}
+        return bridgeRuntime.isTabSwitchMarker(url);
+      }} : {}),
+      args: ['--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check', '--no-startup-window']});
     track(browser.process());
     const endpoint = browser.wsEndpoint();
     assert.equal(new URL(endpoint).hostname, '127.0.0.1');
     assert.notEqual(new URL(endpoint).port, '9333');
+    const monitorTarget = await browser.waitForTarget(target =>
+      target.type() === 'service_worker' && target.url().startsWith('chrome-extension://') &&
+      target.url().endsWith('/worker.js'), {timeout: 15000});
+    const monitor = await monitorTarget.worker();
+    assert.ok(monitor, 'Independent MV3 monitor missing');
     if (bridgeOnly) {
-      const monitorTarget = await browser.waitForTarget(target =>
-        target.type() === 'service_worker' && target.url().startsWith('chrome-extension://') &&
-        target.url().endsWith('/worker.js'), {timeout: 15000});
-      const monitor = await monitorTarget.worker();
-      assert.ok(monitor, 'Independent MV3 bridge monitor missing');
       await runBridgeProbe(monitor, origin, bridgeRuntime);
     } else {
-    const extensionTarget = await browser.waitForTarget(target =>
-      target.type() === 'page' &&
-      target.url().startsWith('chrome-extension://') &&
-      target.url().endsWith('/monitor.html'),
-    {timeout: 15000});
-    const monitor = await extensionTarget.page();
-    assert.ok(monitor, 'Persistent extension monitor missing');
-    await monitor.waitForFunction('typeof window.readActivationState === "function"');
-    const activationState = () => monitor.evaluate(() => window.readActivationState());
-    if (tabsOnly) {
       await connect(endpoint);
-      await runTabProbe(monitor, origin, activationState);
-    } else {
-    await connect(endpoint);
-    await call('new_page', {url: `${origin}/source`});
-    const initialPages = await pages();
-    const source = initialPages.find(page => page.url === `${origin}/source`);
-    assert.ok(source && Number.isSafeInteger(source.id));
-    assert.equal(source.ownership.state, 'self');
-    assert.equal(source.selected, true);
-    const sourcePage = (await browser.pages()).find(page => page.url() === `${origin}/source`);
-    assert.ok(sourcePage);
-    await sourcePage.bringToFront();
-    const uid = await buttonUid(source.id);
-    observer = await startObserver();
-
-    async function beginMeasurement() {
-      // Повторный bringToFront может отнять фокус у контрольного окна.
-      const admission = await observer.call('foreground');
-      log(JSON.stringify({phase: 'control-admission', ...admission}));
-      assert.equal(admission.launchServicesExit, 0, 'LaunchServices control foreground failed');
-      let lastState;
-      await until(async () => {
-        lastState = await observer.call('snapshot');
-        return lastState;
-      },
-        state => state.frontPid === observer.pid,
-        `owned control foreground (pid=${observer.pid}, launchServicesExit=${admission.launchServicesExit})`)
-        .catch(error => { throw new Error(`${error.message}; last=${JSON.stringify(lastState)}`); });
-      await sleep(300);
-      await monitor.evaluate(() => { window.activationEvents.length = 0; });
-      const before = await activationState();
-      assert.equal(before.active.length, 1);
-      const {frontPid} = await observer.call('reset');
-      assert.equal(frontPid, observer.pid, 'Control lost focus before click');
-      return {active: before.active, frontPid, requests: requests.length};
-    }
-    async function endMeasurement(before) {
-      // Collect transient activations as well as final state, including delayed notifications.
-      await sleep(1500);
-      const tabs = await activationState();
-      const apps = await observer.call('snapshot');
-      assert.equal(requests.length - before.requests, 1, 'Exactly one destination request');
-      assert.ok(requests[before.requests].method === 'GET' &&
-        requests[before.requests].query === '?ref=branch&var=x%2By',
-      'Destination must receive the exact synthetic GET query');
-      return {tabs, apps};
-    }
-    const before = await beginMeasurement();
-    const result = await call('click', {pageId: source.id, uid, backgroundPopupUrl: `${origin}/destination`});
-    const mediated = await endMeasurement(before);
-    log(JSON.stringify({phase: 'background-observed', requests: requests.length - before.requests,
-      tabActivations: mediated.tabs.events.length, appActivations: mediated.apps.events.length,
-      appActivationPids: mediated.apps.events, frontPid: mediated.apps.frontPid,
-      expectedFrontPid: before.frontPid, chromePid: browser.process().pid}));
-    assert.deepEqual(mediated.tabs.events, [], 'Background preview activated a Chrome tab');
-    assert.deepEqual(mediated.apps.events, [], 'Background preview activated an application');
-    assert.deepEqual(mediated.tabs.active, before.active, 'Active tab changed');
-    assert.equal(mediated.apps.frontPid, before.frontPid, 'Frontmost application changed');
-    const after = await pages();
-    assert.equal(new Set(after.map(page => page.id)).size, after.length, 'Page IDs must be unique');
-    const destinations = after.filter(page => page.url === `${origin}/destination?ref=branch&var=x%2By`);
-    assert.equal(destinations.length, 1);
-    const destination = destinations[0];
-    assert.ok(Number.isSafeInteger(destination.id) && destination.id !== source.id);
-    assert.equal(destination.ownership.state, 'unowned');
-    assert.equal(destination.ownership.canClose, false);
-    assert.equal(destination.selected, false);
-    assert.equal(after.find(page => page.id === source.id)?.ownership.state, 'self');
-    assert.deepEqual(after.filter(page => page.selected).map(page => page.id), [source.id]);
-    assert.match(text(result), new RegExp(`\\b${destination.id}\\b`), 'Click must return the real new page ID');
-    assert.ok(!text(result).includes('?ref='), 'Click diagnostics must not expose query');
-    const descriptorRestored = await sourcePage.evaluate(() => {
-      const current = Object.getOwnPropertyDescriptor(window, 'open');
-      const original = window.originalOpenDescriptor;
-      return ['value', 'get', 'set', 'writable', 'enumerable', 'configurable'].every(key => current[key] === original[key]);
-    });
-    assert.equal(descriptorRestored, true, 'window.open descriptor must be restored');
-    assert.equal(await sourcePage.evaluate(() => window.submitCount), 1);
-    log(JSON.stringify({phase: 'background', requests: 1, tabActivations: 0,
-      appActivations: 0, sourceId: source.id, destinationId: destination.id}));
-
-    // Separate positive-control interval, same restored button, actual ordinary MCP pointer click.
-    const nativeBefore = await beginMeasurement();
-    await call('click', {pageId: source.id, uid: await buttonUid(source.id)});
-    const native = await endMeasurement(nativeBefore);
-    assert.ok(native.tabs.events.length > 0, 'Native control failed to validate tabs.onActivated');
-    assert.ok(native.apps.events.includes(browser.process().pid), 'Native control failed to validate Chrome application activation');
-    assert.notDeepEqual(native.tabs.active, nativeBefore.active, 'Native popup must become active');
-    // The control proves Chrome took focus, not that the user left it there afterward.
-    assert.ok(native.apps.confirmedForeground.includes(browser.process().pid),
-      'Private Chrome must be foreground when its native activation is observed');
-    assert.equal(await sourcePage.evaluate(() => window.submitCount), 2, 'No duplicated activation');
-    log(JSON.stringify({phase: 'native-control', requests: 1,
-      tabActivations: native.tabs.events.length, appActivations: native.apps.events.length}));
-    log('PASS: private packaged MCP popup acceptance; live Runner not exercised');
-    }
+      await runPopupProbe(monitor, origin);
     }
   }
+}
+
+try {
+  assert.ok(!process.argv.some(arg => arg === '--control-only' || arg.startsWith('--control-only=')),
+    '--control-only has been removed');
+  assert.ok(!tabsOnly || bridgeOnly || switchTab || process.argv.includes('--schema-only'),
+    'Use --bridge-only or --switch-tab instead of the retired tabs experiment');
+  const pluginFlags = process.argv.filter(arg => arg === '--plugin-dir').length;
+  for (const name of ['--switch-tab', '--bridge-only', '--plugin-dir', '--tabs-only', '--schema-only', '--checkpoints']) {
+    assert.ok(!process.argv.some(arg => arg.startsWith(name + '=')), `Use exact ${name} argument`);
+  }
+  assert.ok(!pluginFlags || switchTab, '--plugin-dir requires explicit --switch-tab');
+  assert.ok(!switchTab || !bridgeOnly,
+    'Switch-tab cannot be combined with --bridge-only');
+  if (switchTab) {
+    assert.equal(pluginFlags, 1, 'Switch-tab requires one absolute --plugin-dir');
+    const root = process.argv[process.argv.indexOf('--plugin-dir') + 1];
+    assert.ok(typeof root === 'string' && path.isAbsolute(root), 'Switch-tab requires absolute --plugin-dir');
+    await runSwitchTabMode(root);
+  } else {
+    await runPrivateProbe();
   }
 } catch (error) {
   if (bridgeOnly || switchTab) {

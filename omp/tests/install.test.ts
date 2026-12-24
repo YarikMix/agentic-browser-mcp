@@ -462,6 +462,22 @@ test('switch acceptance validates shipped assets and both tools before admitting
   }
 });
 
+test('retired focus modes and unattended popup never launch a process', async () => {
+  const cases: Array<[string[], RegExp]> = [
+    [[], /--checkpoints/],
+    [['--control-only'], /--control-only/],
+    [['--control-only', '--checkpoints'], /--control-only/],
+    [['--tabs-only'], /--bridge-only.*--switch-tab/],
+    [['--tabs-only', '--checkpoints'], /--bridge-only.*--switch-tab/],
+  ];
+  for (const [args, reason] of cases) {
+    const result = await acceptanceFixture(args);
+    assert.equal(result.exitCode, 1);
+    assert.deepEqual(result.effects, []);
+    assert.match(result.output, reason);
+  }
+});
+
 test('new acceptance arguments cannot fall through to legacy launch modes', async () => {
   for (const args of [
     ['--plugin-dir', '/not/a/package'],
