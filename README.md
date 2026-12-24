@@ -32,7 +32,8 @@ Checkout содержит исходники, **не готовый сервер
 
 Общий Chrome содержит авторизацию и личные данные. Владение вкладками —
 координация агентов, не sandbox; cookies и browser-global операции остаются общими.
-Не публикуйте трассы, screenshots, expanded-вывод и журналы без проверки.
+Текст исключений и цепочка `cause` могут включать данные страницы. Не публикуйте
+их, трассы, снимки, развёрнутые ответы и журналы без проверки.
 Границы доверия и сообщение об уязвимостях — в [SECURITY](SECURITY.md).
 
 ## Возможности и границы
@@ -57,9 +58,8 @@ Checkout содержит исходники, **не готовый сервер
    до активации и сохранить прежнюю цель при отказе проверки.
 7. [Doctor](docs/browser-doctor.md) отдельно проверяет CDP, новый MCP и `list_pages`;
    он не доказывает исправность уже открытого соединения OMP.
-8. Нативный runtime OMP сохраняет SessionManager, grants и approval. Внешний
-   skills-only пакет `agent-browser@omp-utils` устанавливается отдельно из
-   `omp-utils`; этот репозиторий не поставляет его и не запускает через него Chrome.
+8. Нативный runtime OMP сохраняет SessionManager, grants и approval. Сценарии
+   используют те же инструменты и не открывают второе подключение к Chrome.
 9. Cookie tools полного MCP удаляют точную запись domain/path/partition без
    вывода значений; `all` требует интерактивного согласия OMP. Общий профиль
    не ограничивает эффект одной вкладкой; CLI/slim/scenario не поддерживаются.
@@ -127,9 +127,9 @@ ARCHIVE="agentic-browser-mcp-${SOURCE_SHA}.tar.gz"
 cat source.txt SHA256SUMS
 ```
 
-`source.txt` должен указывать этот репозиторий, тот же полный SHA и выбранный
-Actions run. В `SHA256SUMS` должна быть **ровно одна** запись: 64-символьный
-SHA-256 и точное имя `$ARCHIVE`, без пути, других файлов или другого SHA в имени.
+В `source.txt` сверьте репозиторий, полный SHA, ссылку на запуск и номер
+успешной попытки (`attempt`). В `SHA256SUMS` должна быть **ровно одна** запись:
+SHA-256 из 64 символов и точное имя `$ARCHIVE`, без пути и других файлов.
 При несовпадении остановитесь, не запускайте checksum-проверку или распаковку.
 Checksum проверяет целостность, но не заменяет доверие к репозиторию и запуску.
 
@@ -270,15 +270,18 @@ node /absolute/path/to/candidate/chrome-devtools/server/out/Default/gen/src/bin/
 
 ## Разработка и выпуск
 
-См. [CONTRIBUTING](CONTRIBUTING.md), [карту контрактов](docs/fork-differences.md)
-и [обновление upstream](docs/upstream-upgrade.md).
+Начните с [архитектуры и указателя тестов](docs/architecture.md), затем откройте
+нужный раздел [карты контрактов](docs/fork-differences.md). Правила изменений —
+в [CONTRIBUTING](CONTRIBUTING.md), перенос новой базы — в
+[обновлении upstream](docs/upstream-upgrade.md).
 Полные sync/build/gen и упаковку выполняет GitHub Actions на Ubuntu x64,
 Node 24 и Bun, не Mac и не старый prebuilt checkout. До GN/Ninja сборка
 подставляет исходники **этого форка** в закреплённый DevTools `for_agents`.
 
-CI проверяет исходники и отдельно упаковывает тот же чистый SHA:
+В PR проверяются исходники. Для `main` CI параллельно собирает тот же чистый SHA:
 `marketplace:release`, `marketplace:check -- --require-version`,
-`marketplace:tracked`. Пакет `1.17.0-y.<короткий SHA>` содержит полный source SHA,
+`marketplace:tracked`. Архив публикуется только после успеха `verify` в той же
+попытке. Пакет `1.17.0-y.<короткий SHA>` содержит полный source SHA,
 `buildKind:release` и совпадающие server/OMP/scenario identity.
 Готовые `server/`, `omp/` и `SOURCE.md` не коммитятся в исходное дерево;
 доставка — архив Actions, checksum и provenance, не npm и не тег upstream.

@@ -5,8 +5,7 @@
 [unified-update](unified-update.md#omp).
 
 Не добавляйте второй generic MCP route и не заменяйте production-пакет запуском
-upstream через npx. Инструкции модели поставляет отдельный skills-only пакет
-`agent-browser@omp-utils`; runtime остаётся в этом репозитории.
+upstream через npx. Исходники расширения OMP находятся в [omp/](../omp/).
 
 Существующие ссылки других клиентов на managed launcher после установки запускают
 новый сервер, но не делают эти клиенты поддерживаемыми. Их конфиги и данные не

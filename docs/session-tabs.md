@@ -121,11 +121,13 @@ Opt-in `checkSensitiveFields:true` требует достоверного `hasS
 unknown frame/credential UI или secret label не считаются безопасными.
 Нельзя пакетно выполнять отдельные моментные подтверждения внешних действий.
 
-Обычный tool bridge сохраняет typed WAIT_TIMEOUT для автоматической диагностики.
-SDK namespace 19.5.0 не передаёт error details: при untyped throw остановка
-CALL_OUTCOME_UNKNOWN, без догадок по text, fallback, replay или дальнейших снимков.
-Вкладка не закрывается автоматически. Generation-bound statusEvents очищены,
-но direct/expanded native evidence может содержать личные данные.
+Сбор свидетельств возможен при `WAIT_TIMEOUT` для `wait_for` или
+`INTERACTION_TIMEOUT` для `click`/`fill` через обычный мост. При исключении
+без structured details в namespace SDK 19.5.0 сохраняется сообщение, но не
+восстанавливается код из текста. Если исход неизвестен (`CALL_OUTCOME_UNKNOWN`),
+не меняйте мост, не повторяйте действие и не запрашивайте снимок автоматически.
+Вкладка остаётся открытой. Текст исключения и цепочка `cause` в отчёте и
+событиях Eval могут содержать личные данные.
 Снимки `temporary:true` и network/console observations не публикуются автоматически.
 Безопасные compact labels гарантируются для terminal TUI, не для stock semantic
 Tern/subagent cards.
@@ -326,5 +328,5 @@ Guard привязан к сессии, публичный ID не являет�
 `src/TabOwnershipContext.ts`, `src/ownership/TabRegistry.ts`,
 `src/network/{NetworkOverrides,PageNetworkOverrides}.ts`, `tests/mocks.ts`,
 `tests/utils.ts`, профильные тесты/snapshots и `README.md`. Generated CLI/tool docs
-и metrics обновляются только `npm run gen`; готовый plugin server собирается и
+и metrics обновляются через `npm run gen` в CI; готовый plugin server собирается и
 устанавливается отдельным согласованным этапом.

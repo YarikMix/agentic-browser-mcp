@@ -1,0 +1,143 @@
+# Архитектура Agentic Browser MCP
+
+Начните с симптома в разделе [«Где менять и проверять»](#где-менять-и-проверять).
+Здесь показаны пути вызова в форке. Причины отличий от upstream и условия,
+при которых их можно убрать, — в [карте контрактов](fork-differences.md).
+
+## От диалога до страницы
+
+Пример — обычный `click` по UID в OMP. Прямой MCP-клиент входит на уровне
+сервера, без расширения OMP. Сценарий вызывает те же инструменты по одному,
+а не открывает собственное соединение с Chrome.
+
+```mermaid
+sequenceDiagram
+    participant A as Агент
+    participant O as OMP extension
+    participant P as Session pool
+    participant S as MCP ToolHandler
+    participant C as McpContext и McpPage
+    participant I as Обработчик click
+    participant B as Chrome
+    A->>O: click с pageId и UID
+    O->>P: ID диалога и параметры
+    P->>S: stdio после проверки допуска
+    S->>S: Допуск к странице, очередь, валидация
+    S->>C: Повторная проверка и withOwnedPage
+    C->>I: Вызов под блокировкой вкладки
+    I->>B: Подготовка исходного узла
+    alt Цель готова
+        I->>B: Один нативный вызов click
+        B-->>I: Результат отправки
+    else Подготовка не удалась
+        I->>I: Отказ без ввода
+    end
+    I-->>C: Результат или исключение
+    C-->>S: Завершение операции
+    S-->>P: Ответ MCP или diagnostic и возможный errorCode
+    P-->>O: Результат для текущего диалога
+    O-->>A: Ответ инструмента
+```
+
+- [Расширение](../omp/extension.mjs) берёт ID диалога из `SessionManager`.
+  [Пул](../omp/session-pool.mjs) связывает его с MCP-соединением и поколением.
+  `get_server_version` не требует Chrome. Затем нужен успешный
+  `list_pages {"ownership":"mine"}`. Потеря соединения не разрешает повтор.
+- [Сервер](../src/index.ts) создаёт контекст по требованию.
+  [BrowserManager](../src/BrowserManager.ts) отвечает за подключение,
+  [ToolHandler](../src/ToolHandler.ts) — за очередь и допуск. Очередь упорядочивает
+  работу внутри процесса. От передачи вкладки другому процессу во время действия
+  защищает [реестр](../src/ownership/TabRegistry.ts), а не очередь.
+- [McpContext](../src/McpContext.ts) сопоставляет `pageId` с текущей страницей.
+  [McpPage](../src/McpPage.ts) хранит снимок, диалог и состояние эмуляции.
+  Обработчик инструмента выполняет действие; [McpResponse](../src/McpResponse.ts)
+  формирует ответ. Отмена ожидания клиентом не означает завершения действия.
+
+После переподключения найдите прежний `targetId` в свежем списке своих вкладок
+того же браузера. Используйте актуальный `pageId` и UID из нового снимка.
+URL и заголовок не идентифицируют вкладку. `browserGeneration` относится к соединению,
+а не к документу или записи владельца. [Владение](session-tabs.md) не изолирует
+cookies и не заменяет разрешения OMP. Не публикуйте текст ошибок и снимки:
+они могут содержать [личные данные](../SECURITY.md).
+
+## Две вкладки в неактивном окне
+
+При `bringPagesToFront=false` выбор адресата MCP не переключает видимую вкладку.
+Для настоящего перехода А → Б → А без перезагрузки нужен отдельный
+[режим пары](unified-update.md#пара-вкладок-opt-in-и-приёмка) в Chrome Beta
+на macOS. Это не способ активировать произвольную вкладку.
+
+```mermaid
+sequenceDiagram
+    participant T as Инструменты страниц
+    participant P as TabPairs
+    participant M as TabSwitchBridge и MV3
+    participant V as TabVisibility
+    T->>P: open_tab_pair с двумя URL
+    P->>M: Создать неактивное окно с двумя маркерами
+    M-->>P: Два targetId
+    P->>P: Проверить маркеры, владение, навигацию и видимость
+    P-->>T: tabPair, активна А
+    T->>P: switch_tab из А в Б
+    P->>P: Проверить обе ревизии, документы и origin
+    P->>V: Начать наблюдение за А и Б
+    P->>M: Один раз переключить вкладку внутри окна
+    alt Оба события и повторные проверки подтверждены
+        V-->>P: А скрыта, Б видима
+        P-->>T: tabSwitch.visibility = confirmed
+    else Воздействие возможно, подтверждения нет
+        P-->>T: Пара недействительна, исход неизвестен
+    end
+```
+
+Для обратного перехода снова получите список своих вкладок и поменяйте местами
+`fromPageId` и `pageId`. Успех подтверждает видимость, а не бизнес-эффект.
+Проверьте его по UI или сети. При неизвестном исходе не повторяйте активацию:
+[проверьте уцелевшие вкладки](troubleshooting.md#пара-вкладок-недоступна-или-переключение-не-подтверждено).
+
+## Где менять и проверять
+
+- **Таймаут клика.** В [input](../src/tools/input.ts) отделите подготовку
+  от отправки. [clickTarget](../src/utils/clickTarget.ts) наблюдает тот же узел.
+  В [тестах ввода](../tests/tools/input.test.ts) ищите `background page`:
+  временный слой — один клик, постоянный — `INTERACTION_OBSCURED`,
+  замена узла — `INTERACTION_STALE_UID`. Таймаут сам по себе не доказывает
+  перекрытие. Не обходите его через JS, фокус окна или второй клик.
+- **Ошибка `new_page`.** [pages](../src/tools/pages.ts) и контекст регистрируют
+  вкладку до навигации. Не открывайте дубликат: [сверьте `createdPage` и
+  прочитайте сеть и консоль](session-tabs.md#ошибка-первой-навигации).
+  Проверки: [HTTP 204](../tests/tools/pages.test.ts),
+  [владелец](../tests/McpContext.test.ts), [ответ](../tests/ToolHandler.test.ts).
+- **Потеря причины.** Проследите `diagnostic` из
+  [форматирования исключений](../src/utils/errorHandling.ts) через `ToolHandler`
+  и пул до [сценария](../omp/scenario.mjs). Смотрите `error.message`, а не только
+  `reason`. Текст не присваивает машинный код и не разрешает сбор свидетельств.
+  Проверки: [cause](../tests/utils/errorHandling.test.ts),
+  [пул](../omp/tests/session-pool.test.ts), [отчёт](../omp/tests/scenario.test.ts).
+- **Фокус и пара.** [TabPairs](../src/TabPairs.ts) связывает документы,
+  [мост](../src/TabSwitchBridge.ts) вызывает [расширение](../plugins/chrome-devtools/tab-switch-extension/control.js),
+  [TabVisibility](../src/TabVisibility.ts) проверяет события. Тесты:
+  [маркеры](../tests/TabPairs.test.ts), [мост](../tests/TabSwitchBridge.test.ts),
+  [видимость](../tests/TabVisibility.test.ts), [эмуляция](../tests/McpPage.test.ts).
+- **Гонка владельцев.** [TabOwnershipContext](../src/TabOwnershipContext.ts)
+  захватывает обе вкладки в порядке `targetId`, не в порядке перехода.
+  Сверьте [встречные переходы](../tests/ownership/TabOwnershipContext.test.ts)
+  и [смену владельца во время ожидания](../omp/tests/session-pool.test.ts).
+- **Не та версия.** Сопоставьте [идентичность сервера](../src/serverInfo.ts),
+  [упаковку](../omp/package-release.mjs) и [установщик](../marketplace/install-omp-browser.mjs).
+  Проверки: [версия](../tests/serverInfo.test.ts), [установка](../omp/tests/install.test.ts),
+  [условия публикации](../.github/scripts/ci-verification.test.mjs).
+
+## От исходников до работающего сервера
+
+Правьте `src/` и `omp/`, не собранный `plugins/chrome-devtools/server/`.
+Схемы и параметры меняйте в исходниках, не в сгенерированных справочниках.
+[Проверки в CI](../.github/workflows/run-tests.yml) включают генерацию,
+четыре части GN, Doctor и OMP. Успешный PR не выпускает пакет.
+
+Для установки нужен [проверенный архив main](../README.md#получить-и-проверить-пакет-actions),
+не лог сборки или патч генератора. После [установки](unified-update.md#omp)
+перезапустите OMP, не общий Chrome. Сверьте полный `sourceCommit` и
+`buildKind:release` живого `get_server_version` с пакетом, затем получите свежий
+список своих вкладок. Ни файлы на диске, ни отдельный запуск Doctor не показывают,
+какой сервер обслуживает текущий диалог.

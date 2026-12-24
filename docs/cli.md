@@ -32,9 +32,8 @@ chrome-devtools start --workspace=/path/to/project --workspace=/path/to/output
 ## OMP
 
 Этот upstream CLI не является способом установки runtime OMP и не заменяет его
-SessionManager lifecycle. Используйте [native OMP install](unified-update.md#omp)
-и внешний skills-only `agent-browser@omp-utils`. Не создавайте второй generic
-route или ручную state identity для диалога OMP.
+SessionManager lifecycle. Используйте [native OMP install](unified-update.md#omp).
+Не создавайте второй generic route или ручную state identity для диалога OMP.
 
 ## How it works
 
