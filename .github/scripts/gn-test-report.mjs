@@ -45,10 +45,14 @@ if (import.meta.main) {
     tests += summary.counts.tests;
   }
   if (remaining.size > 0) {
-    // Корень из selection сохраняет вложенные каталоги, в том числе с именем tests.
-    const testsRoot = files[0].match(
-      /^.*?[/\\]gen[/\\](?:for_agents[/\\])?tests[/\\]/,
-    )[0];
+    // Корень привязан к build текущего checkout, а не к совпадениям в пути файла.
+    const genRoot = fs.realpathSync('build/devtools-frontend/out/Default/gen');
+    const testsRoot = path.join(
+      genRoot,
+      path.relative(genRoot, files[0]).startsWith(`for_agents${path.sep}`)
+        ? 'for_agents/tests'
+        : 'tests',
+    );
     const missing = Array.from(remaining, file =>
       path.relative(testsRoot, file),
     ).join(', ');

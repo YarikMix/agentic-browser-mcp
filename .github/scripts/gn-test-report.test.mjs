@@ -33,7 +33,8 @@ function fixture(
     fs.mkdtempSync(path.join(os.tmpdir(), 'gn-completion-')),
   );
   t.after(() => fs.rmSync(root, {recursive: true, force: true}));
-  const projectRoot = path.join(root, 'project');
+  const checkoutRoot = path.join(root, 'gen/tests/checkout');
+  const projectRoot = path.join(checkoutRoot, 'build/devtools-frontend');
   const tests = path.join(projectRoot, 'out/Default/gen', testDirectory);
   const files = names.map(name => path.join(tests, name));
   for (const file of files) {
@@ -55,6 +56,7 @@ function fixture(
   fs.writeFileSync(selection, JSON.stringify(files));
   return {
     root,
+    checkoutRoot,
     projectRoot,
     files,
     selection,
@@ -96,7 +98,7 @@ function nativeRun(f, files = f.files, flags = []) {
 }
 
 function check(f) {
-  return runNode([reporter, f.selection, f.report], f.root);
+  return runNode([reporter, f.selection, f.report], f.checkoutRoot);
 }
 
 function summaries(f) {
@@ -206,6 +208,46 @@ test('preserves nested tests directories in missing file names', t => {
     assert.equal(
       message,
       'Missing GN completion summaries (1): nested/tests/b/shared.test.js',
+    );
+    assert.equal(message.includes(f.root), false);
+  }
+});
+
+test('anchors missing names to the checkout with nested gen/tests paths', t => {
+  for (const testDirectory of ['tests', 'for_agents/tests']) {
+    const f = fixture(
+      t,
+      [
+        'nested/gen/tests/a/shared.test.js',
+        'nested/gen/tests/b/shared.test.js',
+      ],
+      testDirectory,
+    );
+    const result = nativeRun(f);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(check(f).status, 0);
+    const first = summaries(f).find(record => record.file === f.files[0]);
+    writeSummaries(f, [first]);
+    let verified = check(f);
+    assert.notEqual(verified.status, 0);
+    let message = verified.stderr.match(
+      /AssertionError \[ERR_ASSERTION\]: ([^\n]+)/,
+    )?.[1];
+    assert.equal(
+      message,
+      'Missing GN completion summaries (1): nested/gen/tests/b/shared.test.js',
+    );
+    assert.equal(message.includes(f.root), false);
+
+    writeSummaries(f, [aggregate]);
+    verified = check(f);
+    assert.notEqual(verified.status, 0);
+    message = verified.stderr.match(
+      /AssertionError \[ERR_ASSERTION\]: ([^\n]+)/,
+    )?.[1];
+    assert.equal(
+      message,
+      'Missing GN completion summaries (2): nested/gen/tests/a/shared.test.js, nested/gen/tests/b/shared.test.js',
     );
     assert.equal(message.includes(f.root), false);
   }
