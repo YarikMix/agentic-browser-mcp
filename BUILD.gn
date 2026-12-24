@@ -36,6 +36,8 @@ copy_to_gen("fork_test_modules") {
     "tests/marketplace/fixtures/mcp-server.mjs",
     "scripts/build-info.mjs",
     "scripts/build-info.d.mts",
+    "scripts/eval-prompt.mjs",
+    "scripts/eval-prompt.d.mts",
     "scripts/lint-fork.mjs",
     "scripts/lint-fork.d.mts",
   ]

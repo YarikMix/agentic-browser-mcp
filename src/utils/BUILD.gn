@@ -17,7 +17,6 @@ for_agents_module("utils") {
     "WaitForHelper.ts",
     "backgroundPopup.ts",
     "bytes.ts",
-    "check-for-updates.ts",
     "clickTarget.ts",
     "duration.ts",
     "errorHandling.ts",

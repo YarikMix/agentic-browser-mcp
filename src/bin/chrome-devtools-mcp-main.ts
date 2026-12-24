@@ -13,15 +13,10 @@ import {McpServer} from '../index.js';
 import {ClearcutLogger} from '../telemetry/ClearcutLogger.js';
 import {computeFlagUsage} from '../telemetry/flagUtils.js';
 import {StdioServerTransport} from '../third_party/index.js';
-import {checkForUpdates} from '../utils/check-for-updates.js';
 import {logDisclaimers} from '../utils/disclaimers.js';
 import {setupUnhandledRejectionHandler} from '../utils/errorHandling.js';
 import {logger, saveLogsToFile} from '../utils/logger.js';
 import {VERSION} from '../version.js';
-
-await checkForUpdates(
-  'Run `npm install chrome-devtools-mcp@latest` to update.',
-);
 
 const configParser = new ConfigParser(VERSION);
 const serverConfig = configParser.parseConfig();

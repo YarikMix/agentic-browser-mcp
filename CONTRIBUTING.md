@@ -52,10 +52,15 @@ and review `src/third_party/lighthouse-devtools-mcp-bundle.d.ts` when types chan
 A PR must describe the source baseline, affected fork contracts, commands and
 exit statuses, applicable RED/GREEN evidence, and any unverified live behavior.
 An independent review and successful CI are required before delivery.
-The upstream `scripts/release/` helpers and their tests remain as source heritage;
-their Gerrit/tag/publish commands are not this fork's release process and are not
-exposed as npm scripts. Removed upstream client/registry manifests must not be
-replaced with a fictitious fork npm package.
+Upstream is a source donor, not a compatibility target. Its Gerrit/tag helpers,
+startup npm update checker and inherited skills are removed. Do not restore
+excluded subsystems or old paths without a separate request. Removed upstream
+client/registry manifests must not be replaced with a fictitious fork npm package.
+
+The eval runner keeps independent scenarios and does not load a skill by default.
+An optional `--skill-path /absolute/path/to/skill.md` prepends that explicit file;
+a missing file fails the scenario. The former `--include-skill` mode is removed.
+Eval invokes an external model and browser; run it only with explicit approval.
 
 In parallel, a clean checkout of the same trusted `main` SHA runs
 `marketplace:release`, `marketplace:check -- --require-version` and

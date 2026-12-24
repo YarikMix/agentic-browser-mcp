@@ -46,10 +46,9 @@ particular, we treat the following as trusted inputs:
 
 - The current working directory the server is started in and its contents.
 - Environment variables, including `PATH`, `npm_config_*`, and proxy settings.
-- The user's npm configuration at every scope (`.npmrc` files in the project,
-  user, and global locations) and the `npm` executable they resolve to. We
-  intentionally shell out to `npm` so that update checks respect the user's
-  registry, proxy, and authentication configuration.
+- The package manager configuration and executable used explicitly by development
+  or packaging commands. Server startup does not invoke npm, query the upstream
+  registry, read or write the upstream version cache, or spawn an update checker.
 - The Node.js installation and the Chrome binary the server launches or
   connects to.
 
@@ -60,8 +59,8 @@ directory that the server is later started from. Do not start the server, or
 any other developer tooling, in a workspace you do not trust. MCP clients
 typically use the opened workspace as the working directory for stdio servers;
 if you need to inspect untrusted repositories, run the server in an OS-level
-sandbox or a dedicated VM. The startup update check can be disabled with the
-`CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS` environment variable.
+sandbox or a dedicated VM. Updates come only from the verified Actions artifact;
+there is no startup update check to disable.
 
 ### MCP roots
 

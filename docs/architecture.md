@@ -123,6 +123,14 @@ sequenceDiagram
   захватывает обе вкладки в порядке `targetId`, не в порядке перехода.
   Сверьте [встречные переходы](../tests/ownership/TabOwnershipContext.test.ts)
   и [смену владельца во время ожидания](../omp/tests/session-pool.test.ts).
+- **Совет установить upstream.** Обе bin-точки не проверяют npm и не читают
+  `latest.json`; отдельного checker нет. Проверки:
+  [startup/help без обновлений](../tests/e2e/lazy-startup.test.ts) и
+  [отказ старому checker в архиве](../tests/verify-npm-package.test.ts).
+  Ошибка компактного кодека сохраняет причину без команды установки сервера:
+  [McpResponse](../tests/McpResponse.test.ts). Eval читает только явный skill-path:
+  [подготовка prompt](../scripts/eval-prompt.mjs),
+  [проверки](../tests/eval-prompt.test.ts).
 - **Не та версия.** Сопоставьте [идентичность сервера](../src/serverInfo.ts),
   [упаковку](../omp/package-release.mjs) и [установщик](../marketplace/install-omp-browser.mjs).
   Проверки: [версия](../tests/serverInfo.test.ts), [установка](../omp/tests/install.test.ts),

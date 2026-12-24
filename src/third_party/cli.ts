@@ -23,7 +23,6 @@ import 'puppeteer-core/lib/third_party/urlpattern-polyfill/urlpattern-polyfill.j
 export type {Options as YargsOptions, InferredOptionTypes} from 'yargs';
 export {default as yargs} from 'yargs';
 export {hideBin} from 'yargs/helpers';
-export {default as semver} from 'semver';
 export {PipeTransport} from 'puppeteer-core/internal/node/PipeTransport.js';
 
 /**

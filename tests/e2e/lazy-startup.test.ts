@@ -5,6 +5,7 @@
 import {Client} from '@modelcontextprotocol/client';
 import {StdioClientTransport} from '@modelcontextprotocol/client/stdio';
 import assert from 'node:assert';
+import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import {describe, it} from 'node:test';
@@ -77,12 +78,99 @@ function readLoadedFilePaths(logPath: string): Set<string> {
   return loaded;
 }
 
+function updateGuardSource(attempts: string): string {
+  return [
+    "import childProcess from 'node:child_process';",
+    "import fs from 'node:fs';",
+    "import {syncBuiltinESMExports} from 'node:module';",
+    `const record = value => fs.appendFileSync(${JSON.stringify(attempts)}, value + '\\n');`,
+    'const spawn = childProcess.spawn;',
+    'childProcess.spawn = function(command, args, options) {',
+    "  if (args?.some(arg => String(arg).includes('check-latest-version'))) {",
+    "    record('checker'); throw new Error('Unexpected upstream checker');",
+    '  }',
+    '  return spawn(command, args, options);',
+    '};',
+    "globalThis.fetch = async () => { record('fetch'); throw new Error('Unexpected request'); };",
+    'syncBuiltinESMExports();',
+  ].join('\n');
+}
+
 describe('lazy browser bundle startup', () => {
-  it('loads third_party/browser.js only when the first tool call runs', async () => {
+  for (const entry of ['chrome-devtools-mcp.js', 'chrome-devtools.js']) {
+    for (const cached of [false, true]) {
+      it(`${entry} help leaves ${cached ? 'newer upstream' : 'empty'} cache untouched without an update subprocess or request`, () => {
+        using directory = createTempDir('startup-updates-');
+        const cache = path.join(
+          directory.path,
+          '.cache/chrome-devtools-mcp/latest.json',
+        );
+        if (cached) {
+          fs.mkdirSync(path.dirname(cache), {recursive: true});
+          fs.writeFileSync(cache, '{"version":"9999.0.0"}');
+          fs.utimesSync(cache, new Date(0), new Date(0));
+        }
+        const before = cached ? fs.statSync(cache) : undefined;
+        const attempts = path.join(directory.path, 'attempts.log');
+        const preload = path.join(directory.path, 'preload.mjs');
+        fs.writeFileSync(preload, updateGuardSource(attempts));
+        const env = {...process.env};
+        delete env.CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS;
+        const result = spawnSync(
+          process.execPath,
+          [
+            '--import',
+            pathToFileURL(preload).href,
+            path.join(path.dirname(SERVER_ENTRY), entry),
+            '--help',
+          ],
+          {
+            encoding: 'utf8',
+            timeout: 15_000,
+            env: {
+              ...env,
+              HOME: directory.path,
+              USERPROFILE: directory.path,
+              XDG_CONFIG_HOME: directory.path,
+              CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS: 'true',
+              CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY: 'true',
+            },
+          },
+        );
+        assert.strictEqual(result.status, 0, result.stderr);
+        assert.match(result.stdout, /Usage|Options/);
+        assert.doesNotMatch(
+          result.stderr,
+          /Update available|npm install|npm update/,
+        );
+        assert.strictEqual(fs.existsSync(attempts), false);
+        if (before) {
+          assert.strictEqual(
+            fs.readFileSync(cache, 'utf8'),
+            '{"version":"9999.0.0"}',
+          );
+          assert.strictEqual(fs.statSync(cache).mtimeMs, before.mtimeMs);
+        } else {
+          assert.strictEqual(fs.existsSync(cache), false);
+        }
+      });
+    }
+  }
+
+  it('starts without an upstream update from a newer cache and loads the browser bundle only for a tool call', async () => {
     using tempDir = createTempDir('cd4a.lazy-startup-');
     const hooksPath = path.join(tempDir.path, 'hooks.mjs');
     const registerPath = path.join(tempDir.path, 'register.mjs');
     const logPath = path.join(tempDir.path, 'loaded-modules.log');
+    const attempts = path.join(tempDir.path, 'update-attempts.log');
+    const cache = path.join(
+      tempDir.path,
+      '.cache/chrome-devtools-mcp/latest.json',
+    );
+    fs.mkdirSync(path.dirname(cache), {recursive: true});
+    fs.writeFileSync(cache, '{"version":"9999.0.0"}');
+    fs.utimesSync(cache, new Date(0), new Date(0));
+    const cacheBefore = fs.statSync(cache);
 
     fs.writeFileSync(
       hooksPath,
@@ -100,6 +188,7 @@ describe('lazy browser bundle startup', () => {
     fs.writeFileSync(
       registerPath,
       [
+        updateGuardSource(attempts),
         "import {register} from 'node:module';",
         `register(${JSON.stringify(pathToFileURL(hooksPath).href)});`,
       ].join('\n'),
@@ -112,7 +201,9 @@ describe('lazy browser bundle startup', () => {
       }
     }
     env.CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS = 'true';
-    env.CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS = 'true';
+    delete env.CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS;
+    env.HOME = tempDir.path;
+    env.USERPROFILE = tempDir.path;
     env.CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY = 'true';
     env.MCP_MODULE_LOAD_LOG = logPath;
 
@@ -133,6 +224,11 @@ describe('lazy browser bundle startup', () => {
       {capabilities: {}},
     );
 
+    let stderr = '';
+    transport.stderr?.on('data', chunk => {
+      stderr += chunk.toString();
+    });
+
     let serverPid: number | null = null;
     try {
       await client.connect(transport);
@@ -141,6 +237,19 @@ describe('lazy browser bundle startup', () => {
       await client.listTools(undefined, {timeout: 15_000});
 
       const idleLoaded = readLoadedFilePaths(logPath);
+      assert.doesNotMatch(stderr, /Update available|npm install|npm update/);
+      assert.strictEqual(fs.existsSync(attempts), false);
+      assert.strictEqual(
+        fs.readFileSync(cache, 'utf8'),
+        '{"version":"9999.0.0"}',
+      );
+      assert.strictEqual(fs.statSync(cache).mtimeMs, cacheBefore.mtimeMs);
+      assert.strictEqual(
+        [...idleLoaded].some(file =>
+          file.endsWith('/utils/check-for-updates.js'),
+        ),
+        false,
+      );
       assert.strictEqual(
         idleLoaded.has(LIGHT_BUNDLE_PATH),
         true,
