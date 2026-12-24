@@ -129,6 +129,9 @@ describe('cli args parsing', () => {
     ['--unrecognized=private-option-value'],
     ['--no-unrecognized', 'private-option-value'],
     ['--unrecognized.nested=private-option-value'],
+    ['--headless.nested=private-option-value'],
+    ['--browserUrl.nested=private-option-value'],
+    ['--category-experimentalWebmcp.nested=private-option-value'],
     ['positional-private-value', '--unrecognized', 'private-option-value'],
   ]) {
     it(`rejects unknown server options without exposing values: ${argv[0]}`, () => {
@@ -196,11 +199,13 @@ describe('cli args parsing', () => {
       '--user-data-dir',
       '/tmp/synthetic-profile',
       '--category-experimentalWebmcp',
+      '--category-experimentalThirdParty',
       '--no-bring-pages-to-front',
     ]);
     assert.strictEqual(args.headless, true);
     assert.strictEqual(args.userDataDir, '/tmp/synthetic-profile');
     assert.strictEqual(args.categoryExperimentalWebmcp, true);
+    assert.strictEqual(args.categoryExperimentalThirdParty, true);
     assert.strictEqual(args.bringPagesToFront, false);
   });
 

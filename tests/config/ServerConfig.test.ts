@@ -153,10 +153,11 @@ describe('ServerConfig', () => {
       assert.strictEqual(args.categoryExtensions, undefined);
     });
 
-    it('drops unknown CLI keys that are not in mcpOptions', () => {
-      sinon.stub(console, 'error');
-      const config = parseConfig(['--unknownFlag=value']);
-      assert.strictEqual('unknownFlag' in config.resolved, false);
+    it('rejects unknown CLI keys before creating configuration', () => {
+      assert.throws(
+        () => parseConfig(['--unknownFlag=value']),
+        /Unknown arguments?: .*unknownFlag/,
+      );
     });
 
     for (const explicitArgs of [

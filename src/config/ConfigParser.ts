@@ -89,6 +89,7 @@ export class ConfigParser {
       .parserConfiguration({
         'strip-aliased': true,
         'strip-dashed': true,
+        'dot-notation': false,
       })
       .options(options)
       .showHelpOnFail(false, 'Specify --help for available options')
@@ -105,10 +106,19 @@ export class ConfigParser {
    */
   parseCliArgs(): Partial<ParsedArguments> {
     const parsed = this.buildCliParser(withoutDefaults(mcpOptions))
-      .strictOptions()
       .fail(false)
       .parseSync();
-    return stripYargsPositionalArgs(parsed);
+    const cliArgs = stripYargsPositionalArgs(parsed);
+    const unknownArgs = Object.keys(cliArgs).filter(
+      key =>
+        key !== 'help' && key !== 'version' && !Object.hasOwn(mcpOptions, key),
+    );
+    if (unknownArgs.length > 0) {
+      throw new Error(
+        `Unknown arguments: ${unknownArgs.map(key => `--${key}`).join(', ')}`,
+      );
+    }
+    return cliArgs;
   }
 
   /**
