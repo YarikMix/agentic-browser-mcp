@@ -29,6 +29,7 @@ import {
 } from './network/Cookies.js';
 import type {
   NetworkOverrideInput,
+  NetworkOverrideMeasurementState,
   OverrideAddResult,
   OverrideListing,
   OverrideRemoveResult,
@@ -1168,6 +1169,16 @@ export class McpContext implements Context, BrowserlessContext {
     input: NetworkOverrideInput,
   ): Promise<OverrideAddResult> {
     return this.#networkOverrides.add(this.getPageById(pageId), input);
+  }
+
+  networkOverrideMeasurementState(
+    pageId: number,
+  ): NetworkOverrideMeasurementState {
+    const page = this.#findPageById(pageId);
+    if (this.#disposed || !page || !this.#ownedPageEffects.has(page)) {
+      return 'unknown';
+    }
+    return this.#networkOverrides.measurementState(page);
   }
 
   listNetworkOverrides(pageId: number): Promise<OverrideListing> {

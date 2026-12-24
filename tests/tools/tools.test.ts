@@ -24,12 +24,7 @@ describe('createTools', () => {
     {slim: true, viaCli: true},
   ]) {
     it(`never registers legacy network mocks for ${JSON.stringify(mode)}`, () => {
-      const tools = createTools(
-        createMockParsedArguments({
-          ...mode,
-          categoryNetworkMocks: true,
-        }),
-      );
+      const tools = createTools(createMockParsedArguments(mode));
       const names = tools.map(tool => tool.name);
       assert.ok(!names.includes('mock_network'));
       assert.ok(!names.includes('remove_network_mock'));

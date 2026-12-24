@@ -108,7 +108,6 @@ describe('cli args parsing', () => {
     assert.strictEqual(args.isolated, true);
     assert.strictEqual(args.memoryDebugging, true);
     assert.strictEqual(args.categoryExtensions, true);
-    assert.strictEqual(args.categoryNetworkMocks, true);
     assert.strictEqual(args.categoryPwa, undefined);
     assert.strictEqual(args.categoryWebauthn, true);
     assert.strictEqual(args.categoryExperimentalWebmcp, true);
@@ -137,6 +136,33 @@ describe('cli args parsing', () => {
     } finally {
       console.error = originalError;
     }
+  });
+
+  for (const flag of [
+    '--categoryNetworkMocks',
+    '--category-network-mocks',
+    '--no-category-network-mocks',
+  ]) {
+    it(`rejects the removed network mocks flag: ${flag}`, () => {
+      const error = sinon.stub(console, 'error');
+      const args = parseConfig([flag]);
+      assert.strictEqual('categoryNetworkMocks' in args, false);
+      sinon.assert.calledWithExactly(
+        error,
+        'Unknown arguments: --categoryNetworkMocks',
+      );
+    });
+  }
+
+  it('rejects the removed network mocks category in a config file', () => {
+    assert.throws(
+      () =>
+        ConfigParser.parseConfigFile(
+          '/tmp/browser-config.json',
+          '{"categoryNetworkMocks":true}',
+        ),
+      /Unknown argument.*categoryNetworkMocks/,
+    );
   });
 
   it('parses mixed-form option names', async () => {
@@ -1345,10 +1371,6 @@ describe('cli args parsing', () => {
       cliOptions.categoryExtensions?.defaultDescription,
       'true',
     );
-    assert.strictEqual(
-      cliOptions.categoryNetworkMocks?.defaultDescription,
-      'true',
-    );
     assert.strictEqual(cliOptions.categoryPwa?.defaultDescription, undefined);
     assert.strictEqual(cliOptions.categoryWebauthn?.defaultDescription, 'true');
     assert.strictEqual(
@@ -1648,7 +1670,6 @@ describe('cli args parsing', () => {
         const args = parseConfig(['--viaCli', ...connectArgs]);
         assert.strictEqual(args.categoryExtensions, true);
         assert.strictEqual(args.categoryPwa, undefined);
-        assert.strictEqual(args.categoryNetworkMocks, true);
         assert.strictEqual(args.categoryWebauthn, true);
         assert.strictEqual(args.categoryExperimentalWebmcp, true);
         assert.strictEqual(args.categoryExperimentalThirdParty, true);
@@ -1656,13 +1677,8 @@ describe('cli args parsing', () => {
       });
     }
 
-    it('lets explicit category flags disable categories in viaCli', async () => {
-      const args = parseConfig([
-        '--viaCli',
-        '--no-category-network-mocks',
-        '--categoryWebauthn=false',
-      ]);
-      assert.strictEqual(args.categoryNetworkMocks, false);
+    it('lets an explicit category flag disable its category in viaCli', async () => {
+      const args = parseConfig(['--viaCli', '--categoryWebauthn=false']);
       assert.strictEqual(args.categoryWebauthn, false);
     });
 

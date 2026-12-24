@@ -110,10 +110,12 @@ describe('PageNetworkOverrides', () => {
       withOwnedPage: async action => await action(),
       createSession,
     });
+    assert.equal(controller.hasRules(), false);
     assert.equal(controller.list().interceptionState, 'inactive');
     sinon.assert.notCalled(createSession);
     const first = await controller.add(input);
     const second = await controller.add(input);
+    assert.equal(controller.hasRules(), true);
     assert.notEqual(first.ruleId, second.ruleId);
     sinon.assert.calledOnceWithExactly(createSession);
     sinon.assert.calledOnceWithExactly(session.send, 'Fetch.enable', {
@@ -133,6 +135,7 @@ describe('PageNetworkOverrides', () => {
       ],
     });
     await controller.clear();
+    assert.equal(controller.hasRules(), false);
     assert.equal(page.pptrPage.listenerCount('requestfailed'), 0);
   });
 
@@ -569,6 +572,7 @@ describe('PageNetworkOverrides', () => {
       .rejects(new Error('disable rejected'));
     session.detach.rejects(new Error('detach rejected'));
     await assert.rejects(controller.clear(), NetworkOverrideCleanupError);
+    assert.throws(() => controller.hasRules(), /unknown/i);
     assert.equal(controller.list().interceptionState, 'cleanup_failed');
     await assert.rejects(controller.add(input), /cleanup_failed/);
     session.detach.resolves();
@@ -1037,6 +1041,7 @@ describe('PageNetworkOverrides', () => {
     const clearing = controller.clear();
     await clock.tickAsync(0);
     assert.equal(controller.list().interceptionState, 'stopping');
+    assert.throws(() => controller.hasRules(), /unknown/i);
     await assert.rejects(controller.add(input), /stopping/);
     detached.resolve();
     await clearing;

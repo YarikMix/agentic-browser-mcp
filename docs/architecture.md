@@ -123,6 +123,13 @@ sequenceDiagram
   захватывает обе вкладки в порядке `targetId`, не в порядке перехода.
   Сверьте [встречные переходы](../tests/ownership/TabOwnershipContext.test.ts)
   и [смену владельца во время ожидания](../omp/tests/session-pool.test.ts).
+- **Подмены при измерении.** Единственный владелец правил —
+  [NetworkOverrides](../src/network/NetworkOverrides.ts), ключ — Target, не URL.
+  [Performance](../src/tools/performance.ts) и [Lighthouse](../src/tools/lighthouse.ts)
+  читают короткое состояние через контекст под уже взятым guard. Не вызывайте
+  list повторно и не включайте второй interceptor. Проверки:
+  [страница, кеш и неопределённость](../tests/tools/network_override_measurements.test.ts),
+  [контроллеры и cleanup](../tests/network/).
 - **Совет установить upstream.** Обе bin-точки не проверяют npm и не читают
   `latest.json`; отдельного checker нет. Проверки:
   [startup/help без обновлений](../tests/e2e/lazy-startup.test.ts) и

@@ -313,8 +313,9 @@ CrUX «не запрошен» отличается от «нет данных»
 - Операции с правилами и отложенные ответы проходят через единственный guard
   реестра владения, в том числе при pending offer. Cleanup не берёт guard
   повторно и доступен после потери владения.
-- `mock_network` и `remove_network_mock` upstream не регистрируются в форке:
-  они не заменяют наш контракт подмен и не должны ставить второй interceptor.
+- `mock_network` и `remove_network_mock` upstream удалены вместе с отдельным
+  менеджером, форматтером, старой категорией и сценариями eval. Второго
+  interceptor нет; подмена JS-файлов не заменяется правилами Fetch/XHR.
   Перед включением URL-ограничений при reload сервер ждёт очистки; если она
   не подтверждена, прежняя конфигурация и владелец сохраняются.
 - Сетевые правила не переживают restart MCP. SW/cache/OOPIF ограничивают охват;
@@ -322,9 +323,17 @@ CrUX «не запрошен» отличается от «нет данных»
   Upstream 1.14 добавляет наблюдение сетевых запросов extension service worker
   при включённой categoryExtensions; worker ID передаётся отдельно от страницы,
   обычный страничный запрос не заменяется выбранным worker.
+- Performance start/stop и Lighthouse читают состояние существующего контроллера
+  под guard измеряемой страницы, без списка правил и повторного lock. Активные
+  правила дают общее предупреждение без URL/body, неизвестный cleanup или scope —
+  сообщение о неопределённости. Совпадение URL не переносит предупреждение;
+  `ignoreCache` сохраняет самостоятельное управление кешем при reload.
 - Проверки: [network unit tests](../tests/network/),
   [межпроцессные browser tests](../tests/fork-network-overrides.test.ts),
-  [tool handlers](../tests/tools/networkOverrides.test.ts).
+  [tool handlers](../tests/tools/networkOverrides.test.ts),
+  [измерения](../tests/tools/network_override_measurements.test.ts),
+  [отказ старого флага](../tests/cli.test.ts) и
+  [каталог](../tests/tools/tools.test.ts).
 
 ## 6. Версия процесса, выпуск и обновление OMP
 

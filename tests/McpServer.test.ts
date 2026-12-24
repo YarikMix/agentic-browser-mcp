@@ -1344,6 +1344,14 @@ describe('McpServer', () => {
         );
         const names = await listServerToolNames(server);
         assert.ok(names.includes('list_network_requests'));
+        for (const name of [
+          'add_network_override',
+          'list_network_overrides',
+          'remove_network_override',
+          'clear_network_overrides',
+        ]) {
+          assert.ok(names.includes(name));
+        }
         for (const name of ['mock_network', 'remove_network_mock']) {
           assert.strictEqual(names.includes(name), false);
           const result = await server.callTool(name, {pageId: 1});
@@ -1356,27 +1364,6 @@ describe('McpServer', () => {
         await server.close();
       });
     }
-
-    it('keeps legacy network mocks absent when explicitly enabled', async () => {
-      const names = await listToolNames([
-        '--categoryNetworkMocks',
-        '--categoryNetwork=false',
-      ]);
-      assert.ok(!names.includes('mock_network'));
-      assert.ok(!names.includes('remove_network_mock'));
-      assert.ok(!names.includes('list_network_requests'));
-      assert.ok(!names.includes('get_network_request'));
-    });
-
-    it('does not restore legacy network mocks on CLI configuration reload', async () => {
-      const {server, browserManager} = await createTestServer(['--viaCli']);
-      await server.applyConfig(parseConfig(['--categoryNetworkMocks=true']));
-      const names = await listServerToolNames(server);
-      assert.ok(!names.includes('mock_network'));
-      assert.ok(!names.includes('remove_network_mock'));
-      assert.ok(names.includes('add_network_override'));
-      sinon.assert.notCalled(browserManager.ensureBrowser);
-    });
 
     it('has experimental third-party developer tools', async () => {
       const names = await listToolNames([
@@ -1591,26 +1578,6 @@ describe('McpServer', () => {
 
       sinon.assert.calledOnce(errorStub);
     });
-
-    for (const enabled of [false, true]) {
-      it(`retains restart-only legacy category without exposing mocks from ${enabled}`, async () => {
-        const {server, config} = await createTestServer([
-          `--categoryNetworkMocks=${enabled}`,
-        ]);
-        const next = parseConfig([`--categoryNetworkMocks=${!enabled}`]);
-        assert.deepStrictEqual(config.getRestartRequiredChanges(next), [
-          'categoryNetworkMocks',
-        ]);
-
-        await server.applyConfig(next);
-
-        const names = await listServerToolNames(server);
-        assert.strictEqual(names.includes('mock_network'), false);
-        assert.strictEqual(names.includes('remove_network_mock'), false);
-        assert.strictEqual(config.resolved.categoryNetworkMocks, enabled);
-        await server.close();
-      });
-    }
 
     it('keeps restart-required options the server was started with', async () => {
       const {server} = await createTestServer();
@@ -2298,11 +2265,7 @@ async function getToolsWithFilteredCategories(
         continue;
       }
 
-      if (
-        tool.name === 'mock_network' ||
-        tool.name === 'remove_network_mock' ||
-        toolShouldBeSkipped(tool, filterOutCategories)
-      ) {
+      if (toolShouldBeSkipped(tool, filterOutCategories)) {
         continue;
       }
       definedNames.push(tool.name);

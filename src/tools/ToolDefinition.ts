@@ -22,16 +22,12 @@ import type {
 } from '../network/Cookies.js';
 import type {
   NetworkOverrideInput,
+  NetworkOverrideMeasurementState,
   OverrideAddResult,
   OverrideListing,
   OverrideRemoveResult,
   OverrideClearResult,
 } from '../network/NetworkOverrideRule.js';
-import type {
-  NetworkOverride,
-  NetworkMockFilter,
-  NetworkMockInput,
-} from '../NetworkOverrideManager.js';
 import type {
   OwnershipCommand,
   OwnershipResult,
@@ -507,6 +503,9 @@ export type Context = Readonly<{
     input: NetworkOverrideInput,
   ): Promise<OverrideAddResult>;
   listNetworkOverrides(pageId: number): Promise<OverrideListing>;
+  networkOverrideMeasurementState(
+    pageId: number,
+  ): NetworkOverrideMeasurementState;
   removeNetworkOverride(
     pageId: number,
     ruleId: string,
@@ -755,9 +754,6 @@ export type ContextPage = Readonly<{
   ): Promise<DevToolsCommentBridge | undefined>;
   lighthouseNavigation(flags?: Flags): Promise<RunnerResult | undefined>;
   lighthouseSnapshot(flags?: Flags): Promise<RunnerResult | undefined>;
-  mockNetwork(input: NetworkMockInput): Promise<NetworkOverride>;
-  listNetworkMocks(filter?: NetworkMockFilter): NetworkOverride[];
-  removeNetworkMocks(filter: NetworkMockFilter): Promise<number>;
 }>;
 
 export type ToolFactory<Schema extends ToolSchema = ToolSchema> = (

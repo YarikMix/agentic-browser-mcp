@@ -280,6 +280,19 @@ export class PageNetworkOverrides {
     return this.#initializing;
   }
 
+  hasRules(): boolean {
+    if (
+      this.#disposed ||
+      this.#initializing ||
+      this.#state === 'stopping' ||
+      this.#state === 'cleanup_failed' ||
+      this.#uncertainRequestCount > 0
+    ) {
+      throw new Error('Network override measurement state is unknown');
+    }
+    return this.#rules.size > 0;
+  }
+
   list(): OverrideListing {
     this.options.assertCanOverride();
     return {

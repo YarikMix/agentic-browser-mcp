@@ -54,7 +54,8 @@ Upstream — донор исходников, не маршрут обновле
    После reconnect нужен свежий успешный список. Неоднозначные операции не повторяются.
 5. [Сетевые подмены](docs/network-overrides.md) действуют только на своей странице:
    fulfill, fail, delay, list/remove/clear. Используется только наш interceptor;
-   upstream `mock_network`/`remove_network_mock` не регистрируются.
+   upstream `mock_network`/`remove_network_mock` удалены. Performance и Lighthouse
+   предупреждают об активных правилах измеряемой страницы без выдачи их содержимого.
 6. Release identity, staging/probe и managed `current` позволяют проверить пакет
    до активации и сохранить прежнюю цель при отказе проверки.
 7. [Doctor](docs/browser-doctor.md) отдельно проверяет CDP, новый MCP и `list_pages`;

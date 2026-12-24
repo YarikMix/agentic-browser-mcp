@@ -327,6 +327,26 @@ export function buildFulfillResponse(
 export type OverrideInterceptionState =
   'inactive' | 'active' | 'stopping' | 'cleanup_failed';
 
+export type NetworkOverrideMeasurementState = 'active' | 'inactive' | 'unknown';
+
+export function networkOverrideMeasurementWarning(
+  state: NetworkOverrideMeasurementState,
+): string | undefined {
+  if (state === 'active') {
+    return (
+      'Network overrides are active for this page and may affect measurements. ' +
+      'These results may not represent normal production loading.'
+    );
+  }
+  if (state === 'unknown') {
+    return (
+      'Network overrides state for this page is unknown. ' +
+      'These measurements may be affected by interception or incomplete cleanup.'
+    );
+  }
+  return undefined;
+}
+
 type OverrideActionSummary =
   | (Omit<
       Extract<NormalizedNetworkOverride['action'], {type: 'fulfill'}>,

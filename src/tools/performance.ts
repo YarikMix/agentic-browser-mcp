@@ -5,7 +5,7 @@
 import zlib from 'node:zlib';
 
 import type {ParsedArguments} from '../config/mcp-options.js';
-import {NetworkOverridesFormatter} from '../formatters/NetworkOverridesFormatter.js';
+import {networkOverrideMeasurementWarning} from '../network/NetworkOverrideRule.js';
 import type {InsightName, TraceResult} from '../processors/PerformanceTrace.js';
 import {loadBrowser, zod} from '../third_party/index.js';
 import {logger} from '../utils/logger.js';
@@ -51,7 +51,7 @@ export const startTrace: PageToolFactory = definePageTool(() => ({
       .boolean()
       .optional()
       .describe(
-        'Whether to bypass the HTTP cache when reloading the page, to measure a cold page load. Only applies if reload is true. Active network mocks always disable the page HTTP cache.',
+        'Whether to bypass the HTTP cache when reloading the page, to measure a cold page load. Only applies if reload is true.',
       ),
     filePath: filePathSchema,
   },
@@ -68,8 +68,9 @@ export const startTrace: PageToolFactory = definePageTool(() => ({
       return;
     }
     const page = request.page;
-    const networkOverrides = page.listNetworkMocks();
-    const {warning} = new NetworkOverridesFormatter(networkOverrides).toJSON();
+    const warning = networkOverrideMeasurementWarning(
+      context.networkOverrideMeasurementState(page.id),
+    );
     if (warning) {
       response.appendResponseLine(warning);
     }
@@ -100,8 +101,7 @@ export const startTrace: PageToolFactory = definePageTool(() => ({
       });
 
       if (request.params.reload) {
-        const ignoreCache =
-          request.params.ignoreCache === true && networkOverrides.length === 0;
+        const ignoreCache = request.params.ignoreCache === true;
         if (ignoreCache) {
           // Disable the HTTP cache so that the main document and all
           // subresources are fetched from the network, like a hard reload.
@@ -192,9 +192,9 @@ export const stopTrace: PageToolFactory = definePageTool(
         );
         return;
       }
-      const {warning} = new NetworkOverridesFormatter(
-        page.listNetworkMocks(),
-      ).toJSON();
+      const warning = networkOverrideMeasurementWarning(
+        context.networkOverrideMeasurementState(page.id),
+      );
       if (warning) {
         response.appendResponseLine(warning);
       }

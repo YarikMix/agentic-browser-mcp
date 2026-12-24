@@ -183,7 +183,6 @@ describe('ServerConfig', () => {
       assert.strictEqual(args.headless, true);
       assert.strictEqual(args.isolated, true);
       assert.strictEqual(args.categoryExtensions, true);
-      assert.strictEqual(args.categoryNetworkMocks, true);
       assert.strictEqual(args.categoryPwa, undefined);
       assert.strictEqual(args.categoryWebauthn, true);
       assert.strictEqual(args.categoryExperimentalWebmcp, true);
@@ -215,7 +214,6 @@ describe('ServerConfig', () => {
       assert.strictEqual(args.isolated, false);
       assert.strictEqual(args.categoryExtensions, true);
       assert.strictEqual(args.categoryPwa, undefined);
-      assert.strictEqual(args.categoryNetworkMocks, true);
       assert.strictEqual(args.categoryWebauthn, true);
       assert.strictEqual(args.categoryExperimentalWebmcp, true);
       assert.strictEqual(args.categoryExperimentalThirdParty, true);

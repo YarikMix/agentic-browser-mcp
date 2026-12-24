@@ -5,7 +5,7 @@
 import path from 'node:path';
 
 import type {ParsedArguments} from '../config/mcp-options.js';
-import {NetworkOverridesFormatter} from '../formatters/NetworkOverridesFormatter.js';
+import {networkOverrideMeasurementWarning} from '../network/NetworkOverrideRule.js';
 import {
   generateReport,
   zod,
@@ -266,9 +266,9 @@ export const lighthouseAudit: PageToolFactory = definePageTool(
       }
 
       const lhr = result.lhr;
-      const {warning} = new NetworkOverridesFormatter(
-        page.listNetworkMocks(),
-      ).toJSON();
+      const warning = networkOverrideMeasurementWarning(
+        context.networkOverrideMeasurementState(page.id),
+      );
       if (warning) {
         lhr.runWarnings.push(warning);
         response.appendResponseLine(warning);
