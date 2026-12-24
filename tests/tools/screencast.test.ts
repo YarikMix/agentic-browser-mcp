@@ -304,7 +304,7 @@ describe('screencast', () => {
       const {page, context, response, args, client} =
         createNativeRecordingMocks();
       using directory = createTempDir();
-      const filePath = `${directory.path}/existing.mp4`;
+      const filePath: `${string}.mp4` = `${directory.path}/existing.mp4`;
       await fs.writeFile(filePath, 'existing recording');
       context.ensureExtension.resolves(filePath);
       const error = new Error('native recording failed', {

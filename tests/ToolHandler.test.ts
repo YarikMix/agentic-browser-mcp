@@ -497,7 +497,9 @@ describe('ToolHandler', () => {
 
       assert.notEqual(result.isError, true);
       if (structured) {
-        assert.deepEqual(result.structuredContent?.createdPage, {
+        const data = result.structuredContent;
+        assert.ok(data && typeof data === 'object');
+        assert.deepEqual(Reflect.get(data, 'createdPage'), {
           id: 7,
           targetId: 'target-A',
         });
