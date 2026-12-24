@@ -124,19 +124,104 @@ describe('cli args parsing', () => {
     });
   });
 
-  it('rejects unknown options', async () => {
-    let output = '';
-    const originalError = console.error;
-    console.error = (msg: string) => {
-      output += msg;
-    };
-    try {
-      parseConfig(['--browserURL', 'http://localhost:3000']);
-      assert.match(output, /Unknown arguments: --browserURL/);
-    } finally {
-      console.error = originalError;
+  for (const argv of [
+    ['--browserURL', 'private-option-value'],
+    ['--unrecognized=private-option-value'],
+    ['--no-unrecognized', 'private-option-value'],
+    ['--unrecognized.nested=private-option-value'],
+    ['positional-private-value', '--unrecognized', 'private-option-value'],
+  ]) {
+    it(`rejects unknown server options without exposing values: ${argv[0]}`, () => {
+      assert.throws(
+        () => parseConfig(argv),
+        (error: unknown) => {
+          assert.ok(error instanceof Error);
+          assert.match(error.message, /Unknown arguments?: /);
+          assert.doesNotMatch(error.message, /private.*value/);
+          return true;
+        },
+      );
+    });
+  }
+
+  it('rejects unknown options before locating or creating configuration', () => {
+    const locator = new ConfigLocator();
+    const locate = sinon
+      .stub(locator, 'locate')
+      .throws(new Error('Config read'));
+    const parser = new ConfigParser(
+      '0.0.0',
+      ['node', 'main.js', '--unrecognized=private-option-value'],
+      {},
+      false,
+      locator,
+    );
+    const resolve = sinon.stub(parser, 'parseConfigFile');
+    assert.throws(
+      () => parser.parseConfig(),
+      /Unknown arguments?: .*unrecognized/,
+    );
+    sinon.assert.notCalled(locate);
+    sinon.assert.notCalled(resolve);
+  });
+
+  it('rejects unknown options on reload before the first parse', () => {
+    const parser = new ConfigParser(
+      '0.0.0',
+      ['node', 'main.js', '--unrecognized=private-option-value'],
+      {},
+      false,
+    );
+    for (let attempt = 0; attempt < 2; attempt++) {
+      assert.throws(
+        () => parser.reloadConfig(),
+        /Unknown arguments?: .*unrecognized/,
+      );
     }
   });
+
+  it('ignores positional values rather than treating them as option names', () => {
+    const args = parseConfig([
+      'positional-private-value',
+      '--headless',
+      '--',
+      '--literal-private-value',
+    ]);
+    assert.strictEqual(args.headless, true);
+  });
+
+  it('preserves supported camel, dashed, mixed and negated options together', () => {
+    const args = parseConfig([
+      '--headless',
+      '--user-data-dir',
+      '/tmp/synthetic-profile',
+      '--category-experimentalWebmcp',
+      '--no-bring-pages-to-front',
+    ]);
+    assert.strictEqual(args.headless, true);
+    assert.strictEqual(args.userDataDir, '/tmp/synthetic-profile');
+    assert.strictEqual(args.categoryExperimentalWebmcp, true);
+    assert.strictEqual(args.bringPagesToFront, false);
+  });
+
+  for (const flag of ['--help', '--version']) {
+    it(`preserves server ${flag} output`, () => {
+      const parser = new ConfigParser(
+        '0.0.0',
+        ['node', 'main.js', flag],
+        {},
+        false,
+      );
+      const cli = parser.buildCliParser().exitProcess(false);
+      sinon.stub(parser, 'buildCliParser').returns(cli);
+      const output = sinon.stub(console, 'log');
+      parser.parseCliArgs();
+      sinon.assert.calledWithMatch(
+        output,
+        flag === '--help' ? /Options:/ : /0\.0\.0/,
+      );
+    });
+  }
 
   for (const flag of [
     '--categoryNetworkMocks',
@@ -144,12 +229,9 @@ describe('cli args parsing', () => {
     '--no-category-network-mocks',
   ]) {
     it(`rejects the removed network mocks flag: ${flag}`, () => {
-      const error = sinon.stub(console, 'error');
-      const args = parseConfig([flag]);
-      assert.strictEqual('categoryNetworkMocks' in args, false);
-      sinon.assert.calledWithExactly(
-        error,
-        'Unknown arguments: --categoryNetworkMocks',
+      assert.throws(
+        () => parseConfig([flag]),
+        /Unknown arguments?: .*categoryNetworkMocks/,
       );
     });
   }

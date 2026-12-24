@@ -378,6 +378,148 @@ describe('network override measurements', () => {
     }
   }
 
+  it(
+    'keeps Lighthouse active after a real intercepted request completes during navigation',
+    {timeout: 2000},
+    async () => {
+      const {
+        context,
+        first: page,
+        session,
+        ownership,
+        args,
+      } = await createFixture();
+      await context.addNetworkOverride(page.id, {...input, delayMs: 0});
+      const requestDone = Promise.withResolvers<void>();
+      const navigationDone = Promise.withResolvers<void>();
+      ownership.withOwnedNetworkRequest.callsFake(async (_target, action) => {
+        try {
+          await action();
+        } finally {
+          requestDone.resolve();
+        }
+      });
+      const result = createMockRunnerResult({runWarnings: []});
+      sinon.stub(page, 'lighthouseNavigation').callsFake(async () => {
+        session.emit('Fetch.requestPaused', {
+          requestId: 'measurement-fetch',
+          frameId: 'measurement-frame',
+          resourceType: 'Fetch',
+          request: {
+            url: 'https://api.test/measurement-only',
+            method: 'GET',
+            headers: {},
+            initialPriority: 'High',
+            referrerPolicy: 'no-referrer',
+          },
+        });
+        await navigationDone.promise;
+        return result;
+      });
+      sinon.stub(page, 'restoreEmulation').resolves();
+      const response = createMockMcpResponse();
+      const measurement = context.withOwnedPage(page.id, async () => {
+        await lighthouseAudit(args).handler(
+          {params: {mode: 'navigation'}, page},
+          response,
+          context,
+        );
+      });
+      try {
+        await requestDone.promise;
+        sinon.assert.calledWithExactly(session.send, 'Fetch.fulfillRequest', {
+          requestId: 'measurement-fetch',
+          responseCode: 200,
+          responseHeaders: [
+            {name: 'content-type', value: 'application/json; charset=utf-8'},
+            {name: 'cache-control', value: 'no-store'},
+            {name: 'content-length', value: '21'},
+          ],
+          body: Buffer.from('measurement-only-body').toString('base64'),
+        });
+        assert.equal(
+          context.networkOverrideMeasurementState(page.id),
+          'active',
+        );
+      } finally {
+        navigationDone.resolve();
+        await measurement;
+      }
+      const lines = warnings(response);
+      assert.equal(lines.length, 1);
+      assert.match(lines[0], /active/i);
+      assert.deepEqual(result.lhr.runWarnings, lines);
+      assert.equal(context.networkOverrideMeasurementState(page.id), 'unknown');
+    },
+  );
+
+  it('cleans up rejected nested effects without losing the outer scope', async () => {
+    const {context, first: page} = await createFixture();
+    await context.addNetworkOverride(page.id, input);
+    const failure = new Error('Measurement rejected');
+    await assert.rejects(
+      context.withOwnedPage(page.id, async () => {
+        await assert.rejects(
+          context.withOwnedPage(page.id, async () => {
+            assert.equal(
+              context.networkOverrideMeasurementState(page.id),
+              'active',
+            );
+            throw failure;
+          }),
+          error => error === failure,
+        );
+        assert.equal(
+          context.networkOverrideMeasurementState(page.id),
+          'active',
+        );
+        throw failure;
+      }),
+      error => error === failure,
+    );
+    assert.equal(context.networkOverrideMeasurementState(page.id), 'unknown');
+  });
+
+  for (const firstToFinish of [0, 1]) {
+    it(`retains overlapping effects until the last completion: ${firstToFinish}`, async () => {
+      const {context, first: page} = await createFixture();
+      await context.addNetworkOverride(page.id, input);
+      const entered = [
+        Promise.withResolvers<void>(),
+        Promise.withResolvers<void>(),
+      ];
+      const finish = [
+        Promise.withResolvers<void>(),
+        Promise.withResolvers<void>(),
+      ];
+      const actions = finish.map((completion, index) =>
+        context.withOwnedPage(page.id, async () => {
+          entered[index].resolve();
+          await completion.promise;
+        }),
+      );
+      try {
+        await Promise.all(entered.map(entry => entry.promise));
+        assert.equal(
+          context.networkOverrideMeasurementState(page.id),
+          'active',
+        );
+        finish[firstToFinish].resolve();
+        await actions[firstToFinish];
+        assert.equal(
+          context.networkOverrideMeasurementState(page.id),
+          'active',
+        );
+      } finally {
+        for (const completion of finish) {
+          completion.resolve();
+        }
+        await Promise.all(actions);
+      }
+      assert.equal(context.networkOverrideMeasurementState(page.id), 'unknown');
+    });
+  }
+
   it('does not read another page, a missing page or state outside its active ownership scope', async () => {
     const fixture = await createFixture();
     const {context, first, second, ownership} = fixture;

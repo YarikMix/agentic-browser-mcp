@@ -105,6 +105,7 @@ export class ConfigParser {
    */
   parseCliArgs(): Partial<ParsedArguments> {
     const parsed = this.buildCliParser(withoutDefaults(mcpOptions))
+      .strictOptions()
       .fail(false)
       .parseSync();
     return stripYargsPositionalArgs(parsed);
@@ -154,16 +155,6 @@ export class ConfigParser {
     return ConfigParser.parseConfigFile(configPath, rawContent);
   }
 
-  warnUnknownArgs(cliArgs: Partial<ParsedArguments>): void {
-    const allowedArgs = new Set(Object.keys(mcpOptions));
-    const unknownArgs = Object.keys(cliArgs).filter(
-      arg => !allowedArgs.has(arg),
-    );
-    if (unknownArgs.length > 0) {
-      console.error(`Unknown arguments: ${unknownArgs.map(arg => `--${arg}`)}`);
-    }
-  }
-
   /**
    * Parses CLI arguments and the config file into a layered
    * {@link ServerConfig}.
@@ -173,7 +164,6 @@ export class ConfigParser {
       const cliArgs = this.parseCliArgs();
       this.#cliArgs = cliArgs;
       this.#configPath = cliArgs.config ?? this.configLocator.locate(this.env);
-      this.warnUnknownArgs(cliArgs);
       return this.#resolveConfig(cliArgs);
     } catch (error) {
       if (this.exitProcess) {
