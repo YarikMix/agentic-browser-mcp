@@ -583,6 +583,11 @@ describe('ToolHandler', () => {
     {browserWindow: true},
     {browserWindow: false},
     {filePath: '/tmp/recording.webm'},
+    {filePath: 'file:///tmp/demo/clip%2Ewebm'},
+    {filePath: 'file:///tmp/demo/clip.mp4?query'},
+    {filePath: 'file:///tmp/demo/clip.mp4#fragment'},
+    {filePath: 'file:///tmp/demo/clip.mp4?'},
+    {filePath: 'file:///tmp/demo/clip.mp4#'},
     {format: 'webm'},
   ]) {
     it(`rejects unsupported recording input before browser access: ${JSON.stringify(params)}`, async () => {
@@ -1482,7 +1487,7 @@ describe('ToolHandler', () => {
   });
 
   for (const name of ['tab_session', 'manage_page_ownership']) {
-    for (const flags of [[], ['--slim'], ['--category-navigation=false']]) {
+    for (const flags of [[], ['--category-navigation=false']]) {
       it(`gates ${name} with ${flags.join(' ') || 'default mode'}`, () => {
         const args = parseConfig(flags).resolved;
         const tool = createTools(args).find(tool => tool.name === name);

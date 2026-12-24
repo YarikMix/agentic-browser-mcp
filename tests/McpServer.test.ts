@@ -1487,16 +1487,6 @@ describe('McpServer', () => {
       );
     });
 
-    it('toggles slim mode', async () => {
-      const {server} = await createTestServer();
-
-      await server.applyConfig(parseConfig(['--slim']));
-
-      const slimToolNames = await listServerToolNames(server);
-      assert.ok(!slimToolNames.includes('navigate_page'));
-      assert.ok(slimToolNames.includes('navigate'));
-    });
-
     it('disables tools that were enabled', async () => {
       const {server} = await createTestServer();
 

@@ -5,16 +5,31 @@
  * Изменено в независимом форке agentic-browser-mcp.
  */
 
-import fs from 'node:fs/promises';
+import type {WriteStream} from 'node:fs';
+import fs, {type FileHandle} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import {finished} from 'node:stream/promises';
 
 import type {ParsedArguments} from '../config/mcp-options.js';
 import type {Page, ScreenRecording} from '../third_party/browser.js';
 import {zod} from '../third_party/index.js';
+import {fileUrlToPathWithPosixFallback} from '../utils/files.js';
 
 import {ToolCategory} from './categories.js';
 import {definePageTool, type PageToolFactory} from './ToolDefinition.js';
+
+function normalizeFilePath(value: string): string {
+  if (!/^file:/i.test(value)) {
+    return value;
+  }
+  if (/[?#]/.test(value)) {
+    throw new Error(
+      'Screencast file URLs must not contain a query or fragment.',
+    );
+  }
+  return fileUrlToPathWithPosixFallback(value);
+}
 
 async function generateTempFilePath(): Promise<string> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'chrome-devtools-mcp-'));
@@ -49,8 +64,14 @@ export const startScreencast: PageToolFactory = definePageTool(
       filePath: zod
         .string()
         .refine(value => {
-          const extension = path.extname(value).toLowerCase();
-          return extension === '' || extension === '.mp4';
+          try {
+            const extension = path
+              .extname(normalizeFilePath(value))
+              .toLowerCase();
+            return extension === '' || extension === '.mp4';
+          } catch {
+            return false;
+          }
         }, 'Only MP4 screencast output is supported.')
         .optional()
         .describe(
@@ -72,21 +93,83 @@ export const startScreencast: PageToolFactory = definePageTool(
       }
 
       const requestedFilePath = request.params.filePath;
-      const filePath = requestedFilePath ?? (await generateTempFilePath());
+      const filePath =
+        requestedFilePath === undefined
+          ? await generateTempFilePath()
+          : normalizeFilePath(requestedFilePath);
 
-      let recorder: ScreenRecording;
-      let resolvedPath: `${string}.mp4`;
+      let recorder: ScreenRecording | undefined;
+      let output: FileHandle | undefined;
+      let stream: WriteStream | undefined;
+      let firstCreatedDirectory: string | undefined;
+      let createdOutput = false;
+      let resolvedPath: `${string}.mp4` | undefined;
       try {
         resolvedPath = await context.ensureExtension(filePath, '.mp4');
         // Явные размеры предотвращают уменьшение кадров Chrome по умолчанию.
         const {maxWidth, maxHeight} = await getCapturePixelSize(page.pptrPage);
         recorder = await page.pptrPage.record({
-          path: resolvedPath,
           fps: args.screencastFps,
           maxWidth,
           maxHeight,
         });
+        // Открываем файл только после успешного старта Chrome.
+        firstCreatedDirectory = await fs.mkdir(path.dirname(resolvedPath), {
+          recursive: true,
+          mode: 0o700,
+        });
+        try {
+          output = await fs.open(
+            resolvedPath,
+            fs.constants.O_WRONLY |
+              fs.constants.O_CREAT |
+              fs.constants.O_EXCL |
+              fs.constants.O_NOFOLLOW,
+            0o600,
+          );
+          createdOutput = true;
+        } catch (error) {
+          if (
+            !error ||
+            typeof error !== 'object' ||
+            !('code' in error) ||
+            error.code !== 'EEXIST'
+          ) {
+            throw error;
+          }
+          output = await fs.open(
+            resolvedPath,
+            fs.constants.O_WRONLY | fs.constants.O_NOFOLLOW,
+          );
+        }
+        stream = output.createWriteStream();
+        recorder.pipe(stream);
+        await output.truncate(0);
       } catch (err) {
+        if (stream) {
+          stream.destroy();
+          await finished(stream).catch(() => {});
+        } else if (output) {
+          await output.close().catch(() => {});
+        }
+        await recorder?.stop().catch(() => {});
+        if (createdOutput && resolvedPath) {
+          await fs.rm(resolvedPath, {force: true}).catch(() => {});
+        }
+        if (firstCreatedDirectory && resolvedPath) {
+          let directory = path.dirname(resolvedPath);
+          while (true) {
+            try {
+              await fs.rmdir(directory);
+            } catch {
+              break;
+            }
+            if (directory === firstCreatedDirectory) {
+              break;
+            }
+            directory = path.dirname(directory);
+          }
+        }
         // Удаляем только собственный временный каталог, включая отказ пути.
         if (requestedFilePath === undefined) {
           try {
