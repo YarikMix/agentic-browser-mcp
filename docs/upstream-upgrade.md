@@ -150,7 +150,7 @@ focus emulation. `select_page`, new_page, slim и scenario не расширяю
 точной папки расширения и browserless `--switch-tab --schema-only
 --plugin-dir <absolute-package>` → установка MCP и расширения → собственная
 синтетическая пара в уже работающем агентском Chrome без нового браузера.
-Старый пакет обязан отказать без Chrome/Swift. Install проверки сохраняют
+Старый пакет обязан отказать без запуска Chrome. Install проверки сохраняют
 отдельный staging и rollback без потери retained release. Standalone
 [изолированная приёмка](unified-update.md#пара-вкладок-opt-in-и-приёмка) —
 необязательная дополнительная проверка только с отдельным явным разрешением.
