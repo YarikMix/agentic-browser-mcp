@@ -1928,6 +1928,7 @@ describe('pages', () => {
         page.pptrPage.evaluateOnNewDocument.resolves({
           identifier: 'init-script',
         });
+        page.pptrPage.removeScriptToEvaluateOnNewDocument.resolves();
         page.waitForEventsAfterAction.callsFake(async action => {
           await action(new AbortController().signal);
           return {dialogHandled: true};
