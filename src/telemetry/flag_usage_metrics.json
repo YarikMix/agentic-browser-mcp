@@ -270,11 +270,13 @@
   },
   {
     "name": "via_cli",
-    "flagType": "boolean"
+    "flagType": "boolean",
+    "isDeprecated": true
   },
   {
     "name": "via_cli_present",
-    "flagType": "boolean"
+    "flagType": "boolean",
+    "isDeprecated": true
   },
   {
     "name": "category_experimental_in_page_present",
