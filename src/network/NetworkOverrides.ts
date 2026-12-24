@@ -9,6 +9,7 @@ import type {Target} from '../third_party/browser.js';
 
 import type {
   NetworkOverrideInput,
+  NetworkOverrideMeasurementState,
   OverrideAddResult,
   OverrideClearResult,
   OverrideListing,
@@ -102,6 +103,19 @@ export class NetworkOverrides {
       this.#controllers.set(page.target, {page, controller});
     }
     return {...(await controller.add(input)), pageId: page.id};
+  }
+
+  measurementState(page: McpPage): NetworkOverrideMeasurementState {
+    if (this.#disposed || this.#released.has(page.target) || page.isClosed()) {
+      return 'unknown';
+    }
+    try {
+      return this.#controllers.get(page.target)?.controller.hasRules()
+        ? 'active'
+        : 'inactive';
+    } catch {
+      return 'unknown';
+    }
   }
 
   list(page: McpPage): Promise<OverrideListing> {

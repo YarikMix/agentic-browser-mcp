@@ -493,11 +493,13 @@
   },
   {
     "name": "category_network_mocks_present",
-    "flagType": "boolean"
+    "flagType": "boolean",
+    "isDeprecated": true
   },
   {
     "name": "category_network_mocks",
-    "flagType": "boolean"
+    "flagType": "boolean",
+    "isDeprecated": true
   },
   {
     "name": "tab_ownership_dir_present",

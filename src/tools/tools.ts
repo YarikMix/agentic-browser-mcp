@@ -57,16 +57,7 @@ export const createTools = (args: ParsedArguments): AnyToolDefinition[] => {
     ...Object.values(webmcpTools),
   ];
 
-  const tools: AnyToolDefinition[] = [];
-  for (const tool of rawTools) {
-    if (
-      tool === networkTools.mockNetwork ||
-      tool === networkTools.removeNetworkMock
-    ) {
-      continue;
-    }
-    tools.push(tool(args));
-  }
+  const tools = rawTools.map(tool => tool(args));
 
   tools.sort((a, b) => a.name.localeCompare(b.name));
 

@@ -630,7 +630,6 @@ export function createMockMcpPage(
   const pptrPage = options.pptrPage ?? createMockPuppeteerPage();
   const target = options.target ?? createMockPuppeteerTarget({page: pptrPage});
   page.init.resolves();
-  page.listNetworkMocks.returns([]);
   page.close.callsFake(async () => {
     await pptrPage.close({runBeforeUnload: false});
   });
@@ -757,6 +756,7 @@ export function createMockMcpContext(
   context.getPages.returns([page]);
   context.getTargetInfos.resolves(new Map());
   context.getPageOwnership.resolves({state: 'unowned', canClose: false});
+  context.networkOverrideMeasurementState.returns('inactive');
   context.withOwnedPage.callsFake(async (_pageId, action) => await action());
   // Real queues, so handler tests observe the real scheduling.
   const taskRunner = options.taskRunner ?? new TaskRunner();

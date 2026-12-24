@@ -153,10 +153,11 @@ describe('ServerConfig', () => {
       assert.strictEqual(args.categoryExtensions, undefined);
     });
 
-    it('drops unknown CLI keys that are not in mcpOptions', () => {
-      sinon.stub(console, 'error');
-      const config = parseConfig(['--unknownFlag=value']);
-      assert.strictEqual('unknownFlag' in config.resolved, false);
+    it('rejects unknown CLI keys before creating configuration', () => {
+      assert.throws(
+        () => parseConfig(['--unknownFlag=value']),
+        /Unknown arguments?: .*unknownFlag/,
+      );
     });
 
     for (const explicitArgs of [
@@ -183,7 +184,6 @@ describe('ServerConfig', () => {
       assert.strictEqual(args.headless, true);
       assert.strictEqual(args.isolated, true);
       assert.strictEqual(args.categoryExtensions, true);
-      assert.strictEqual(args.categoryNetworkMocks, true);
       assert.strictEqual(args.categoryPwa, undefined);
       assert.strictEqual(args.categoryWebauthn, true);
       assert.strictEqual(args.categoryExperimentalWebmcp, true);
@@ -215,7 +215,6 @@ describe('ServerConfig', () => {
       assert.strictEqual(args.isolated, false);
       assert.strictEqual(args.categoryExtensions, true);
       assert.strictEqual(args.categoryPwa, undefined);
-      assert.strictEqual(args.categoryNetworkMocks, true);
       assert.strictEqual(args.categoryWebauthn, true);
       assert.strictEqual(args.categoryExperimentalWebmcp, true);
       assert.strictEqual(args.categoryExperimentalThirdParty, true);

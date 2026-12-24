@@ -108,7 +108,6 @@ describe('cli args parsing', () => {
     assert.strictEqual(args.isolated, true);
     assert.strictEqual(args.memoryDebugging, true);
     assert.strictEqual(args.categoryExtensions, true);
-    assert.strictEqual(args.categoryNetworkMocks, true);
     assert.strictEqual(args.categoryPwa, undefined);
     assert.strictEqual(args.categoryWebauthn, true);
     assert.strictEqual(args.categoryExperimentalWebmcp, true);
@@ -125,18 +124,132 @@ describe('cli args parsing', () => {
     });
   });
 
-  it('rejects unknown options', async () => {
-    let output = '';
-    const originalError = console.error;
-    console.error = (msg: string) => {
-      output += msg;
-    };
-    try {
-      parseConfig(['--browserURL', 'http://localhost:3000']);
-      assert.match(output, /Unknown arguments: --browserURL/);
-    } finally {
-      console.error = originalError;
+  for (const argv of [
+    ['--browserURL', 'private-option-value'],
+    ['--unrecognized=private-option-value'],
+    ['--no-unrecognized', 'private-option-value'],
+    ['--unrecognized.nested=private-option-value'],
+    ['--headless.nested=private-option-value'],
+    ['--browserUrl.nested=private-option-value'],
+    ['--category-experimentalWebmcp.nested=private-option-value'],
+    ['positional-private-value', '--unrecognized', 'private-option-value'],
+  ]) {
+    it(`rejects unknown server options without exposing values: ${argv[0]}`, () => {
+      assert.throws(
+        () => parseConfig(argv),
+        (error: unknown) => {
+          assert.ok(error instanceof Error);
+          assert.match(error.message, /Unknown arguments?: /);
+          assert.doesNotMatch(error.message, /private.*value/);
+          return true;
+        },
+      );
+    });
+  }
+
+  it('rejects unknown options before locating or creating configuration', () => {
+    const locator = new ConfigLocator();
+    const locate = sinon
+      .stub(locator, 'locate')
+      .throws(new Error('Config read'));
+    const parser = new ConfigParser(
+      '0.0.0',
+      ['node', 'main.js', '--unrecognized=private-option-value'],
+      {},
+      false,
+      locator,
+    );
+    const resolve = sinon.stub(parser, 'parseConfigFile');
+    assert.throws(
+      () => parser.parseConfig(),
+      /Unknown arguments?: .*unrecognized/,
+    );
+    sinon.assert.notCalled(locate);
+    sinon.assert.notCalled(resolve);
+  });
+
+  it('rejects unknown options on reload before the first parse', () => {
+    const parser = new ConfigParser(
+      '0.0.0',
+      ['node', 'main.js', '--unrecognized=private-option-value'],
+      {},
+      false,
+    );
+    for (let attempt = 0; attempt < 2; attempt++) {
+      assert.throws(
+        () => parser.reloadConfig(),
+        /Unknown arguments?: .*unrecognized/,
+      );
     }
+  });
+
+  it('ignores positional values rather than treating them as option names', () => {
+    const args = parseConfig([
+      'positional-private-value',
+      '--headless',
+      '--',
+      '--literal-private-value',
+    ]);
+    assert.strictEqual(args.headless, true);
+  });
+
+  it('preserves supported camel, dashed, mixed and negated options together', () => {
+    const args = parseConfig([
+      '--headless',
+      '--user-data-dir',
+      '/tmp/synthetic-profile',
+      '--category-experimentalWebmcp',
+      '--category-experimentalThirdParty',
+      '--no-bring-pages-to-front',
+    ]);
+    assert.strictEqual(args.headless, true);
+    assert.strictEqual(args.userDataDir, '/tmp/synthetic-profile');
+    assert.strictEqual(args.categoryExperimentalWebmcp, true);
+    assert.strictEqual(args.categoryExperimentalThirdParty, true);
+    assert.strictEqual(args.bringPagesToFront, false);
+  });
+
+  for (const flag of ['--help', '--version']) {
+    it(`preserves server ${flag} output`, () => {
+      const parser = new ConfigParser(
+        '0.0.0',
+        ['node', 'main.js', flag],
+        {},
+        false,
+      );
+      const cli = parser.buildCliParser().exitProcess(false);
+      sinon.stub(parser, 'buildCliParser').returns(cli);
+      const output = sinon.stub(console, 'log');
+      parser.parseCliArgs();
+      sinon.assert.calledWithMatch(
+        output,
+        flag === '--help' ? /Options:/ : /0\.0\.0/,
+      );
+    });
+  }
+
+  for (const flag of [
+    '--categoryNetworkMocks',
+    '--category-network-mocks',
+    '--no-category-network-mocks',
+  ]) {
+    it(`rejects the removed network mocks flag: ${flag}`, () => {
+      assert.throws(
+        () => parseConfig([flag]),
+        /Unknown arguments?: .*categoryNetworkMocks/,
+      );
+    });
+  }
+
+  it('rejects the removed network mocks category in a config file', () => {
+    assert.throws(
+      () =>
+        ConfigParser.parseConfigFile(
+          '/tmp/browser-config.json',
+          '{"categoryNetworkMocks":true}',
+        ),
+      /Unknown argument.*categoryNetworkMocks/,
+    );
   });
 
   it('parses mixed-form option names', async () => {
@@ -1345,10 +1458,6 @@ describe('cli args parsing', () => {
       cliOptions.categoryExtensions?.defaultDescription,
       'true',
     );
-    assert.strictEqual(
-      cliOptions.categoryNetworkMocks?.defaultDescription,
-      'true',
-    );
     assert.strictEqual(cliOptions.categoryPwa?.defaultDescription, undefined);
     assert.strictEqual(cliOptions.categoryWebauthn?.defaultDescription, 'true');
     assert.strictEqual(
@@ -1648,7 +1757,6 @@ describe('cli args parsing', () => {
         const args = parseConfig(['--viaCli', ...connectArgs]);
         assert.strictEqual(args.categoryExtensions, true);
         assert.strictEqual(args.categoryPwa, undefined);
-        assert.strictEqual(args.categoryNetworkMocks, true);
         assert.strictEqual(args.categoryWebauthn, true);
         assert.strictEqual(args.categoryExperimentalWebmcp, true);
         assert.strictEqual(args.categoryExperimentalThirdParty, true);
@@ -1656,13 +1764,8 @@ describe('cli args parsing', () => {
       });
     }
 
-    it('lets explicit category flags disable categories in viaCli', async () => {
-      const args = parseConfig([
-        '--viaCli',
-        '--no-category-network-mocks',
-        '--categoryWebauthn=false',
-      ]);
-      assert.strictEqual(args.categoryNetworkMocks, false);
+    it('lets an explicit category flag disable its category in viaCli', async () => {
+      const args = parseConfig(['--viaCli', '--categoryWebauthn=false']);
       assert.strictEqual(args.categoryWebauthn, false);
     });
 

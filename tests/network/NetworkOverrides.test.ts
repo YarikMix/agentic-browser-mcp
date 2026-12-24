@@ -51,6 +51,50 @@ const paused: Protocol.Fetch.RequestPausedEvent = {
 };
 
 describe('NetworkOverrides', () => {
+  it('reads empty measurement state without initialization or an ownership lock and fails closed after disposal', async () => {
+    const guard = sinon.stub().rejects(new Error('Guard must not be acquired'));
+    const manager = new NetworkOverrides({withOwnedPage: guard});
+    const page = createMockMcpPage();
+    assert.equal(manager.measurementState(page), 'inactive');
+    page.isClosed.returns(true);
+    assert.equal(manager.measurementState(page), 'unknown');
+    page.isClosed.returns(false);
+    await manager.dispose();
+    assert.equal(manager.measurementState(page), 'unknown');
+    sinon.assert.notCalled(guard);
+    sinon.assert.notCalled(page.init);
+    sinon.assert.notCalled(page.pptrPage.createCDPSession);
+  });
+
+  it('keeps confirmed cleanup inactive after URL restrictions are enabled', async () => {
+    const options = {withOwnedPage, hasNetworkRestrictions: false};
+    const manager = new NetworkOverrides(options);
+    const page = createMockMcpPage();
+    page.pptrPage.createCDPSession.resolves(createMockCDPSession());
+    await manager.add(page, input);
+    await manager.clear(page);
+    options.hasNetworkRestrictions = true;
+    assert.equal(manager.measurementState(page), 'inactive');
+    await assert.rejects(manager.add(page, input), /allowlist|blocklist/);
+    await manager.dispose();
+  });
+
+  it('reports uncertain terminal cleanup even after confirmed detach', async () => {
+    const manager = new NetworkOverrides({withOwnedPage});
+    const page = createMockMcpPage();
+    const session = createMockCDPSession();
+    page.pptrPage.createCDPSession.resolves(session);
+    await manager.add(page, {...input, delayMs: 60000});
+    session.emit('Fetch.requestPaused', paused);
+    session.send
+      .withArgs('Fetch.failRequest')
+      .rejects(new Error('Unconfirmed'));
+    await assert.rejects(manager.clear(page), /uncertainRequestCount: 1/);
+    sinon.assert.calledOnceWithExactly(session.detach);
+    assert.equal(manager.measurementState(page), 'unknown');
+    await assert.rejects(manager.dispose(), AggregateError);
+  });
+
   it('issues no focus during first override setup with a pre-existing open dialog', async () => {
     const pptrPage = createMockPuppeteerPage();
     const page = new McpPage(createMockPuppeteerTarget({page: pptrPage}), 1, {
@@ -180,6 +224,7 @@ describe('NetworkOverrides', () => {
     session.emit('Fetch.requestPaused', paused);
     session.send.resetHistory();
     manager.targetDestroyed(page);
+    assert.equal(manager.measurementState(page), 'unknown');
     await assert.rejects(manager.list(page), /released|not owned/i);
     await clock.tickAsync(60000);
     await manager.dispose();
@@ -354,12 +399,16 @@ describe('NetworkOverrides', () => {
     const second = createMockCDPSession();
     page.pptrPage.createCDPSession.onFirstCall().resolves(first);
     page.pptrPage.createCDPSession.onSecondCall().resolves(second);
+    assert.equal(manager.measurementState(page), 'inactive');
     await manager.add(page, input);
+    assert.equal(manager.measurementState(page), 'active');
     await manager.clear(page);
+    assert.equal(manager.measurementState(page), 'inactive');
     await manager.add(page, input);
     first.emit('Fetch.requestPaused', paused);
     assert.equal((await manager.list(page)).pendingCount, 0);
     second.emit(CDPSessionEvent.Disconnected, undefined);
+    assert.equal(manager.measurementState(page), 'unknown');
     await assert.rejects(manager.list(page), /released|not owned/i);
   });
 

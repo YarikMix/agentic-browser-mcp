@@ -29,6 +29,7 @@ import {
 } from './network/Cookies.js';
 import type {
   NetworkOverrideInput,
+  NetworkOverrideMeasurementState,
   OverrideAddResult,
   OverrideListing,
   OverrideRemoveResult,
@@ -273,7 +274,7 @@ export class McpContext implements Context, BrowserlessContext {
   #roots: Root[] | undefined = undefined;
   #networkOverrides: NetworkOverrides;
   #disposed = false;
-  #ownedPageEffects = new Set<McpPage>();
+  #ownedPageEffects = new Map<McpPage, number>();
 
   private constructor(
     logger: Logger,
@@ -1054,11 +1055,19 @@ export class McpContext implements Context, BrowserlessContext {
       ) {
         throw new OwnershipError('TAB_NOT_FOUND');
       }
-      this.#ownedPageEffects.add(page);
+      this.#ownedPageEffects.set(
+        page,
+        (this.#ownedPageEffects.get(page) ?? 0) + 1,
+      );
       try {
         return await action();
       } finally {
-        this.#ownedPageEffects.delete(page);
+        const remaining = (this.#ownedPageEffects.get(page) ?? 0) - 1;
+        if (remaining > 0) {
+          this.#ownedPageEffects.set(page, remaining);
+        } else {
+          this.#ownedPageEffects.delete(page);
+        }
       }
     };
     return network
@@ -1168,6 +1177,16 @@ export class McpContext implements Context, BrowserlessContext {
     input: NetworkOverrideInput,
   ): Promise<OverrideAddResult> {
     return this.#networkOverrides.add(this.getPageById(pageId), input);
+  }
+
+  networkOverrideMeasurementState(
+    pageId: number,
+  ): NetworkOverrideMeasurementState {
+    const page = this.#findPageById(pageId);
+    if (this.#disposed || !page || !this.#ownedPageEffects.has(page)) {
+      return 'unknown';
+    }
+    return this.#networkOverrides.measurementState(page);
   }
 
   listNetworkOverrides(pageId: number): Promise<OverrideListing> {
