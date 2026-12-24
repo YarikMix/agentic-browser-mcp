@@ -86,9 +86,7 @@ let responseFactory: Promise<ResponseFactory> | undefined;
 // Форматтеры загружают browser bundle, поэтому ответ создаётся по требованию.
 function loadResponseFactory(): Promise<ResponseFactory> {
   responseFactory ??= import('./McpResponse.js').then(
-    ({McpResponse}) =>
-      config =>
-        new McpResponse(config),
+    responseModule => config => new responseModule.McpResponse(config),
   );
   return responseFactory;
 }
