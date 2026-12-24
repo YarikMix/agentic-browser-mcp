@@ -2,24 +2,33 @@ This repository contains an MCP server and CLI for Chrome DevTools.
 
 # Instructions
 
-- Перед обновлением upstream прочитай [карту отличий](./docs/fork-differences.md) и
-  [порядок обновления](./docs/upstream-upgrade.md).
-- Меняя наши контракты или точки интеграции, обновляй соответствующую карточку
-  карты и ссылки на проверки в том же MR; исторические планы не заменяют карту.
-- Use only scripts from `package.json` to run commands.
-- Use `npm run build` to compile the project and tests with GN and Ninja.
-- `npm run sync` готовит закреплённый DevTools checkout в `build/devtools-frontend`
-  и depot_tools в `build/depot_tools`; пользовательские checkout не используются.
-  `npm run build` заменяет `for_agents` текущими исходниками форка и запускает
-  upstream GN/Ninja; runtime staging остаётся в `out/Default/gen/src`.
-  Тесты запускаются новым runner рядом с его GN-манифестом `tests.txt`.
-  Генераторы читают staging, но пишут исходники и документацию этого форка.
-- При добавлении, удалении и переименовании `.ts` меняй `BUILD.gn` целевого
-  каталога в `src/` или `tests/` и прямые `ts_deps` потребителей.
+## Обязательное чтение перед разработкой
+
+1. [Архитектура и указатель тестов](docs/architecture.md): найди путь вызова,
+   владельца состояния и проверку для своей задачи.
+2. [Карта отличий](docs/fork-differences.md): прочитай затронутые разделы.
+   Изменение контракта или точки интеграции требует обновить карточку и ссылки
+   на проверки в том же PR. Исторические планы не заменяют карту.
+3. Открой инструкцию по задаче:
+   - вкладки, ввод, владение и переподключение — [сессии](docs/session-tabs.md);
+   - ошибки и диагностика — [неполадки](docs/troubleshooting.md);
+   - OMP, сценарии, пара вкладок и установка — [руководство](docs/unified-update.md);
+   - перенос upstream — вся карта и [порядок обновления](docs/upstream-upgrade.md).
+4. До правки прочитай [CONTRIBUTING](CONTRIBUTING.md), реализацию и тесты.
+   Не публикуй данные профиля, приватные адреса, сообщения ошибок и снимки.
+
+## Разработка и проверки
+
+- Используй скрипты из `package.json`. Полные sync/build/gen, GN/Ninja,
+  форматирование через сборку и отдельные стадии сборки выполняет только CI.
+  `npm run test`, `typecheck` и `start` вызывают сборку. Не запускай их локально.
+  Старый staging не доказывает корректность текущего checkout.
+- Для изменений OMP с подготовленными зависимостями используй, например,
+  `npm run test:omp -- session-pool.test.ts`, для Doctor — `npm run test:doctor`.
+  Для GN см. [проверки в CI](docs/upstream-upgrade.md#2-проверить-исходники-в-ci).
+- При добавлении, удалении и переименовании `.ts` в `src/` или `tests/` меняй
+  `BUILD.gn` целевого каталога и прямые `ts_deps` потребителей.
   `src/config/cli-options.ts` генерируется в GN, не в исходном дереве.
-- Use `npm run test` to build and run tests, run all tests to verify correctness.
-- Use `npm run test path-to-test.ts` to build and run a single test file, for example, `npm run test tests/McpContext.test.ts`.
-- Use `npm run format` to fix formatting and get linting errors.
 
 ## Third-party bundles
 
@@ -96,7 +105,8 @@ This repository contains an MCP server and CLI for Chrome DevTools.
 
 # Pre-submit checklist
 
-Complete every item before you upload a PR or push a new revision.
+Check the scope before pushing. Confirm the CI results before merging and
+verify the release artifact before installing it.
 
 ## Scope and PR description
 
@@ -113,11 +123,12 @@ Complete every item before you upload a PR or push a new revision.
       yet, or the PR removes them.
 - [ ] The branch has no merge conflicts with `main`. Rebase only when a
       conflict exists.
-- [ ] `npm run gen` ran after a change to a tool schema, a tool description,
-      or a CLI option. The generated files are committed.
-- [ ] `npm run format` ran. No line is longer than 80 columns.
-- [ ] `npm run test` passed locally. CI failures on all platforms are your
-      responsibility.
+- [ ] For a tool schema, description or CLI option change, review the allowed
+      generated diff from CI and commit it. Never edit generated files by hand.
+- [ ] CI confirms clean generation, formatting, packaging checks, all four GN
+      shards, Doctor and OMP tests. Fix failures before merging.
+- [ ] Only a trusted `main` run produces the installable release. Verify the
+      [artifact](README.md#получить-и-проверить-пакет-actions) before installation.
 
 ## Design
 

@@ -19,6 +19,7 @@ and [contribution guide](https://chromium.googlesource.com/devtools/devtools-fro
 are public provenance, not this fork's issue or delivery routes.
 Existing copyright, licenses and upstream changelog entries must be preserved.
 
+Start with the [architecture and test index](docs/architecture.md).
 Read the [fork contract map](docs/fork-differences.md) before changing tools,
 page ownership, cancellation, network interception, OMP integration or packaging.
 Update the affected contract and consumer-visible tests together. Use a failing
@@ -36,7 +37,7 @@ Full sync/build/gen, GN and their component stages run in GitHub Actions on
 Ubuntu x64 with Node 24 and Bun, **not on Mac**. Build uses this fork's source
 inside the pinned DevTools fixture, not a clean upstream replacement or an old
 output directory. CI checks generated-file cleanliness, formatting, npm layout,
-GN manifest coverage, sequential fork tests, doctor and isolated OMP tests.
+GN manifest coverage, four GN shards (serial within each), Doctor and OMP tests.
 See [upstream-upgrade](docs/upstream-upgrade.md) for commands and evidence.
 A missing runner or unexecuted check is not a pass.
 
@@ -56,10 +57,12 @@ their Gerrit/tag/publish commands are not this fork's release process and are no
 exposed as npm scripts. Removed upstream client/registry manifests must not be
 replaced with a fictitious fork npm package.
 
-A separate clean checkout of the same trusted `main` SHA runs
+In parallel, a clean checkout of the same trusted `main` SHA runs
 `marketplace:release`, `marketplace:check -- --require-version` and
 `marketplace:tracked`. Generated `plugins/chrome-devtools/{server,omp,SOURCE.md}`
-are not committed. Actions delivers `agentic-browser-mcp-<full SHA>.tar.gz`
+are not committed. Upload requires all checks and `verify` to succeed in the
+same run attempt. A package-only rerun cannot reuse earlier checks.
+Actions delivers `agentic-browser-mcp-<full SHA>.tar.gz`
 containing `chrome-devtools/`, plus `SHA256SUMS` and `source.txt`.
 Install only after the [README verification steps](README.md#получить-и-проверить-пакет-actions).
 A checkout alone cannot be installed as a built plugin. Live OMP activation and

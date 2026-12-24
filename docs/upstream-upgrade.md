@@ -42,13 +42,15 @@ CDP и reload. Для каждой карточки карты выберите 
 upstream-базу, атрибуцию и generated references в одном PR.
 
 Не трогайте пользовательские профили, авторизацию, общий Chrome и конфиги других
-клиентов. Runtime и внешний `agent-browser@omp-utils` — разные поставки.
+клиентов.
 
 ## 2. Проверить исходники в CI
 
 Полные sync/build/gen, GN/Ninja и их отдельные стадии выполняются только
 GitHub Actions на Ubuntu x64 с Node 24 и Bun, не на Mac. Отсутствие runner
-не разрешает старый prebuilt output. Используются проектные scripts:
+не разрешает старый prebuilt output. Ниже перечислены основные команды разных
+заданий, а не последовательность для одного checkout. Точные команды и окружение —
+в [workflow](../.github/workflows/run-tests.yml) и [GN](../.github/workflows/gn-tests.yml):
 
 ```sh
 npm run sync
@@ -92,8 +94,8 @@ SDK dev-пакета **19.5.0** в `omp/`; runtime использует SDK хо
 
 ## 3. Собрать тот же чистый SHA
 
-После проверок исходников отдельный чистый checkout того же доверенного `main`
-SHA в CI выполняет:
+Параллельно с проверками исходников задание `package` в отдельном чистом
+checkout того же доверенного SHA `main` выполняет:
 
 ```sh
 npm run marketplace:release
@@ -114,7 +116,11 @@ SDK или несовпадение identity останавливают упак
 Готовые `plugins/chrome-devtools/{server,omp,SOURCE.md}` не коммитятся.
 Только после успешных проверок Actions отдаёт
 `agentic-browser-mcp-<полный SHA>.tar.gz` с деревом `chrome-devtools/`,
-`SHA256SUMS` и `source.txt` с репозиторием, SHA и run provenance.
+`SHA256SUMS` и `source.txt` с репозиторием, SHA, запуском и номером попытки.
+Для публикации требуются успешные проверки исходников, Doctor и OMP, все четыре
+части GN и `verify` в одной попытке. Повтор только `package` не использует успех
+предыдущей попытки. Если нужен повтор проверки того же SHA, выберите
+**Re-run all jobs**. Ошибку теста сначала разберите, не повторяйте до успеха.
 Не запускайте унаследованные upstream Gerrit/tag/publish helpers.
 Нет npm/registry/store публикации или обещания готового выпуска до успешного CI.
 
