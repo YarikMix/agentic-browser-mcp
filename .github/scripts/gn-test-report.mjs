@@ -44,6 +44,17 @@ if (import.meta.main) {
     );
     tests += summary.counts.tests;
   }
-  assert.equal(remaining.size, 0, 'Missing GN completion summaries');
+  if (remaining.size > 0) {
+    // Корень из selection сохраняет вложенные каталоги, в том числе с именем tests.
+    const testsRoot = files[0].match(
+      /^.*?[/\\]gen[/\\](?:for_agents[/\\])?tests[/\\]/,
+    )[0];
+    const missing = Array.from(remaining, file =>
+      path.relative(testsRoot, file),
+    ).join(', ');
+    assert.fail(
+      `Missing GN completion summaries (${remaining.size}): ${missing}`,
+    );
+  }
   console.log(`GN completion verified: ${files.length} files, ${tests} tests`);
 }
