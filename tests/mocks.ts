@@ -454,6 +454,14 @@ export function createMockVisibilityDocument(
     crossOriginIsolatedContextType: 'NotIsolated',
     gatedAPIFeatures: [],
   };
+  function setFrameUrl(nextUrl: string): void {
+    const fragmentIndex = nextUrl.indexOf('#');
+    frame.url =
+      fragmentIndex === -1 ? nextUrl : nextUrl.slice(0, fragmentIndex);
+    frame.urlFragment =
+      fragmentIndex === -1 ? undefined : nextUrl.slice(fragmentIndex);
+  }
+  setFrameUrl(url);
   const sessions: Array<
     sinon.SinonStubbedInstance<CDPSession & Pick<MockCDPSession, 'target'>>
   > = [];
@@ -510,7 +518,7 @@ export function createMockVisibilityDocument(
   const navigate = (nextUrl: string): void => {
     listeners.clear();
     document.URL = nextUrl;
-    frame.url = nextUrl;
+    setFrameUrl(nextUrl);
     frame.securityOrigin = new URL(nextUrl).origin;
     frame.loaderId += '-next';
     pptrPage.emit('framenavigatednewdocument', pptrPage.mainFrame());

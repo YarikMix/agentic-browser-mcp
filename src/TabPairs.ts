@@ -26,6 +26,10 @@ import {validateNetworkUrl} from './utils/network.js';
 import {TAB_SWITCH_MARKER_URL} from './utils/tabSwitchOrigin.js';
 import {validateUrl} from './utils/url.js';
 
+function frameUrl(frame: Protocol.Page.Frame): string {
+  return frame.url + (frame.urlFragment ?? '');
+}
+
 interface Member {
   page: McpPage;
   marker: Protocol.Page.Frame;
@@ -208,11 +212,12 @@ export class TabPairs {
 
   async #assertMarker(member: Member): Promise<void> {
     const frame = await this.#document(member.page);
+    const markerUrl = frameUrl(member.marker);
     if (
       frame.id !== member.marker.id ||
       frame.loaderId !== member.marker.loaderId ||
-      frame.url !== member.marker.url ||
-      member.page.url() !== member.marker.url
+      frameUrl(frame) !== markerUrl ||
+      member.page.url() !== markerUrl
     ) {
       throw new Error('The original tab pair marker document changed');
     }
@@ -297,7 +302,7 @@ export class TabPairs {
               !candidate.closed &&
               !candidate.navigationStarted &&
               info.targetId === candidate.page.targetId &&
-              info.url === candidate.marker.url,
+              info.url === frameUrl(candidate.marker),
           ),
       );
       if (closable.length <= 1) {
@@ -390,7 +395,7 @@ export class TabPairs {
                 }
                 await page.init({emulateFocus: false});
                 const marker = await this.#document(page);
-                if (marker.url !== info.url) {
+                if (frameUrl(marker) !== info.url) {
                   throw new Error('The bound marker document changed');
                 }
                 members.push({

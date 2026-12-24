@@ -148,6 +148,87 @@ function pairFixture(options: Partial<ParsedArguments> = {}) {
 }
 
 describe('TabPairs', () => {
+  for (const fragment of [undefined, '#other']) {
+    it(`refuses initial marker fragment ${fragment} before navigation`, async () => {
+      const f = pairFixture();
+      f.first.frame.urlFragment = fragment;
+      await assert.rejects(f.open(), error => {
+        assert.ok(error instanceof TabOperationError);
+        assert.match(String(error.cause), /bound marker document changed/);
+        return true;
+      });
+      sinon.assert.notCalled(f.first.pptrPage.goto);
+      sinon.assert.notCalled(f.second.pptrPage.goto);
+      sinon.assert.notCalled(f.first.pptrPage.close);
+      sinon.assert.notCalled(f.second.pptrPage.close);
+    });
+
+    it(`refuses marker fragment ${fragment} changed after binding`, async () => {
+      const f = pairFixture();
+      f.bridge.verify.callsFake(async () => {
+        f.second.frame.urlFragment = fragment;
+      });
+      await assert.rejects(f.open(), error => {
+        assert.ok(error instanceof TabOperationError);
+        assert.match(
+          String(error.cause),
+          /original tab pair marker document changed/,
+        );
+        assert.equal(error.tabOperation.unresolvedMarkers, 1);
+        return true;
+      });
+      sinon.assert.notCalled(f.first.pptrPage.goto);
+      sinon.assert.notCalled(f.second.pptrPage.goto);
+      sinon.assert.notCalled(f.second.pptrPage.close);
+    });
+
+    it(`never cleans a marker with fragment ${fragment} replaced after A starts`, async () => {
+      const f = pairFixture();
+      const cause = new Error('A navigation failed');
+      f.first.pptrPage.goto.callsFake(async url => {
+        f.first.navigate(url);
+        f.second.frame.urlFragment = fragment;
+        throw cause;
+      });
+      await assert.rejects(f.open(), error => {
+        assert.ok(error instanceof TabOperationError);
+        assert.equal(error.cause, cause);
+        assert.equal(error.tabOperation.unresolvedMarkers, 1);
+        return true;
+      });
+      sinon.assert.notCalled(f.second.pptrPage.goto);
+      sinon.assert.notCalled(f.first.pptrPage.close);
+      sinon.assert.notCalled(f.second.pptrPage.close);
+    });
+  }
+
+  it('counts the other split marker for cleanup without bypassing last-tab protection', async () => {
+    const f = pairFixture();
+    f.connection.send.withArgs('Target.getTargets').callsFake(async () => ({
+      targetInfos: f.targets.map(target => ({
+        ...target._getTargetInfo(),
+        url: target.url(),
+      })),
+    }));
+    const cause = new Error('registration failed');
+    f.ownership.registerCreated.rejects(cause);
+    f.first.pptrPage.close.callsFake(async () => {
+      f.targets.shift();
+    });
+    await assert.rejects(f.open(), error => {
+      assert.ok(error instanceof TabOperationError);
+      assert.equal(error.cause, cause);
+      assert.equal(error.tabOperation.unresolvedMarkers, 1);
+      assert.equal(error.cleanupErrors.length, 1);
+      return true;
+    });
+    sinon.assert.calledOnceWithExactly(f.first.pptrPage.close, {
+      runBeforeUnload: false,
+    });
+    sinon.assert.notCalled(f.second.pptrPage.close);
+    sinon.assert.notCalled(f.first.pptrPage.goto);
+    sinon.assert.notCalled(f.second.pptrPage.goto);
+  });
   for (const operation of ['open', 'switch']) {
     it(`keeps survivors and invalidates the pair after ${operation} native cleanup fails`, async () => {
       const f = pairFixture();
