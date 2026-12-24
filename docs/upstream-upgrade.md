@@ -45,7 +45,8 @@ upstream-базу, атрибуцию и generated references в одном PR.
 клиентов.
 
 Upstream — донор, не цель совместимости. Не возвращайте удалённые навыки,
-Gerrit/tag helpers, npm update checker или старые пути без отдельного запроса.
+Gerrit/tag helpers, npm update checker, командный клиент/daemon или старые пути
+без отдельного запроса.
 При переносе сверяйте не только импорты, но и динамические имена, GN, fixtures,
 потребителей eval и фактический состав архива.
 
@@ -87,8 +88,9 @@ npm run test:no-build -- tests/path/to/affected.test.ts
 контрактов, особенно lifecycle/ownership/network и cookie consent, должны
 остаться покрыты, без второго interceptor или расширения grants.
 
-`gen` обновляет references, CLI и metrics. Автофайлы вручную не исправляются;
-GN `cli-options.ts` не отслеживается. Грязная generation остаётся ошибкой CI:
+`gen` обновляет MCP references и metrics; генерации клиентских команд и
+`cli-options.ts` больше нет. Автофайлы вручную не исправляются.
+Грязная generation остаётся ошибкой CI:
 верните только allowlist diff разрешённых references/configuration/metrics,
 проверьте его, закоммитьте и повторите CI на чистом SHA. Не переносите произвольные
 новые файлы, логи или секреты. Для OMP используются Bun и три изолированных exact
@@ -101,12 +103,13 @@ SDK dev-пакета **19.5.0** в `omp/`; runtime использует SDK хо
 в `generated.patch` ровно пять отслеживаемых путей:
 
 - `docs/tool-reference.md` — удаление неактивных `mock_network`/`remove_network_mock`,
-  WebM и `browserWindow`; остальные имена OMP tools, навигация и grants сохраняются.
+  WebM и `browserWindow`, а также упоминаний удалённого командного клиента/daemon;
+  остальные имена OMP tools, навигация и grants сохраняются.
 - `docs/slim-tool-reference.md` — только удаление справочника вместе с генератором
   при снятии slim-режима; не создавать заменяющий формат.
 - `docs/configuration.md` — в автоблоке опций снятие slim, `categoryNetworkMocks`,
   `experimentalToonFormat`, `allowUnrestrictedPaths`, `--workspace` и дублирующих
-  написаний; `--filesystemRoot` и defaults остаются.
+  написаний и описания daemon idle shutdown; `--filesystemRoot` и defaults остаются.
 - `src/telemetry/tool_call_metrics.json` — пересчёт действующего каталога tools;
   исторические ID не удалять.
 - `src/telemetry/flag_usage_metrics.json` — пересчёт действующих флагов;

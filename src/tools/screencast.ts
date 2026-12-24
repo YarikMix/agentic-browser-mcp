@@ -93,7 +93,7 @@ export const startScreencast: PageToolFactory = definePageTool(
         .boolean()
         .optional()
         .describe(
-          'Record the browser window, including browser UI and the active tab, instead of the page viewport. Requires Chrome 159+ launched by this direct MCP stdio process with --isolated, a temporary profile and pipe transport, without attach, custom profiles or launch overrides. Rejected in CLI/daemon, shared OMP connections, legacy recorder and unsupported or unconfirmed modes; never falls back to page recording. Not supported for undocked DevTools or chrome-headless-shell. Defaults to false.',
+          'Record the browser window, including browser UI and the active tab, instead of the page viewport. Requires Chrome 159+ launched by this direct MCP stdio process with --isolated, a temporary profile and pipe transport, without attach, custom profiles or launch overrides. Rejected in shared OMP connections, legacy recorder and unsupported or unconfirmed modes; never falls back to page recording. Not supported for undocked DevTools or chrome-headless-shell. Defaults to false.',
         ),
       filePath: zod
         .string()
@@ -122,7 +122,7 @@ export const startScreencast: PageToolFactory = definePageTool(
       if (browserWindow) {
         const unsupported = (): Error =>
           new Error(
-            'browserWindow recording requires Chrome 159+ in an isolated direct MCP stdio process with a server-launched temporary profile and pipe transport; attach, CLI/daemon, legacy and launch overrides are not supported.',
+            'browserWindow recording requires Chrome 159+ in an isolated direct MCP stdio process with a server-launched temporary profile and pipe transport; attach, legacy and launch overrides are not supported.',
           );
         if (
           !args.isolated ||
@@ -133,7 +133,6 @@ export const startScreencast: PageToolFactory = definePageTool(
           args.executablePath !== undefined ||
           args.chromeArg?.length ||
           args.ignoreDefaultChromeArg?.length ||
-          args.viaCli ||
           args.experimentalScreencast
         ) {
           throw unsupported();

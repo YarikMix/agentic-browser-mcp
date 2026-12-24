@@ -6,8 +6,6 @@ export interface NativeAgentChromeOptions {
   browserUrl?: string;
   wsEndpoint?: string;
   autoConnect?: boolean;
-  viaCli?: boolean;
-  daemon?: boolean;
 }
 
 export interface AgentChromeStartupOptions {

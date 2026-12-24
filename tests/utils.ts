@@ -9,16 +9,14 @@ import './setupDevTools.js';
 
 import assert from 'node:assert';
 import {spawn, type ChildProcess} from 'node:child_process';
-import crypto, {randomUUID} from 'node:crypto';
+import {randomUUID} from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {after, type TestContext} from 'node:test';
+import {after} from 'node:test';
 import sinon from 'sinon';
 
 import type {ParsedArguments} from '../src/config/mcp-options.js';
-import {stopDaemon} from '../src/daemon/client.js';
-import {isDaemonRunning} from '../src/daemon/utils.js';
 import {McpContext, type McpContextOptions} from '../src/McpContext.js';
 import {McpResponse} from '../src/McpResponse.js';
 import {OwnershipStore} from '../src/ownership/OwnershipStore.js';
@@ -567,131 +565,6 @@ export async function getExecutablePath(): Promise<string> {
       browser: BrowserEnum.CHROME,
       buildId: PUPPETEER_REVISIONS.chrome,
     })
-  );
-}
-
-export const CLI_PATH: string = path.resolve(
-  import.meta.dirname,
-  '../src/bin/chrome-devtools.js',
-);
-
-const cliOwnership = new Map<
-  string,
-  {path: string; [Symbol.dispose](): void}
->();
-
-export async function runCli(
-  args: string[],
-  sessionId?: string,
-  options?: {cwd?: string},
-): Promise<{status: number | null; stdout: string; stderr: string}> {
-  return await new Promise((resolve, reject) => {
-    const finalArgs = [...args];
-    if (
-      args[0] === 'start' &&
-      !args.some(arg => arg.startsWith('--tabOwnershipDir'))
-    ) {
-      const key = sessionId ?? 'default';
-      let ownership = cliOwnership.get(key);
-      if (!ownership) {
-        ownership = createTempDir('chrome-devtools-cli-ownership-');
-        cliOwnership.set(key, ownership);
-      }
-      finalArgs.splice(1, 0, '--tabOwnershipDir', ownership.path);
-    }
-    if (sessionId) {
-      // Prepend so that the flag is not swallowed by a trailing `--`.
-      finalArgs.unshift('--sessionId', sessionId);
-    }
-    const child = spawn(process.execPath, [CLI_PATH, ...finalArgs], {
-      env: process.env,
-      cwd: options?.cwd,
-    });
-    let stdout = '';
-    let stderr = '';
-    child.stdout.on('data', chunk => {
-      stdout += chunk;
-      process.stdout.write(chunk);
-    });
-    child.stderr.on('data', chunk => {
-      stderr += chunk;
-      process.stderr.write(chunk);
-    });
-    child.on('close', status => resolve({status, stdout, stderr}));
-    child.on('error', reject);
-  });
-}
-
-export async function createCliPage(
-  sessionId: string,
-  url = 'about:blank',
-  options?: {cwd?: string},
-): Promise<string> {
-  const result = await runCli(
-    ['new_page', url, '--output-format', 'json'],
-    sessionId,
-    options,
-  );
-  assert.equal(result.status, 0, result.stderr);
-  const page = JSON.parse(result.stdout).pages.find(
-    (page: {id: number; selected: boolean; ownership: {state: string}}) =>
-      page.selected && page.ownership.state === 'self',
-  );
-  assert.ok(page, `new_page did not select an owned page: ${result.stdout}`);
-  return String(page.id);
-}
-
-/**
- * Runs chrome-devtools start with the explicitly selected test browser.
- */
-export async function startCli(
-  sessionId: string,
-  args: string[] = [],
-  options?: {cwd?: string},
-): Promise<{status: number | null; stdout: string; stderr: string}> {
-  const chromePath = process.env['PUPPETEER_EXECUTABLE_PATH'];
-  const pathArgs = chromePath ? [`--executablePath=${chromePath}`] : [];
-  return await runCli(['start', ...args, ...pathArgs], sessionId, options);
-}
-
-export async function assertDaemonIsNotRunning(
-  sessionId?: string,
-): Promise<void> {
-  const result = await runCli(['status'], sessionId);
-  assert.strictEqual(
-    result.stdout,
-    'chrome-devtools-mcp daemon is not running.\n',
-  );
-}
-
-/**
- * Stops the daemon in-process. Use it for test cleanup: it does not spawn
- * a CLI process, which takes about a second per call.
- */
-export async function stopDaemonForCleanup(sessionId: string): Promise<void> {
-  await stopDaemon(sessionId);
-  assert.ok(!isDaemonRunning(sessionId), 'daemon is still running');
-  cliOwnership.get(sessionId)?.[Symbol.dispose]();
-  cliOwnership.delete(sessionId);
-}
-
-/**
- * Creates a new CLI session ID for one test and stops its daemon after the
- * test. Each test gets its own session, so tests can run concurrently.
- */
-export function createCliSession(t: TestContext): string {
-  const sessionId = crypto.randomUUID();
-  t.after(async () => {
-    await stopDaemonForCleanup(sessionId);
-  });
-  return sessionId;
-}
-
-export async function assertDaemonIsRunning(sessionId?: string): Promise<void> {
-  const result = await runCli(['status'], sessionId);
-  assert.ok(
-    result.stdout.startsWith('chrome-devtools-mcp daemon is running.\n'),
-    'chrome-devtools-mcp daemon is not running',
   );
 }
 

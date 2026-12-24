@@ -45,7 +45,6 @@ for_agents_module("third_party") {
 
   sources = [
     "browser.ts",
-    "cli.ts",
     "devtools-formatter-worker.ts",
     "devtools-heap-snapshot-worker.ts",
     "index.ts",
@@ -101,7 +100,6 @@ third_party_bundle("third_party_index_bundle") {
   external = [
     # Separate files in the same directory.
     "./browser.js",
-    "./cli.js",
     "./lighthouse-devtools-mcp-bundle.js",
 
     # Optional peer dependencies.
@@ -129,11 +127,6 @@ third_party_bundle("third_party_browser_bundle") {
   ]
 }
 
-third_party_bundle("third_party_cli_bundle") {
-  entrypoint_name = "cli"
-  node_require_shim = true
-}
-
 third_party_bundle("third_party_formatter_worker_bundle") {
   entrypoint_name = "devtools-formatter-worker"
 }
@@ -149,7 +142,6 @@ action("third_party_notices") {
   _script = "../../scripts/generate-third-party-notices.ts"
   _bundles = [
     "third_party_browser_bundle",
-    "third_party_cli_bundle",
     "third_party_formatter_worker_bundle",
     "third_party_heap_snapshot_worker_bundle",
     "third_party_index_bundle",
@@ -194,7 +186,6 @@ group("all") {
     ":lighthouse_bundle",
     ":third_party",
     ":third_party_browser_bundle",
-    ":third_party_cli_bundle",
     ":third_party_formatter_worker_bundle",
     ":third_party_heap_snapshot_worker_bundle",
     ":third_party_index_bundle",

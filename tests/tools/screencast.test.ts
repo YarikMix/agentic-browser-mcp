@@ -222,7 +222,6 @@ describe('screencast', () => {
           {ignoreDefaultChromeArg: ['--remote-debugging-pipe']},
         ],
         ['executable override', {executablePath: '/external/chrome'}],
-        ['daemon/viaCli with shared sessionId', {viaCli: true}],
         ['legacy', {experimentalScreencast: true}],
       ];
 

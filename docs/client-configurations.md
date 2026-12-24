@@ -4,6 +4,11 @@
 сохранение managed профиля и восстановление описаны в
 [unified-update](unified-update.md#omp).
 
+В поставке остаётся только серверный bin `chrome-devtools-mcp` с его внутренним
+stdio main. Отдельные команды `chrome-devtools`, daemon и `--viaCli` удалены.
+Аргументы сервера остаются интерфейсом профиля, не командным клиентом;
+явные `filesystemRoot` и ограничения URL продолжают действовать.
+
 Не добавляйте второй generic MCP route и не заменяйте production-пакет запуском
 upstream через npx. Исходники расширения OMP находятся в [omp/](../omp/).
 

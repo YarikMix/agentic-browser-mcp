@@ -671,7 +671,7 @@ Results are paginated (10 entries per page by default); use pageIdx to page thro
 **Parameters:**
 
 - **pageId** (number) **(required)**: Targets a specific page by ID.
-- **browserWindow** (boolean) _(optional)_: Record the browser window, including browser UI and the active tab, instead of the page viewport. Requires Chrome 159+ launched by this direct MCP stdio process with --isolated, a temporary profile and pipe transport, without attach, custom profiles or launch overrides. Rejected in CLI/daemon, shared OMP connections, legacy recorder and unsupported or unconfirmed modes; never falls back to page recording. Not supported for undocked DevTools or chrome-headless-shell. Defaults to false.
+- **browserWindow** (boolean) _(optional)_: Record the browser window, including browser UI and the active tab, instead of the page viewport. Requires Chrome 159+ launched by this direct MCP stdio process with --isolated, a temporary profile and pipe transport, without attach, custom profiles or launch overrides. Rejected in shared OMP connections, legacy recorder and unsupported or unconfirmed modes; never falls back to page recording. Not supported for undocked DevTools or chrome-headless-shell. Defaults to false.
 - **filePath** (string) _(optional)_: Output file path (.mp4). Uses mkdtemp to generate a unique path if not provided.
 
 ---

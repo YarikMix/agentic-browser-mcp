@@ -40,17 +40,13 @@ export function isNativeAgentChrome({
   browserUrl,
   wsEndpoint,
   autoConnect,
-  viaCli,
-  daemon,
 }) {
   return (
     platform === 'darwin' &&
     marker === 'omp-stdio' &&
     /^http:\/\/127\.0\.0\.1:9333\/?$/.test(browserUrl ?? '') &&
     !wsEndpoint &&
-    !autoConnect &&
-    !viaCli &&
-    !daemon
+    !autoConnect
   );
 }
 

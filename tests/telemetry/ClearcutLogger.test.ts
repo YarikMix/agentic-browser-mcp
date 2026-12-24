@@ -7,7 +7,6 @@ import crypto from 'node:crypto';
 import {describe, it, afterEach, beforeEach} from 'node:test';
 import sinon from 'sinon';
 
-import {DAEMON_CLIENT_NAME} from '../../src/daemon/utils.js';
 import {ClearcutLogger} from '../../src/telemetry/ClearcutLogger.js';
 import {ErrorCode} from '../../src/telemetry/errors.js';
 import {
@@ -156,7 +155,6 @@ describe('ClearcutLogger', () => {
       {name: 'claude-code', expected: 1}, // MCP_CLIENT_CLAUDE_CODE
       {name: 'claude', expected: 1}, // MCP_CLIENT_CLAUDE_CODE
       {name: 'gemini-cli', expected: 2}, // MCP_CLIENT_GEMINI_CLI
-      {name: DAEMON_CLIENT_NAME, expected: 4}, // MCP_CLIENT_DT_MCP_CLI
       {name: 'openclaw-browser', expected: 5}, // MCP_CLIENT_OPENCLAW
       {name: 'opencode', expected: 9}, // MCP_CLIENT_OPENCODE
       {name: 'codex-mcp-client', expected: 6}, // MCP_CLIENT_CODEX

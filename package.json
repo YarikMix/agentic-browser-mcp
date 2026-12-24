@@ -5,8 +5,7 @@
   "private": true,
   "type": "module",
   "bin": {
-    "chrome-devtools-mcp": "./out/Default/gen/src/bin/chrome-devtools-mcp.js",
-    "chrome-devtools": "./out/Default/gen/src/bin/chrome-devtools.js"
+    "chrome-devtools-mcp": "./out/Default/gen/src/bin/chrome-devtools-mcp.js"
   },
   "main": "./out/Default/gen/src/index.js",
   "scripts": {

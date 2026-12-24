@@ -6,16 +6,15 @@ import type fs from 'node:fs';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 
-import {BrowserManager} from './BrowserManager.js';
+import type {BrowserManager} from './BrowserManager.js';
 import {BUILD_INFO} from './buildInfo.js';
 import {ConfigParser} from './config/ConfigParser.js';
 import {ConfigWatcher} from './config/ConfigWatcher.js';
 import {
   DEFAULT_FILESYSTEM_ROOT,
   DEFAULT_TAB_OWNERSHIP_DIR,
-  type ParsedArguments,
 } from './config/mcp-options.js';
-import {ServerConfig} from './config/ServerConfig.js';
+import type {ServerConfig} from './config/ServerConfig.js';
 import {loadIssueDescriptions} from './devtools/issueDescriptions.js';
 import type {McpContext} from './McpContext.js';
 import {OwnershipStore} from './ownership/OwnershipStore.js';
@@ -652,35 +651,4 @@ export class McpServer {
 
     this.#tools.set(tool.name, {handler, registeredTool});
   }
-}
-
-/**
- * Creates and initializes a Chrome DevTools MCP server instance.
- *
- * Maintained as a public API for backwards compatibility because external
- * consumers and integrations rely on `createMcpServer()`. For new code,
- * prefer using `McpServer.from(config, options)`.
- */
-export async function createMcpServer(
-  serverArgs: ParsedArguments,
-  options: {
-    logFile?: fs.WriteStream;
-  },
-): Promise<{server: SdkMcpServer}> {
-  // createMcpServer takes a flat ParsedArguments snapshot and only returns
-  // SdkMcpServer, so instances created here are never reloaded.
-  const serverConfig = new ServerConfig({
-    cliArgs: {},
-    fileArgs: {},
-    configPath: undefined,
-    resolved: serverArgs,
-  });
-  const browserManager = new BrowserManager(serverConfig, {
-    logFile: options.logFile,
-  });
-  const server = await McpServer.from(serverConfig, {
-    browserManager,
-    ...options,
-  });
-  return {server: server.server};
 }

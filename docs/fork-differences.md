@@ -169,7 +169,7 @@ Upstream — только донор. Исключённые подсистем�
 - [Фоновые проверки](../tests/tools/input.test.ts) различают исчезнувший слой
   (один настоящий клик), постоянный слой и замену узла (без ввода). Там же
   проверяются прерывание подготовки и отказ после начала отправки.
-- Интеграция: [input tools](../src/tools/input.ts); CLI-схемы и метрики
+- Интеграция: [input tools](../src/tools/input.ts); MCP-справочники и метрики
   обновляются генератором, а не вручную.
 - Сохранить: `click` и `click_at` принимают `button: left|right`, по умолчанию
   остаётся левый клик; DOM `contextmenu` получает настоящий правый клик.
@@ -186,7 +186,7 @@ Upstream — только донор. Исключённые подсистем�
 разрешён только прямому приватному MCP stdio: один доверенный клиент, собственный
 временный Chrome 159+ по pipe через `--isolated`, без attach, заданного профиля
 или launch overrides. Одного флага/владения вкладкой недостаточно.
-CLI/daemon и общий OMP отклоняют true до файла/записи, без fallback.
+Общий OMP отклоняет true до файла/записи, без fallback.
 В запись окна попадают UI и активная вкладка; автоматического переключения нет.
 
 **Зачем:** использовать встроенную запись upstream без зависимости от ffmpeg.
@@ -210,7 +210,7 @@ CLI/daemon и общий OMP отклоняют true до файла/запис�
 абсолютные trace-clock bounds и пагинация 1–500/50, pageIdx с 0.
 [Response tests](../tests/McpResponse.test.ts),
 [handler tests](../tests/tools/performance.test.ts) и
-[CLI trace](../tests/e2e/chrome-devtools-performance.test.ts) покрывают границы.
+[MCP trace](../tests/index.test.ts) покрывают границы.
 CrUX «не запрошен» отличается от «нет данных».
 
 **Контракт:** [session-tabs](./session-tabs.md).
@@ -363,8 +363,8 @@ CrUX «не запрошен» отличается от «нет данных»
 
 Решение для 1.17: адаптировать GN-граф upstream, сохранить release identity.
 Единственная доставка — проверенный архив Actions; npm pack остаётся внутренней
-упаковкой. Обе bin-точки больше не читают и не меняют upstream `latest.json`,
-не советуют npm-обновление и не запускают checker. Gerrit/tag helpers,
+упаковкой. Серверный bin не читает и не меняет upstream `latest.json`,
+не советует npm-обновление и не запускает checker. Gerrit/tag helpers,
 release-please и унаследованные навыки удалены. Semver нужен сборочному build-info,
 но не экспортируется runtime bundle. Отсутствующий компактный кодек сохраняет
 исходный cause без предложения запустить чужой сервер через npx.
@@ -374,6 +374,21 @@ Eval без параметров не читает skill; `--skill-path` чит�
 [состав npm](../tests/verify-npm-package.test.ts),
 [кодеки](../tests/McpResponse.test.ts), [eval prompt](../tests/eval-prompt.test.ts),
 [notices](../tests/third_party_notices.test.ts). VERSION и release identity не меняются.
+
+Отдельный `chrome-devtools`, daemon/IPC, `viaCli`, генерация клиентских команд
+и внешняя `createMcpServer` удалены. Единственный исполняемый вход — серверный
+`chrome-devtools-mcp` с его main и `McpServer.from`. Парсер профиля остаётся;
+неизвестные нормализованные имена, включая флаг без значения, отклоняются до
+создания конфигурации без раскрытия значений. Клиентских defaults нет: доступ
+к файлам по умолчанию ограничен временным каталогом; явные корни и запреты URL
+сохраняются. Opt-in категории не включаются автоматически.
+yargs, его типы и URLPattern перенесены в лёгкий `third_party/index`; тяжёлый
+browser bundle не нужен для version/discovery. Исторические telemetry ID
+сохраняются, даже когда клиент больше не отправляет события.
+Проверки: [аргументы](../tests/cli.test.ts),
+[слои конфигурации](../tests/config/ServerConfig.test.ts),
+[roots](../tests/roots.test.ts), [MCP tools и custom track](../tests/index.test.ts).
+Verifier требует серверные bin/main и отклоняет клиентские runtime-файлы.
 
 Сборка/sync/gen и их отдельные стадии — только CI; старый ignored output
 не является проверкой 1.17. Проверенный generated diff возвращается из CI,
@@ -431,7 +446,7 @@ Actions API должен подтвердить успех `verify` и всех 
 **Контракт:** [unified-update](./unified-update.md).
 
 - Core: [buildInfo](../src/buildInfo.ts), [serverInfo](../src/serverInfo.ts),
-  [bootstrap](../src/index.ts), [daemon](../src/daemon/).
+  [bootstrap](../src/index.ts), [серверный main](../src/bin/chrome-devtools-mcp-main.ts).
   Обвязка: [release modules](../marketplace/lib/),
   [stable launcher](../marketplace/stable-run.sh), [builder](../marketplace/update.sh).
   При новом native stdio attach на macOS к точному `http://127.0.0.1:9333`
@@ -458,7 +473,8 @@ Actions API должен подтвердить успех `verify` и всех 
   неудачный запуск даже при позднем получении lease. После раннего отказа новый
   запуск возможен только для запроса, начавшегося после границы; готовый Chrome
   используется сразу. Старт TUI, discovery, version и browserless
-  tools не проверяют и не запускают Chrome. CLI/daemon и другие endpoints не меняются.
+  tools не проверяют и не запускают Chrome. Doctor и probe не получают нативный
+  marker запуска; другие endpoints сохраняют прежнюю политику подключения.
 - `get_server_version` возвращает identity вызванного процесса без Chrome,
   в полном и slim режимах. Development не маскируется под release.
   `server/package.json` сохраняет `version:1.17.0`, `omp/package.json` имеет

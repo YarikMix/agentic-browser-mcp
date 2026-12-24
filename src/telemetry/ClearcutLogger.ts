@@ -5,7 +5,6 @@
 import crypto from 'node:crypto';
 import process from 'node:process';
 
-import {DAEMON_CLIENT_NAME} from '../daemon/utils.js';
 import type {zod, ShapeOutput} from '../third_party/index.js';
 import type {DevToolsData} from '../tools/ToolDefinition.js';
 import {logger} from '../utils/logger.js';
@@ -156,8 +155,6 @@ export class ClearcutLogger {
       this.#mcpClient = McpClient.MCP_CLIENT_CLAUDE_CODE;
     } else if (lowerName.includes('gemini')) {
       this.#mcpClient = McpClient.MCP_CLIENT_GEMINI_CLI;
-    } else if (clientName === DAEMON_CLIENT_NAME) {
-      this.#mcpClient = McpClient.MCP_CLIENT_DT_MCP_CLI;
     } else if (lowerName.includes('openclaw')) {
       this.#mcpClient = McpClient.MCP_CLIENT_OPENCLAW;
     } else if (lowerName.includes('opencode')) {

@@ -96,10 +96,38 @@ function updateGuardSource(attempts: string): string {
   ].join('\n');
 }
 
+function createStartupPreload(directory: string, attempts: string): string {
+  const hooksPath = path.join(directory, 'hooks.mjs');
+  const registerPath = path.join(directory, 'register.mjs');
+  fs.writeFileSync(
+    hooksPath,
+    [
+      "import fs from 'node:fs';",
+      'const logPath = process.env.MCP_MODULE_LOAD_LOG;',
+      'export async function load(url, context, nextLoad) {',
+      '  if (logPath) {',
+      '    fs.appendFileSync(logPath, `${url}\\n`);',
+      '  }',
+      '  return await nextLoad(url, context);',
+      '}',
+    ].join('\n'),
+  );
+  fs.writeFileSync(
+    registerPath,
+    [
+      updateGuardSource(attempts),
+      'delete globalThis.URLPattern;',
+      "import {register} from 'node:module';",
+      `register(${JSON.stringify(pathToFileURL(hooksPath).href)});`,
+    ].join('\n'),
+  );
+  return registerPath;
+}
+
 describe('lazy browser bundle startup', () => {
-  for (const entry of ['chrome-devtools-mcp.js', 'chrome-devtools.js']) {
+  for (const flag of ['--help', '--version']) {
     for (const cached of [false, true]) {
-      it(`${entry} help leaves ${cached ? 'newer upstream' : 'empty'} cache untouched without an update subprocess or request`, () => {
+      it(`server ${flag} leaves ${cached ? 'newer upstream' : 'empty'} cache untouched without an update subprocess or request`, () => {
         using directory = createTempDir('startup-updates-');
         const cache = path.join(
           directory.path,
@@ -112,18 +140,13 @@ describe('lazy browser bundle startup', () => {
         }
         const before = cached ? fs.statSync(cache) : undefined;
         const attempts = path.join(directory.path, 'attempts.log');
-        const preload = path.join(directory.path, 'preload.mjs');
-        fs.writeFileSync(preload, updateGuardSource(attempts));
+        const logPath = path.join(directory.path, 'loaded-modules.log');
+        const preload = createStartupPreload(directory.path, attempts);
         const env = {...process.env};
         delete env.CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS;
         const result = spawnSync(
           process.execPath,
-          [
-            '--import',
-            pathToFileURL(preload).href,
-            path.join(path.dirname(SERVER_ENTRY), entry),
-            '--help',
-          ],
+          ['--import', pathToFileURL(preload).href, SERVER_ENTRY, flag],
           {
             encoding: 'utf8',
             timeout: 15_000,
@@ -132,13 +155,20 @@ describe('lazy browser bundle startup', () => {
               HOME: directory.path,
               USERPROFILE: directory.path,
               XDG_CONFIG_HOME: directory.path,
+              MCP_MODULE_LOAD_LOG: logPath,
               CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS: 'true',
               CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY: 'true',
             },
           },
         );
         assert.strictEqual(result.status, 0, result.stderr);
-        assert.match(result.stdout, /Usage|Options/);
+        assert.match(
+          result.stdout,
+          flag === '--help' ? /Usage|Options/ : /\d+\.\d+\.\d+/,
+        );
+        const loaded = readLoadedFilePaths(logPath);
+        assert.strictEqual(loaded.has(LIGHT_BUNDLE_PATH), true);
+        assert.strictEqual(loaded.has(BROWSER_BUNDLE_PATH), false);
         assert.doesNotMatch(
           result.stderr,
           /Update available|npm install|npm update/,
@@ -159,8 +189,6 @@ describe('lazy browser bundle startup', () => {
 
   it('starts without an upstream update from a newer cache and loads the browser bundle only for a tool call', async () => {
     using tempDir = createTempDir('cd4a.lazy-startup-');
-    const hooksPath = path.join(tempDir.path, 'hooks.mjs');
-    const registerPath = path.join(tempDir.path, 'register.mjs');
     const logPath = path.join(tempDir.path, 'loaded-modules.log');
     const attempts = path.join(tempDir.path, 'update-attempts.log');
     const cache = path.join(
@@ -172,27 +200,7 @@ describe('lazy browser bundle startup', () => {
     fs.utimesSync(cache, new Date(0), new Date(0));
     const cacheBefore = fs.statSync(cache);
 
-    fs.writeFileSync(
-      hooksPath,
-      [
-        "import fs from 'node:fs';",
-        'const logPath = process.env.MCP_MODULE_LOAD_LOG;',
-        'export async function load(url, context, nextLoad) {',
-        '  if (logPath) {',
-        '    fs.appendFileSync(logPath, `${url}\\n`);',
-        '  }',
-        '  return await nextLoad(url, context);',
-        '}',
-      ].join('\n'),
-    );
-    fs.writeFileSync(
-      registerPath,
-      [
-        updateGuardSource(attempts),
-        "import {register} from 'node:module';",
-        `register(${JSON.stringify(pathToFileURL(hooksPath).href)});`,
-      ].join('\n'),
-    );
+    const registerPath = createStartupPreload(tempDir.path, attempts);
 
     const env: Record<string, string> = {};
     for (const [key, value] of Object.entries(process.env)) {
@@ -215,6 +223,7 @@ describe('lazy browser bundle startup', () => {
         SERVER_ENTRY,
         '--usage-statistics=false',
         '--browserUrl=http://127.0.0.1:1',
+        '--blockedUrlPattern=https://blocked.example/*',
       ],
       env,
       stderr: 'pipe',
@@ -234,6 +243,15 @@ describe('lazy browser bundle startup', () => {
       await client.connect(transport);
       serverPid = transport.pid;
       assert.ok(serverPid !== null, 'MCP server did not start');
+      const version = await client.callTool(
+        {name: 'get_server_version', arguments: {}},
+        {timeout: 15_000},
+      );
+      assert.strictEqual(version.isError, undefined);
+      const structuredContent = version.structuredContent;
+      assert.ok(structuredContent && typeof structuredContent === 'object');
+      assert.ok('upstreamVersion' in structuredContent);
+      assert.strictEqual(typeof structuredContent.upstreamVersion, 'string');
       await client.listTools(undefined, {timeout: 15_000});
 
       const idleLoaded = readLoadedFilePaths(logPath);

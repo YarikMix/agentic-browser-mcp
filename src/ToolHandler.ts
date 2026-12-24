@@ -113,7 +113,7 @@ function buildDisabledMessage(
     ? `is in category ${categoryLabel} which`
     : `requires ${flag.startsWith('--experimental') ? 'experimental feature' : 'flag'} ${flag} and`;
 
-  return `Tool ${toolName} ${reason} is currently disabled. Enable it by running chrome-devtools start ${flag}=true. For more information check the README.`;
+  return `Tool ${toolName} ${reason} is currently disabled. Enable it with ${flag}=true in the server configuration. For more information check the README.`;
 }
 
 function getDisabledReason(
@@ -337,9 +337,7 @@ export class ToolHandler {
   #updateStatus(tool: AnyToolDefinition): void {
     const serverArgs = this.#config.resolved;
     this.#disabledReason = getDisabledReason(tool, serverArgs);
-    this.#disabled =
-      Boolean(this.#disabledReason) &&
-      (!isAvailableInMode(tool, serverArgs) || !serverArgs.viaCli);
+    this.#disabled = Boolean(this.#disabledReason);
   }
 
   /**

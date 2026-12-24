@@ -8,6 +8,8 @@
 import 'core-js/modules/es.promise.with-resolvers.js';
 import 'core-js/modules/es.set.union.v2.js';
 import 'core-js/proposals/iterator-helpers.js';
+// Полифилл устанавливает URLPattern до инициализации экспорта на Node 20 и 22.
+import 'puppeteer-core/lib/third_party/urlpattern-polyfill/urlpattern-polyfill.js';
 
 import type {Page} from 'puppeteer-core';
 
@@ -20,8 +22,10 @@ export type Result = LighthouseBundle.Result;
 export type RunnerResult = LighthouseBundle.RunnerResult;
 export type OutputMode = LighthouseBundle.OutputMode;
 
-export type {YargsOptions, InferredOptionTypes} from './cli.js';
-export {yargs, hideBin, PipeTransport} from './cli.js';
+export type {Options as YargsOptions, InferredOptionTypes} from 'yargs';
+export {default as yargs} from 'yargs';
+export {hideBin} from 'yargs/helpers';
+export const URLPattern: typeof globalThis.URLPattern = globalThis.URLPattern;
 export {
   McpServer,
   ProtocolError,

@@ -11,7 +11,7 @@ import {
   hideBin,
   type YargsOptions,
   type InferredOptionTypes,
-} from '../third_party/cli.js';
+} from '../third_party/index.js';
 import {getErrorMessage} from '../utils/errorHandling.js';
 
 import {ConfigLocator} from './ConfigLocator.js';

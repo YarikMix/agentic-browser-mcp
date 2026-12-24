@@ -33,11 +33,9 @@ function packageFixture(root: string): void {
     'buildInfo.js',
     'serverInfo.js',
     'bin/chrome-devtools-mcp.js',
-    'bin/chrome-devtools.js',
-    'config/cli-options.js',
+    'bin/chrome-devtools-mcp-main.js',
     'third_party/index.js',
     'third_party/browser.js',
-    'third_party/cli.js',
     'third_party/devtools-formatter-worker.js',
     'third_party/devtools-heap-snapshot-worker.js',
     'third_party/lighthouse-devtools-mcp-bundle.js',
@@ -85,6 +83,46 @@ describe('npm package verification', () => {
     const result = verify(directory.path);
     assert.equal(result.status, 0, result.stderr);
   });
+
+  for (const entry of ['chrome-devtools-mcp', 'chrome-devtools-mcp-main']) {
+    it(`rejects a package missing the ${entry} server entry`, () => {
+      using directory = createTempDir('verify-package-');
+      packageFixture(directory.path);
+      fs.unlinkSync(
+        path.join(directory.path, `out/Default/gen/src/bin/${entry}.js`),
+      );
+      const result = verify(directory.path);
+      assert.equal(result.status, 1, result.stderr);
+      assert.ok(result.stderr.includes(`bin/${entry}.js`), result.stderr);
+    });
+  }
+
+  for (const clientModule of [
+    'bin/chrome-devtools.js',
+    'config/cli-options.js',
+    'config/cli-commands.js',
+    'third_party/cli.js',
+    'daemon/chrome-devtools-cli.js',
+    'daemon/client.js',
+    'daemon/daemon.js',
+    'daemon/types.js',
+    'daemon/utils.js',
+  ]) {
+    it(`rejects a package containing the removed client module ${clientModule}`, () => {
+      using directory = createTempDir('verify-package-');
+      packageFixture(directory.path);
+      const target = path.join(
+        directory.path,
+        'out/Default/gen/src',
+        clientModule,
+      );
+      fs.mkdirSync(path.dirname(target), {recursive: true});
+      fs.writeFileSync(target, '');
+      const result = verify(directory.path);
+      assert.equal(result.status, 1, result.stderr);
+      assert.ok(result.stderr.includes(clientModule), result.stderr);
+    });
+  }
 
   for (const module of ['startup', 'cdp', 'recovery', 'system']) {
     it(`rejects a package missing the ${module} startup module`, () => {
