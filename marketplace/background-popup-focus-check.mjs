@@ -1,11 +1,10 @@
 #!/usr/bin/env node
-// Opt-in visible macOS acceptance. Never connects to an existing browser/profile.
+// Видимая приёмка macOS по отдельному разрешению, без подключения к существующему браузеру или профилю.
 import {Client} from '@modelcontextprotocol/client';
 import {StdioClientTransport} from '@modelcontextprotocol/client/stdio';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {log} from 'node:console';
-import {createHash} from 'node:crypto';
 import {once} from 'node:events';
 import fs from 'node:fs/promises';
 import http from 'node:http';
@@ -17,6 +16,7 @@ import puppeteer from 'puppeteer';
 
 import {inspectPlugin} from './lib/release-store.mjs';
 import {resolveServerEntrypoint} from './lib/server-entry.mjs';
+import {inspectSwitchAssets} from './lib/switch-assets.mjs';
 
 const plugin = path.resolve(import.meta.dirname, '../plugins/chrome-devtools');
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -106,7 +106,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
 const watchdog = setTimeout(() => {
   console.error('FAIL: acceptance deadline exceeded');
   cleanup().catch(error => console.error(error.message)).finally(() => process.exit(1));
-}, 180000);
+}, switchTab ? 300000 : 180000);
 
 async function checkTabProbePressure(phase) {
   const check = track(spawn('/usr/sbin/sysctl', ['-n', 'kern.memorystatus_vm_pressure_level'],
@@ -131,10 +131,33 @@ async function call(name, args = {}) {
 function text(result) {
   return result.content.filter(item => item.type === 'text').map(item => item.text).join('\n');
 }
-async function pages() {
-  const result = await call('list_pages');
-  assert.ok(Array.isArray(result.structuredContent?.pages), 'list_pages must expose structured pages');
-  return result.structuredContent.pages;
+async function pages(ownership = 'all') {
+  const result = await call('list_pages', {ownership});
+  const entries = result.structuredContent?.pages;
+  assert.ok(Array.isArray(entries) || (ownership === 'mine' && entries === undefined),
+    'list_pages must expose structured pages');
+  return entries ?? [];
+}
+function assertOwnedPage(receipt, entries, origin) {
+  assert.ok(Number.isSafeInteger(receipt?.id) && receipt.id > 0 &&
+    typeof receipt.targetId === 'string' && receipt.targetId.length > 0, 'Invalid created page coordinates');
+  const matches = entries.filter(page => page.id === receipt.id || page.targetId === receipt.targetId);
+  assert.equal(matches.length, 1, 'Created page identity is missing or ambiguous');
+  const [page] = matches;
+  assert.equal(page.id, receipt.id, 'Created page ID changed');
+  assert.equal(page.targetId, receipt.targetId, 'Created target ID changed');
+  assert.equal(page.ownership?.state, 'self', 'Created page owner changed');
+  assert.equal(page.ownership.canClose, true, 'Created page cannot be closed by this owner');
+  assert.equal(new URL(page.url).origin, origin, 'Created page origin changed');
+  return page;
+}
+async function closeOwnedPage(receipt, origin) {
+  const entries = await pages();
+  if (!entries.some(page => page.id === receipt.id || page.targetId === receipt.targetId)) {return;}
+  assertOwnedPage(receipt, await pages('mine'), origin);
+  await call('close_page', {pageId: receipt.id});
+  assert.equal((await pages()).some(page => page.targetId === receipt.targetId), false,
+    'Closed target is still present');
 }
 async function buttonUid(pageId) {
   const snapshot = await call('take_snapshot', {pageId});
@@ -330,9 +353,18 @@ async function loadSourceBridge() {
   const sourceRoot = path.resolve(import.meta.dirname, '../src');
   const originSource = await fs.readFile(path.join(sourceRoot, 'utils/tabSwitchOrigin.ts'), 'utf8');
   const originModule = `data:text/javascript;base64,${Buffer.from(stripTypes(originSource)).toString('base64')}`;
+  const loggerSource = stripTypes(await fs.readFile(path.join(sourceRoot, 'utils/logger.ts'), 'utf8'));
+  assert.equal(/from\s+['"]\./.test(loggerSource), false, 'Unexpected logger source dependency');
+  const loggerModule = `data:text/javascript;base64,${Buffer.from(loggerSource).toString('base64')}`;
+  const diagnosticSource = stripTypes(await fs.readFile(path.join(sourceRoot, 'utils/errorHandling.ts'), 'utf8'))
+    .replace("'./logger.js'", JSON.stringify(loggerModule))
+    .replace("'./tabSwitchOrigin.js'", JSON.stringify(originModule));
+  assert.equal(/from\s+['"]\./.test(diagnosticSource), false, 'Unexpected diagnostic source dependency');
+  const diagnosticModule = `data:text/javascript;base64,${Buffer.from(diagnosticSource).toString('base64')}`;
   const source = await fs.readFile(path.join(sourceRoot, 'TabSwitchBridge.ts'), 'utf8');
-  const bridgeSource = stripTypes(source).replace(
-    "'./utils/tabSwitchOrigin.js'", JSON.stringify(originModule));
+  const bridgeSource = stripTypes(source)
+    .replace("'./utils/tabSwitchOrigin.js'", JSON.stringify(originModule))
+    .replace("'./utils/errorHandling.js'", JSON.stringify(diagnosticModule));
   assert.equal(/from\s+['"]\./.test(bridgeSource), false, 'Unexpected bridge source dependency');
   const bridgeModule = `data:text/javascript;base64,${Buffer.from(bridgeSource).toString('base64')}`;
   const visibilitySource = stripTypes(await fs.readFile(path.join(sourceRoot, 'TabVisibility.ts'), 'utf8'));
@@ -610,26 +642,8 @@ async function runBridgeProbe(monitor, origin, runtime) {
 }
 
 async function inspectSwitchPackage(root) {
-  // Проверяем именно поставляемый каталог, не подмешиваем активы из checkout.
-  const extension = path.join(root, 'tab-switch-extension');
-  const info = await fs.lstat(extension).catch(() => undefined);
-  assert.ok(info?.isDirectory() && !info.isSymbolicLink(), 'Tab switch extension missing or unsafe');
-  const files = ['control.html', 'control.js', 'manifest.json', 'marker.html'];
-  assert.deepEqual((await fs.readdir(extension)).sort(), files, 'Unexpected tab-switch assets');
-  for (const file of files) {
-    const stat = await fs.lstat(path.join(extension, file));
-    assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0, 'Unsafe tab-switch asset');
-  }
-  const manifest = JSON.parse(await fs.readFile(path.join(extension, 'manifest.json'), 'utf8'));
-  assert.deepEqual(Object.keys(manifest).sort(), ['key', 'manifest_version', 'name', 'version']);
-  assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.name, 'Agentic Browser Tab Switch');
-  assert.equal(manifest.version, '1.1');
-  assert.equal(typeof manifest.key, 'string');
-  const digest = createHash('sha256').update(Buffer.from(manifest.key, 'base64')).digest();
-  const id = [...digest.subarray(0, 16)].map(byte =>
-    String.fromCharCode(97 + (byte >> 4), 97 + (byte & 15))).join('');
-  assert.equal(id, 'bfgpgdnbokiknlpbanikkdicainnhmja', 'Tab switch identity mismatch');
+  // Эталон пакета независим от исходного моста, активы checkout не подмешиваются.
+  await inspectSwitchAssets(path.join(root, 'tab-switch-extension'), 'bfgpgdnbokiknlpbanikkdicainnhmja');
   return inspectPlugin(root);
 }
 
@@ -648,6 +662,16 @@ async function connectSwitchCandidate(entry, identity, home, endpoint) {
   try {
     await bounded(connection.connect(channel), 'switch candidate initialize');
     const {tools} = await connection.listTools();
+    for (const [name, field, type, forbidden] of [
+      ['new_page', 'url', 'string', 'background'],
+      ['select_page', 'pageId', 'number', 'bringToFront'],
+    ]) {
+      const schema = tools.find(tool => tool.name === name)?.inputSchema;
+      assert.equal(schema?.properties?.[field]?.type, type, `Invalid ${name} schema`);
+      assert.ok(schema.required?.includes(field), `Missing explicit ${name} argument`);
+      assert.equal(schema.additionalProperties, false, `${name} must reject unknown arguments`);
+      assert.equal(Object.hasOwn(schema.properties, forbidden), false, `Foreground ${name} argument exposed`);
+    }
     for (const [name, fields, type] of [
       ['open_tab_pair', ['firstUrl', 'secondUrl'], 'string'],
       ['switch_tab', ['fromPageId', 'pageId'], 'integer'],
@@ -683,6 +707,116 @@ async function connectSwitchCandidate(entry, identity, home, endpoint) {
     if (cleanupErrors.length) {throw new AggregateError(cleanupErrors, 'Candidate cleanup failed', {cause: error});}
     throw error;
   }
+}
+
+async function runBackgroundSelectionProbe(monitor, origin) {
+  const state = () => monitor.evaluate(async () => ({
+    ...globalThis.readSignals(),
+    windows: (await chrome.windows.getAll({populate: true})).map(window => ({
+      id: window.id, focused: window.focused, state: window.state,
+      activeTabs: window.tabs.filter(tab => tab.active).map(tab => tab.id),
+    })).sort((a, b) => a.id - b.id),
+  }));
+  const initial = await state();
+  assert.ok(typeof initial.epoch === 'string' && initial.epoch.length > 0,
+    'Independent selection monitor identity unavailable');
+  assert.ok(Array.isArray(initial.focus) && Array.isArray(initial.active),
+    'Independent selection monitor signals unavailable');
+  assert.deepEqual(initial.focus, [], 'Chrome focus changed before selection');
+  assert.ok(initial.windows.length > 0 && initial.windows.every(window =>
+    window.focused === false && window.state === 'normal' && window.activeTabs.length === 1),
+  'Selection requires inactive normal fixture windows');
+  async function verifyBackground() {
+    const current = await state();
+    assert.equal(current.epoch, initial.epoch, 'Independent selection monitor restarted or missing');
+    assert.deepEqual(current.focus, [], 'Chrome focus changed during selection');
+    assert.deepEqual(current.active, initial.active, 'Background selection activated a Chrome tab');
+    assert.deepEqual(current.windows, initial.windows, 'Background selection changed fixture windows');
+  }
+  async function checkpoint(step) {
+    await verifyBackground();
+    await bridgeCheckpoint(step);
+    await verifyBackground();
+  }
+  const before = await pages();
+  assert.ok(before.length > 0, 'Selection neighbor must be listed before creation');
+  const beforeTargets = before.map(page => page.targetId).sort();
+  const created = [];
+  async function open(args) {
+    assert.equal(stopRequested, false, 'Fixture interrupted');
+    const result = await client.callTool({name: 'new_page', arguments: args}, undefined, {timeout: 20000});
+    const receipt = result.structuredContent?.createdPage;
+    if (receipt !== undefined) {
+      assert.ok(Number.isSafeInteger(receipt?.id) && receipt.id > 0 &&
+        typeof receipt.targetId === 'string' && receipt.targetId.length > 0,
+      'new_page returned invalid created coordinates');
+      assert.equal(before.some(page => page.id === receipt.id || page.targetId === receipt.targetId), false,
+        'new_page returned an existing neighbor');
+      assert.equal(created.some(page => page.id === receipt.id || page.targetId === receipt.targetId), false,
+        'new_page returned repeated or conflicting created coordinates');
+      created.push({id: receipt.id, targetId: receipt.targetId});
+    }
+    return result;
+  }
+  async function verifySelection(receipt) {
+    const owned = await pages('mine');
+    for (const member of created) {assertOwnedPage(member, owned, origin);}
+    assert.deepEqual(owned.filter(page => page.selected).map(page => page.id), [receipt.id],
+      'select_page did not confirm the exact owned selection');
+  }
+  let primary;
+  const cleanupErrors = [];
+  try {
+    await checkpoint('before-new-page-rejected');
+    const rejected = await open({url: `${origin}/tab-a`, background: false});
+    await checkpoint('after-new-page-rejected');
+    assert.equal(rejected.isError, true, 'new_page must reject foreground arguments');
+    assert.equal(created.length, 0, 'Rejected new_page created a page');
+    assert.deepEqual((await pages()).map(page => page.targetId).sort(), beforeTargets,
+      'Rejected new_page changed the fixture pages');
+    for (const [index, label] of ['A', 'B'].entries()) {
+      await checkpoint(`before-new-page-${label}`);
+      const opened = await open({url: `${origin}/tab-a`});
+      await checkpoint(`after-new-page-${label}`);
+      assert.notEqual(opened.isError, true, 'new_page returned an MCP error');
+      assert.equal(created.length, index + 1, 'new_page must return one distinct confirmed createdPage');
+      assert.deepEqual((await pages()).map(page => page.targetId).sort(),
+        [...beforeTargets, ...created.map(page => page.targetId)].sort(),
+        'new_page changed targets beyond its confirmed createdPage');
+      await verifySelection(created[index]);
+    }
+    const [first, second] = created;
+    await checkpoint('before-select-page-rejected');
+    await verifySelection(second);
+    const forbidden = await client.callTool({name: 'select_page', arguments: {pageId: first.id, bringToFront: true}});
+    await checkpoint('after-select-page-rejected');
+    assert.equal(forbidden.isError, true, 'select_page must reject foreground arguments');
+    await verifySelection(second);
+    await checkpoint('before-select-page');
+    await verifySelection(second);
+    const selected = await client.callTool({name: 'select_page', arguments: {pageId: first.id}}, undefined, {timeout: 20000});
+    await checkpoint('after-select-page');
+    assert.notEqual(selected.isError, true, 'select_page returned an MCP error');
+    await verifySelection(first);
+  } catch (error) {
+    primary = error;
+  } finally {
+    for (let index = created.length - 1; index >= 0; index--) {
+      try {await closeOwnedPage(created[index], origin);}
+      catch (error) {cleanupErrors.push(error);}
+    }
+    try {
+      await checkpoint('after-selection-closed');
+      assert.deepEqual((await pages()).map(page => page.targetId).sort(), beforeTargets,
+        'Selection cleanup did not restore the original fixture targets');
+    } catch (error) {cleanupErrors.push(error);}
+  }
+  if (cleanupErrors.length) {
+    throw new AggregateError(cleanupErrors, 'Background selection cleanup failed', {cause: primary});
+  }
+  if (primary) {throw primary;}
+  log(JSON.stringify({phase: 'background-selection-confirmed', exactCreatedPage: true,
+    tabActivations: 0, chromeFocusEvents: 0, externalFrontmostAcceptanceRequired: true}));
 }
 
 async function runSwitchTabMode(root) {
@@ -790,6 +924,8 @@ document.addEventListener('visibilitychange', async event => {
   const candidate = await connectSwitchCandidate(entry, identity, home, endpoint);
   client = candidate.connection; transport = candidate.channel; mcpPid = transport.pid;
   await call('list_pages', {ownership: 'mine'});
+  await runBackgroundSelectionProbe(monitor, origin);
+  await checkNeighbor();
   for (const sameUrl of [false, true]) {
     log(JSON.stringify({phase: 'switch-case', sameUrl}));
     let pair;
@@ -898,7 +1034,7 @@ document.addEventListener('visibilitychange', async event => {
       }
       if (pair) {
         for (const member of [pair.second, pair.first]) {
-          try {await call('close_page', {pageId: member.id});}
+          try {await closeOwnedPage(member, origin);}
           catch (error) {cleanupErrors.push(error);}
         }
       }
@@ -919,8 +1055,13 @@ document.addEventListener('visibilitychange', async event => {
 async function runPrivateProbe() {
   assert.ok(!bridgeOnly || !process.argv.includes('--schema-only'),
     'Bridge admission cannot be combined with --schema-only');
-  assert.ok(bridgeOnly || process.argv.includes('--schema-only') || checkpoints,
-    'Live popup requires external --checkpoints');
+  assert.ok(process.argv.includes('--schema-only') || checkpoints,
+    'Live popup or bridge requires external --checkpoints');
+  let bridgeRuntime;
+  if (bridgeOnly) {
+    bridgeRuntime = await loadSourceBridge();
+    await inspectSwitchAssets(path.join(plugin, 'tab-switch-extension'), bridgeRuntime.TAB_SWITCH_EXTENSION_ID);
+  }
   const entry = bridgeOnly ? undefined : await resolveServerEntrypoint(plugin);
   directory = await fs.mkdtemp(path.join(os.tmpdir(), 'cdm-popup-focus-'));
   const home = path.join(directory, 'home');
@@ -1008,26 +1149,11 @@ document.querySelector('form').addEventListener('submit', event => {
     const origin = `http://127.0.0.1:${server.address().port}`;
     assert.notEqual(server.address().port, 9333);
 
-    let bridgeRuntime;
     let productionExtension;
     if (bridgeOnly) {
-      bridgeRuntime = await loadSourceBridge();
       productionExtension = path.join(directory, 'tab-switch-extension');
-      await fs.cp(path.join(plugin, 'tab-switch-extension'), productionExtension, {recursive: true});
-      const files = ['control.html', 'control.js', 'manifest.json', 'marker.html'];
-      assert.deepEqual((await fs.readdir(productionExtension)).sort(), files);
-      for (const name of files) {
-        const stat = await fs.lstat(path.join(productionExtension, name));
-        assert.ok(stat.isFile() && !stat.isSymbolicLink() && stat.size > 0);
-      }
-      const manifest = JSON.parse(await fs.readFile(path.join(productionExtension, 'manifest.json'), 'utf8'));
-      assert.deepEqual(Object.keys(manifest).sort(), ['key', 'manifest_version', 'name', 'version']);
-      assert.equal(manifest.manifest_version, 3);
-      assert.equal(manifest.version, '1.1');
-      const digest = createHash('sha256').update(Buffer.from(manifest.key, 'base64')).digest();
-      const id = [...digest.subarray(0, 16)].map(byte =>
-        String.fromCharCode(97 + (byte >> 4), 97 + (byte & 15))).join('');
-      assert.equal(id, bridgeRuntime.TAB_SWITCH_EXTENSION_ID, 'Bridge public key identity mismatch');
+      await fs.cp(path.join(plugin, 'tab-switch-extension'), productionExtension, {recursive: true, verbatimSymlinks: true});
+      await inspectSwitchAssets(productionExtension, bridgeRuntime.TAB_SWITCH_EXTENSION_ID);
     }
     const extension = path.join(directory, 'activation-extension');
     await writeBridgeMonitor(extension);

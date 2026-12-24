@@ -532,7 +532,6 @@ export class TabPairs {
                       documents,
                       operationSignal,
                     );
-                    this.#checkRevisions(members, revisions);
                     await this.#options.bridge.verify(
                       native,
                       native.first.tabId,
@@ -807,7 +806,6 @@ export class TabPairs {
                     documents,
                     controller.signal,
                   );
-                  this.#checkRevisions(members, revisions);
                   if (
                     this.#pairs.get(pair.first.page.id) !== pair ||
                     this.#pairs.get(pair.second.page.id) !== pair ||

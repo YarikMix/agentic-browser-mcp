@@ -60,8 +60,24 @@ const tools = [
     ...tool('list_pages', {ownership: {enum: ['all', 'mine']}}),
     annotations: {readOnlyHint: true},
   },
-  tool('new_page'),
-  tool('select_page'),
+  {
+    name: 'new_page',
+    inputSchema: {
+      type: 'object',
+      properties: {url: {type: 'string'}},
+      required: ['url'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'select_page',
+    inputSchema: {
+      type: 'object',
+      properties: {pageId: {type: 'number'}},
+      required: ['pageId'],
+      additionalProperties: false,
+    },
+  },
   tool('open_tab_pair', {
     firstUrl: {type: 'string'},
     secondUrl: {type: 'string'},

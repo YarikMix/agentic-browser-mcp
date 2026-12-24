@@ -42,6 +42,7 @@ async function checker(
     | 'scenario-version'
     | 'bridge'
     | 'bridge-key'
+    | 'bridge-name'
     | 'bridge-permissions'
     | 'bridge-link'
     | 'bridge-extra'
@@ -164,6 +165,7 @@ if (process.env.CDM_FFMPEG_DIRS === '') {
         await writeFile(path.join(bridge, 'worker.js'), '');
       } else if (
         damage === 'bridge-key' ||
+        damage === 'bridge-name' ||
         damage === 'bridge-permissions' ||
         damage === 'bridge-version'
       ) {
@@ -171,6 +173,9 @@ if (process.env.CDM_FFMPEG_DIRS === '') {
         const value = JSON.parse(await readFile(file, 'utf8'));
         if (damage === 'bridge-key') {
           value.key = 'unrelated-public-key';
+        }
+        if (damage === 'bridge-name') {
+          value.name = 'Unrelated extension';
         }
         if (damage === 'bridge-permissions') {
           value.permissions = ['tabs'];
@@ -488,6 +493,468 @@ describe('independent bridge monitor', () => {
   });
 });
 
+async function selectionFixture(failure = '', checkpoint = 'after-new-page-A') {
+  const source = await readFile(
+    'marketplace/background-popup-focus-check.mjs',
+    'utf8',
+  );
+  const helpersStart = source.indexOf('async function call(');
+  const helpersEnd = source.indexOf('async function buttonUid(', helpersStart);
+  const start = source.indexOf('async function runBackgroundSelectionProbe(');
+  const end = source.indexOf('async function runSwitchTabMode(', start);
+  assert.ok(
+    start >= 0 && end > start,
+    'Packaged background selection scenario is missing',
+  );
+  const origin = 'http://127.0.0.1:43210';
+  const neighbor = {
+    id: 11,
+    targetId: 'neighbor',
+    url: `${origin}/tab-a`,
+    ownership: {state: 'self', canClose: true},
+    selected: true,
+  };
+  const first = {
+    id: 22,
+    targetId: 'created-a',
+    url: neighbor.url,
+    ownership: {state: 'self', canClose: true},
+    selected: false,
+  };
+  const second = {...first, id: 33, targetId: 'created-b'};
+  const pages = [neighbor];
+  const calls: Array<{name: string; arguments: Record<string, unknown>}> = [];
+  const selections: Array<{
+    pageId: number;
+    forbidden: boolean;
+    before: number[];
+    after: number[];
+  }> = [];
+  const checkpoints: string[] = [];
+  const output: string[] = [];
+  const signals: {
+    epoch: string;
+    focus: number[];
+    active: Array<{tabId: number; windowId: number}>;
+  } = {
+    epoch: 'monitor',
+    focus: [],
+    active: [{tabId: 7, windowId: 3}],
+  };
+  let openings = 0;
+  const select = (selected: typeof first) => {
+    for (const page of pages) {
+      page.selected = page === selected;
+    }
+  };
+  const client = {
+    async callTool(request: {
+      name: string;
+      arguments: Record<string, unknown>;
+    }) {
+      calls.push(request);
+      if (request.name === 'list_pages') {
+        if (failure === 'missing-pages') {
+          return {content: [], structuredContent: {}};
+        }
+        if (failure === 'empty-pages') {
+          return {content: [], structuredContent: {pages: []}};
+        }
+        return {
+          content: [],
+          structuredContent: {
+            pages: pages.filter(
+              page =>
+                request.arguments.ownership !== 'mine' ||
+                page.ownership.state === 'self',
+            ),
+          },
+        };
+      }
+      if (request.name === 'new_page') {
+        if (
+          'background' in request.arguments &&
+          failure !== 'strict-creation'
+        ) {
+          return {isError: true, content: []};
+        }
+        const page = openings++ === 0 ? first : second;
+        assert.equal(pages.includes(page), false, 'Creation was repeated');
+        pages.push(page);
+        select(page);
+        if (failure === 'extra-page') {
+          pages.push({
+            ...first,
+            id: 44,
+            targetId: 'unexpected',
+            selected: false,
+          });
+        }
+        if (
+          failure === 'creation-unknown' ||
+          (failure === 'second-creation-unknown' && page === second)
+        ) {
+          throw new Error('creation outcome unknown');
+        }
+        let receipt = failure === 'neighbor-receipt' ? neighbor : page;
+        if (page === second) {
+          if (failure === 'duplicate-receipt') {
+            receipt = first;
+          }
+          if (failure === 'duplicate-target') {
+            receipt = {...second, targetId: first.targetId};
+          }
+          if (failure === 'duplicate-page-id') {
+            receipt = {...second, id: first.id};
+          }
+        }
+        return {
+          content: [],
+          isError:
+            failure === 'creation-error' ||
+            failure === 'strict-creation' ||
+            (failure === 'second-creation-error' && page === second),
+          structuredContent:
+            failure === 'missing-receipt' ||
+            (failure === 'second-missing-receipt' && page === second)
+              ? {}
+              : {
+                  createdPage: {id: receipt.id, targetId: receipt.targetId},
+                },
+        };
+      }
+      if (request.name === 'select_page') {
+        const page = pages.find(page => page.id === request.arguments.pageId);
+        assert.ok(page);
+        const before = pages.filter(page => page.selected).map(page => page.id);
+        const forbidden = 'bringToFront' in request.arguments;
+        if (forbidden) {
+          if (failure === 'forbidden-select-changed') {
+            select(page);
+          }
+        } else {
+          if (failure === 'select-unknown') {
+            throw new Error('selection outcome unknown');
+          }
+          if (failure !== 'select-no-op' && failure !== 'select-error') {
+            select(page);
+          }
+        }
+        selections.push({
+          pageId: page.id,
+          forbidden,
+          before,
+          after: pages.filter(page => page.selected).map(page => page.id),
+        });
+        return {content: [], isError: forbidden || failure === 'select-error'};
+      }
+      if (request.name === 'close_page') {
+        const page = pages.find(page => page.id === request.arguments.pageId);
+        assert.ok(page);
+        assert.notEqual(page, neighbor);
+        if (failure === 'close-error') {
+          return {content: [], isError: true};
+        }
+        if (failure !== 'close-no-effect') {
+          pages.splice(pages.indexOf(page), 1);
+        }
+        return {content: []};
+      }
+      throw new Error(`Unexpected tool ${request.name}`);
+    },
+  };
+  const monitor = {
+    evaluate: async () => ({
+      ...signals,
+      focus: [...signals.focus],
+      active: [...signals.active],
+      windows: [{id: 3, focused: false, state: 'normal', activeTabs: [7]}],
+    }),
+  };
+  const bridgeCheckpoint = async (step: string) => {
+    checkpoints.push(step);
+    if (step !== checkpoint) {
+      return;
+    }
+    if (failure === 'frontmost') {
+      throw new Error('External foreground changed');
+    }
+    if (failure === 'missing-signal') {
+      signals.epoch = '';
+    }
+    if (failure === 'restart') {
+      signals.epoch = 'replacement';
+    }
+    if (failure === 'focus') {
+      signals.focus.push(3);
+    }
+    if (failure === 'activation') {
+      signals.active.push({tabId: 8, windowId: 3});
+    }
+    if (failure === 'identity') {
+      first.targetId = 'replacement';
+    }
+    if (failure === 'foreign') {
+      first.ownership.state = 'other';
+    }
+    if (failure === 'origin') {
+      first.url = 'https://other.test/';
+    }
+  };
+  const run = new Function(
+    'client',
+    'assert',
+    'bridgeCheckpoint',
+    'log',
+    `let stopRequested = false;\n${source.slice(helpersStart, helpersEnd)}\n${source.slice(start, end)}\nreturn runBackgroundSelectionProbe;`,
+  )(client, assert, bridgeCheckpoint, (line: string) => output.push(line));
+  return {
+    calls,
+    selections,
+    checkpoints,
+    output,
+    pages,
+    run: () => run(monitor, origin),
+  };
+}
+
+describe('packaged background selection', () => {
+  it('changes the confirmed owned selection from B to A despite identical URLs and closes both distinct receipts', async () => {
+    const f = await selectionFixture();
+    await f.run();
+    assert.equal(
+      f.calls.filter(
+        call => call.name === 'new_page' && !('background' in call.arguments),
+      ).length,
+      2,
+    );
+    assert.deepEqual(f.selections, [
+      {pageId: 22, forbidden: true, before: [33], after: [33]},
+      {pageId: 22, forbidden: false, before: [33], after: [22]},
+    ]);
+    assert.deepEqual(
+      f.calls
+        .filter(call => call.name === 'close_page')
+        .map(call => call.arguments),
+      [{pageId: 33}, {pageId: 22}],
+    );
+    assert.deepEqual(
+      f.pages.map(page => page.targetId),
+      ['neighbor'],
+    );
+    assert.deepEqual(f.checkpoints, [
+      'before-new-page-rejected',
+      'after-new-page-rejected',
+      'before-new-page-A',
+      'after-new-page-A',
+      'before-new-page-B',
+      'after-new-page-B',
+      'before-select-page-rejected',
+      'after-select-page-rejected',
+      'before-select-page',
+      'after-select-page',
+      'after-selection-closed',
+    ]);
+    assert.match(f.output.join('\n'), /background-selection-confirmed/);
+  });
+
+  for (const failure of ['select-error', 'select-unknown', 'select-no-op']) {
+    it(`never reports success or retries ${failure} despite unchanged external foreground`, async () => {
+      const f = await selectionFixture(failure);
+      await assert.rejects(f.run(), /select_page|selection outcome unknown/);
+      assert.equal(
+        f.calls.filter(
+          call =>
+            call.name === 'select_page' && !('bringToFront' in call.arguments),
+        ).length,
+        1,
+      );
+      assert.deepEqual(
+        f.calls
+          .filter(call => call.name === 'close_page')
+          .map(call => call.arguments),
+        [{pageId: 33}, {pageId: 22}],
+      );
+      assert.doesNotMatch(f.output.join('\n'), /confirmed|PASS/);
+    });
+  }
+
+  it('refuses a rejected foreground argument that itself selected A before the positive call', async () => {
+    const f = await selectionFixture('forbidden-select-changed');
+    await assert.rejects(f.run(), /select_page/);
+    assert.deepEqual(f.selections, [
+      {pageId: 22, forbidden: true, before: [33], after: [22]},
+    ]);
+    assert.equal(
+      f.calls.filter(
+        call =>
+          call.name === 'select_page' && !('bringToFront' in call.arguments),
+      ).length,
+      0,
+    );
+    assert.deepEqual(
+      f.calls
+        .filter(call => call.name === 'close_page')
+        .map(call => call.arguments),
+      [{pageId: 33}, {pageId: 22}],
+    );
+    assert.doesNotMatch(f.output.join('\n'), /confirmed|PASS/);
+  });
+
+  for (const failure of ['creation-error', 'strict-creation', 'extra-page']) {
+    it(`accounts for the first receipt even after ${failure}`, async () => {
+      const f = await selectionFixture(failure);
+      await assert.rejects(f.run(), /new_page|created|cleanup/i);
+      assert.equal(
+        f.calls.filter(call => call.name === 'select_page').length,
+        0,
+      );
+      assert.deepEqual(
+        f.calls
+          .filter(call => call.name === 'close_page')
+          .map(call => call.arguments),
+        [{pageId: 22}],
+      );
+      assert.doesNotMatch(f.output.join('\n'), /confirmed|PASS/);
+    });
+  }
+
+  it('tracks and closes both distinct receipts when the second creation returns an error', async () => {
+    const f = await selectionFixture('second-creation-error');
+    await assert.rejects(f.run(), /new_page/);
+    assert.equal(f.calls.filter(call => call.name === 'select_page').length, 0);
+    assert.deepEqual(
+      f.calls
+        .filter(call => call.name === 'close_page')
+        .map(call => call.arguments),
+      [{pageId: 33}, {pageId: 22}],
+    );
+    assert.deepEqual(
+      f.pages.map(page => page.targetId),
+      ['neighbor'],
+    );
+    assert.doesNotMatch(f.output.join('\n'), /confirmed|PASS/);
+  });
+
+  for (const failure of [
+    'second-creation-unknown',
+    'second-missing-receipt',
+    'duplicate-receipt',
+    'duplicate-target',
+    'duplicate-page-id',
+  ]) {
+    it(`closes only the first confirmed target once after ${failure}`, async () => {
+      const f = await selectionFixture(failure);
+      await assert.rejects(f.run());
+      assert.equal(
+        f.calls.filter(
+          call => call.name === 'new_page' && !('background' in call.arguments),
+        ).length,
+        2,
+      );
+      assert.equal(
+        f.calls.filter(call => call.name === 'select_page').length,
+        0,
+      );
+      assert.deepEqual(
+        f.calls
+          .filter(call => call.name === 'close_page')
+          .map(call => call.arguments),
+        [{pageId: 22}],
+      );
+      assert.deepEqual(
+        f.pages.map(page => page.targetId),
+        ['neighbor', 'created-b'],
+      );
+      assert.doesNotMatch(f.output.join('\n'), /confirmed|PASS/);
+    });
+  }
+
+  for (const failure of [
+    'creation-unknown',
+    'missing-receipt',
+    'neighbor-receipt',
+    'identity',
+    'foreign',
+    'origin',
+  ]) {
+    it(`does not guess cleanup identity or repeat creation after ${failure}`, async () => {
+      const f = await selectionFixture(failure);
+      await assert.rejects(f.run());
+      assert.equal(
+        f.calls.filter(
+          call => call.name === 'new_page' && !('background' in call.arguments),
+        ).length,
+        1,
+      );
+      assert.equal(
+        f.calls.filter(call => call.name === 'close_page').length,
+        0,
+      );
+      assert.doesNotMatch(f.output.join('\n'), /confirmed|PASS/);
+    });
+  }
+
+  for (const checkpoint of [
+    'before-new-page-rejected',
+    'after-new-page-rejected',
+    'before-new-page-A',
+    'after-new-page-A',
+    'before-new-page-B',
+    'after-new-page-B',
+    'before-select-page-rejected',
+    'after-select-page-rejected',
+    'before-select-page',
+    'after-select-page',
+  ]) {
+    for (const failure of [
+      'missing-signal',
+      'restart',
+      'focus',
+      'activation',
+      'frontmost',
+    ]) {
+      it(`refuses ${failure} at ${checkpoint}`, async () => {
+        const f = await selectionFixture(failure, checkpoint);
+        await assert.rejects(f.run());
+        assert.doesNotMatch(f.output.join('\n'), /confirmed|PASS/);
+        if (checkpoint === 'before-new-page-rejected') {
+          assert.equal(
+            f.calls.filter(call => call.name === 'new_page').length,
+            0,
+          );
+        }
+      });
+    }
+  }
+
+  for (const failure of ['missing-pages', 'empty-pages']) {
+    it(`does not create or close pages without baseline identity: ${failure}`, async () => {
+      const f = await selectionFixture(failure);
+      await assert.rejects(f.run(), /pages|neighbor/);
+      assert.equal(
+        f.calls.filter(call => call.name !== 'list_pages').length,
+        0,
+      );
+      assert.doesNotMatch(f.output.join('\n'), /confirmed|PASS/);
+    });
+  }
+
+  for (const failure of ['close-error', 'close-no-effect']) {
+    it(`does not report success or repeat either close after ${failure}`, async () => {
+      const f = await selectionFixture(failure);
+      await assert.rejects(f.run(), /cleanup/i);
+      assert.deepEqual(
+        f.calls
+          .filter(call => call.name === 'close_page')
+          .map(call => call.arguments),
+        [{pageId: 33}, {pageId: 22}],
+      );
+      assert.doesNotMatch(f.output.join('\n'), /confirmed|PASS/);
+    });
+  }
+});
+
 describe('OMP package launcher', () => {
   for (const scenario of ['default', 'environment', 'argument']) {
     it(`preserves the ${scenario} filesystem root without client templates`, async () => {
@@ -767,6 +1234,7 @@ describe('packaged checker CLI', () => {
   const bridgeDamages: Array<Parameters<typeof checker>[3]> = [
     'bridge',
     'bridge-key',
+    'bridge-name',
     'bridge-permissions',
     'bridge-link',
     'bridge-extra',

@@ -4,7 +4,6 @@
 // Проверяет обычный запуск, отсутствие ffmpeg, extraArgs и явный legacy recorder. Бинарник ffmpeg не нужен.
 // Запуск из корня репозитория: node marketplace/check-server.mjs. Код 0 — все проверки прошли.
 import {log} from 'node:console';
-import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -12,31 +11,7 @@ import path from 'node:path';
 import {OMP_RUNTIME_FILES} from './lib/omp-package.mjs';
 import {probeStdio, verifyRuntime, hasTool, toolProperty, hasHiddenFocus, hasNativeVideo, hasRightButton} from './lib/probe.mjs';
 import {inspectPlugin} from './lib/release-store.mjs';
-
-function hasTabSwitchExtension(directory) {
-  try {
-    const files = ['control.html', 'control.js', 'manifest.json', 'marker.html'];
-    const info = fs.lstatSync(directory);
-    if (!info.isDirectory() || info.isSymbolicLink() ||
-        fs.readdirSync(directory).sort().join(',') !== files.join(',')) {return false;}
-    for (const file of files) {
-      const stat = fs.lstatSync(path.join(directory, file));
-      if (!stat.isFile() || stat.isSymbolicLink() || stat.size === 0) {return false;}
-    }
-    const manifest = JSON.parse(fs.readFileSync(path.join(directory, 'manifest.json'), 'utf8'));
-    if (Object.keys(manifest).sort().join(',') !== 'key,manifest_version,name,version' ||
-        manifest.manifest_version !== 3 || manifest.version !== '1.1' ||
-        manifest.name !== 'Agentic Browser Tab Switch' || typeof manifest.key !== 'string') {
-      return false;
-    }
-    const digest = createHash('sha256').update(Buffer.from(manifest.key, 'base64')).digest();
-    const id = [...digest.subarray(0, 16)].map(byte =>
-      String.fromCharCode(97 + (byte >> 4), 97 + (byte & 15))).join('');
-    return id === 'bfgpgdnbokiknlpbanikkdicainnhmja';
-  } catch {
-    return false;
-  }
-}
+import {inspectSwitchAssets} from './lib/switch-assets.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const PLUGIN = path.join(ROOT, 'plugins', 'chrome-devtools');
@@ -58,8 +33,14 @@ const args = [
 // Переменная окружения маскирует статистику в рантайме, поэтому проверяем и аргумент.
 const staticChecks = [['в аргументах OMP есть --usageStatistics=false', args.includes('--usageStatistics=false')]];
 if (requireVersion) {
-  staticChecks.push(['packaged tab switch extension',
-    hasTabSwitchExtension(path.join(PLUGIN, 'tab-switch-extension'))]);
+  let switchAssetsValid = false;
+  try {
+    await inspectSwitchAssets(path.join(PLUGIN, 'tab-switch-extension'), 'bfgpgdnbokiknlpbanikkdicainnhmja');
+    switchAssetsValid = true;
+  } catch {
+    // Подмена активов даёт отказ без вывода содержимого candidate.
+  }
+  staticChecks.push(['packaged tab switch extension', switchAssetsValid]);
   try {
     const directory = path.join(PLUGIN, 'omp');
     const regular = file => {
