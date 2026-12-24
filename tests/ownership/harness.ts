@@ -155,7 +155,7 @@ interface OwnershipBrowser {
   stateDir: string;
   endpoint: string;
   relay: OwnershipRelay;
-  startClient(throughRelay?: boolean, slim?: boolean): Promise<OwnershipClient>;
+  startClient(throughRelay?: boolean): Promise<OwnershipClient>;
 }
 
 export async function withOwnershipBrowser(
@@ -191,7 +191,7 @@ export async function withOwnershipBrowser(
           ),
           endpoint,
           relay,
-          async startClient(throughRelay = false, slim = false) {
+          async startClient(throughRelay = false) {
             const transport = new StdioClientTransport({
               command: process.execPath,
               args: [
@@ -208,7 +208,6 @@ export async function withOwnershipBrowser(
                 '--bringPagesToFront=false',
                 '--usageStatistics=false',
                 '--experimentalStructuredContent',
-                ...(slim ? ['--slim'] : []),
               ],
               env: {
                 ...process.env,

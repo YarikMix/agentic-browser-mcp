@@ -71,6 +71,5 @@ for_agents_module("tools") {
     "../processors",
     "../third_party",
     "../utils",
-    "slim",
   ]
 }

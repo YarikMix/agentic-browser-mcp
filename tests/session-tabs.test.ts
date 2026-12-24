@@ -236,50 +236,45 @@ describe('session tab ownership across independent MCP clients', () => {
     }
   });
 
-  it('lets slim create an owned selected tab without adopting the existing tab', async () => {
+  it('creates and navigates an owned tab without adopting the existing tab', async () => {
     await withOwnershipBrowser(async ({startClient, browser, humanTab}) => {
       await humanTab.goto(sharedUrl);
-      const actor = await startClient(false, true);
-      const names = (await actor.client.listTools()).tools.map(
-        tool => tool.name,
-      );
-      assert.equal(names.includes('list_pages'), false);
-      assert.equal(names.includes('manage_page_ownership'), false);
-      assert.equal(names.includes('tab_session'), false);
+      const actor = await startClient();
+      const human = findPage(await pages(actor), await targetId(humanTab));
       error(
-        await call(actor, 'navigate', {url: 'data:text/html,not-owned'}),
+        await call(actor, 'navigate_page', {
+          pageId: human.id,
+          url: 'data:text/html,not-owned',
+        }),
         'TAB_UNOWNED',
       );
       assert.equal(humanTab.url(), sharedUrl);
-      const before = new Set(
-        await Promise.all((await browser.pages()).map(targetId)),
-      );
+      const owned = await createPage(actor);
+      let ownPage: Page | undefined;
+      for (const page of await browser.pages()) {
+        if ((await targetId(page)) === owned.targetId) {
+          ownPage = page;
+          break;
+        }
+      }
+      assert.ok(ownPage);
+      assert.equal(await targetId(ownPage), owned.targetId);
       success(
-        await call(actor, 'new_page', {
-          url: 'data:text/html,<title>Owned slim</title>',
-        }),
-      );
-      const ownPages = await Promise.all(
-        (await browser.pages()).map(async page => ({
-          page,
-          id: await targetId(page),
-        })),
-      );
-      const owned = ownPages.find(entry => !before.has(entry.id));
-      assert.ok(owned);
-      success(
-        await call(actor, 'navigate', {
+        await call(actor, 'navigate_page', {
+          pageId: owned.id,
           url: 'data:text/html,<title>Own navigation</title>',
         }),
       );
-      assert.equal(await owned.page.title(), 'Own navigation');
+      assert.equal(await ownPage.title(), 'Own navigation');
       const evaluated = success(
-        await call(actor, 'evaluate', {
-          script: 'document.title = "Own evaluation"; document.title',
+        await call(actor, 'evaluate_script', {
+          pageId: owned.id,
+          function:
+            '() => { document.title = "Own evaluation"; return document.title; }',
         }),
       );
       assert.match(JSON.stringify(evaluated), /Own evaluation/);
-      assert.equal(await owned.page.title(), 'Own evaluation');
+      assert.equal(await ownPage.title(), 'Own evaluation');
       assert.equal(humanTab.url(), sharedUrl);
     });
   });

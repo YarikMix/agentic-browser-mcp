@@ -766,19 +766,17 @@ describe('McpServer', () => {
       await server.close();
     });
 
-    for (const args of [['--slim'], ['--category-network=false']]) {
-      it(`omits cookie tools for ${args.join(' ')}`, async () => {
-        const {server} = await createTestServer(args);
-        const client = await connectClient(server);
-        const {tools} = await client.listTools();
-        assert.ok(
-          !tools.some(tool =>
-            ['list_cookies', 'delete_cookies'].includes(tool.name),
-          ),
-        );
-        await server.close();
-      });
-    }
+    it('omits cookie tools when the network category is disabled', async () => {
+      const {server} = await createTestServer(['--category-network=false']);
+      const client = await connectClient(server);
+      const {tools} = await client.listTools();
+      assert.ok(
+        !tools.some(tool =>
+          ['list_cookies', 'delete_cookies'].includes(tool.name),
+        ),
+      );
+      await server.close();
+    });
 
     for (const structured of [false, true]) {
       it(`hides cookie parameters and raw errors (structured=${structured})`, async () => {
@@ -1163,27 +1161,10 @@ describe('McpServer', () => {
       sinon.assert.notCalled(browserManager.ensureBrowser);
       await server.close();
     });
-
-    it('does not expose or execute network overrides in slim mode', async () => {
-      const {server, browserManager} = await createTestServer(['--slim']);
-      const names = await listServerToolNames(server);
-      for (const {name, params} of inputs) {
-        assert.ok(!names.includes(name));
-        assert.deepEqual((await server.callTool(name, params)).content, [
-          {
-            type: 'text',
-            text: `Error: Tool ${name} is not available with --slim.`,
-          },
-        ]);
-      }
-      sinon.assert.notCalled(browserManager.ensureBrowser);
-      await server.close();
-    });
   });
 
   describe('native tab pair availability', () => {
     for (const args of [
-      ['--slim'],
       ['--category-navigation=false'],
       ['--pageIdRouting=false'],
       ['--javascriptEvaluation=false'],
@@ -1209,33 +1190,29 @@ describe('McpServer', () => {
     });
   });
 
-  describe('slim mode', () => {
-    it('disables slim tools without --slim', async () => {
-      const {server} = await createTestServer();
-
-      const result = await server.callTool('navigate', {url: 'about:blank'});
-
-      assert.strictEqual(result.isError, true);
-      assert.deepStrictEqual(result.content, [
-        {
-          type: 'text',
-          text: 'Error: Tool navigate is only available with --slim.',
-        },
+  describe('page recording availability', () => {
+    it('omits disabled recording tools and refuses calls without browser access', async () => {
+      const {server, browserManager} = await createTestServer([
+        '--category-debugging=false',
       ]);
+      const names = await listServerToolNames(server);
+      for (const name of ['screencast_start', 'screencast_stop']) {
+        assert.equal(names.includes(name), false);
+        assert.equal((await server.callTool(name, {pageId: 1})).isError, true);
+      }
+      sinon.assert.notCalled(browserManager.ensureBrowser);
+      await server.close();
     });
 
-    it('disables non-slim tools with --slim', async () => {
-      const {server} = await createTestServer(['--slim']);
-
-      const result = await server.callTool('list_pages');
-
-      assert.strictEqual(result.isError, true);
-      assert.deepStrictEqual(result.content, [
-        {
-          type: 'text',
-          text: 'Error: Tool list_pages is not available with --slim.',
-        },
-      ]);
+    it('does not register former compact tools', async () => {
+      const {server, browserManager} = await createTestServer();
+      const names = await listServerToolNames(server);
+      for (const name of ['navigate', 'evaluate', 'screenshot']) {
+        assert.equal(names.includes(name), false);
+        assert.equal((await server.callTool(name, {})).isError, true);
+      }
+      sinon.assert.notCalled(browserManager.ensureBrowser);
+      await server.close();
     });
   });
 
@@ -1314,6 +1291,86 @@ describe('McpServer', () => {
         await server.close();
       }
     }
+
+    it('preserves the complete OMP profile catalog with page-only recording', async () => {
+      const {server, browserManager} = await createTestServer([
+        '--pageIdRouting',
+        '--bringPagesToFront=false',
+        '--usageStatistics=false',
+        '--categoryExtensions=true',
+      ]);
+      try {
+        const client = await connectClient(server);
+        const {tools} = await client.listTools();
+        assert.deepEqual(tools.map(tool => tool.name).sort(), [
+          'add_network_override',
+          'clear_network_overrides',
+          'click',
+          'close_page',
+          'delete_cookies',
+          'drag',
+          'emulate',
+          'evaluate_script',
+          'fill',
+          'fill_form',
+          'get_console_message',
+          'get_css_styles',
+          'get_devtools_comments',
+          'get_network_request',
+          'get_server_version',
+          'handle_dialog',
+          'hover',
+          'install_extension',
+          'lighthouse_audit',
+          'list_console_messages',
+          'list_cookies',
+          'list_extensions',
+          'list_network_overrides',
+          'list_network_requests',
+          'list_pages',
+          'manage_page_ownership',
+          'navigate_page',
+          'new_page',
+          'open_devtools',
+          'open_tab_pair',
+          'performance_analyze_custom_track',
+          'performance_analyze_insight',
+          'performance_start_trace',
+          'performance_stop_trace',
+          'press_key',
+          'reload_extension',
+          'remove_network_override',
+          'resize_page',
+          'resolve_devtools_comment',
+          'reveal_in_devtools',
+          'screencast_start',
+          'screencast_stop',
+          'select_page',
+          'set_logpoints',
+          'switch_tab',
+          'tab_session',
+          'take_heapsnapshot',
+          'take_screenshot',
+          'take_snapshot',
+          'trigger_extension_action',
+          'type_text',
+          'uninstall_extension',
+          'upload_file',
+          'wait_for',
+        ]);
+        const start = tools.find(tool => tool.name === 'screencast_start');
+        assert.ok(start);
+        assert.equal(start.inputSchema.additionalProperties, false);
+        assert.deepEqual(
+          Object.keys(start.inputSchema.properties ?? {}).sort(),
+          ['filePath', 'pageId'],
+        );
+        assert.deepEqual(start.inputSchema.required, ['pageId']);
+        sinon.assert.notCalled(browserManager.ensureBrowser);
+      } finally {
+        await server.close();
+      }
+    });
 
     it('has all tools with off by default categories', async () => {
       const exposedNames = await listToolNames(
@@ -1428,16 +1485,6 @@ describe('McpServer', () => {
           'get_heapsnapshot_summary',
         ),
       );
-    });
-
-    it('toggles slim mode', async () => {
-      const {server} = await createTestServer();
-
-      await server.applyConfig(parseConfig(['--slim']));
-
-      const slimToolNames = await listServerToolNames(server);
-      assert.ok(!slimToolNames.includes('navigate_page'));
-      assert.ok(slimToolNames.includes('navigate'));
     });
 
     it('disables tools that were enabled', async () => {

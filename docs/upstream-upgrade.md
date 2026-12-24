@@ -108,6 +108,7 @@ SDK dev-пакета **19.5.0** в `omp/`; runtime использует SDK хо
 - `docs/slim-tool-reference.md` — только удаление справочника вместе с генератором
   при снятии slim-режима; не создавать заменяющий формат.
 - `docs/configuration.md` — в автоблоке опций снятие slim, `categoryNetworkMocks`,
+  `experimentalScreencast`, `experimentalFfmpegPath`, `experimentalScreencastFps`,
   `experimentalToonFormat`, `allowUnrestrictedPaths`, `--workspace` и дублирующих
   написаний и описания daemon idle shutdown; `--filesystemRoot` и defaults остаются.
 - `src/telemetry/tool_call_metrics.json` — пересчёт действующего каталога tools;
@@ -122,7 +123,7 @@ GN `cli-options.ts`, generated CLI reference, snapshot notices и новые ф�
 зафиксируйте конфликт границы приёмки и остановите включение: разрешение на неё
 нужно согласовать отдельно, не расширяя CI в этой задаче.
 
-Этот этап выпуска не меняет tool schemas, flags или metrics. Каждый разрешённый
+Изменения схем, флагов и метрик ограничены перечисленными удалениями. Каждый разрешённый
 diff отдельно просматривается перед включением и повторной проверкой чистого SHA.
 Не принимать посторонние генерации, pin/dependency updates или изменение CI;
 наличие файла в результатах генерации само по себе не разрешает его включение.
@@ -183,13 +184,13 @@ Chrome; занятый общим Chrome порт нельзя освобожд�
 link, grants/approval, cold discovery, версия → fresh mine, два владельца/resume,
 отказ чужой mutation, selector/comments, focus/right click, реальный MP4,
 network baseline/clear и cookie scope/consent, сценарии и install/rollback.
-`browserWindow:true` проверяется отдельно в private direct MCP с собственным
-временным Chrome 159+ по pipe; CLI/attach/общий OMP обязаны отказать без файла.
+Отказ `browserWindow`, WebM и старых recorder-флагов проверяется без браузера:
+никакого файла, записи или молчаливой замены окна страницей.
 Наличие схем не доказывает живой мост комментариев или корректное видео.
 
 При переносе `open_tab_pair`/`switch_tab` сохраните закрытый MV3-мост и точную
 поставку `tab-switch-extension/`, guards обеих целей и trusted visibility без
-focus emulation. `select_page`, new_page, slim и scenario не расширяются.
+focus emulation. `select_page`, new_page и scenario не расширяются.
 Порядок для пары: PR → CI → merge проверенного SHA → проверка артефакта main,
 точной папки расширения и browserless `--switch-tab --schema-only
 --plugin-dir <absolute-package>` → установка MCP и расширения → собственная

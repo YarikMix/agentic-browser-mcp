@@ -42,7 +42,7 @@ import {
   type HTTPResponse,
   type Page,
   Locator,
-  ScreenRecorder,
+  CdpScreenRecording,
   type Target,
   TargetType,
 } from '../src/third_party/browser.js';
@@ -4005,31 +4005,6 @@ describe('McpContext', () => {
       sinon.assert.calledOnceWithExactly(releaseDevToolsComments);
     });
 
-    it('releases feature state when switching to slim mode', async () => {
-      const config = createMockServerConfig({
-        memoryDebugging: true,
-      });
-      const context = await createMockContext({config});
-      const releaseScreencasts = sinon
-        .stub(context, 'releaseScreencasts')
-        .resolves();
-      const releaseHeapSnapshots = sinon.stub(context, 'releaseHeapSnapshots');
-      const releasePerformanceTrace = sinon
-        .stub(context, 'releasePerformanceTrace')
-        .resolves();
-      const releaseDevToolsComments = sinon.stub(
-        context,
-        'releaseDevToolsComments',
-      );
-
-      await updateConfig(config, context, {slim: true});
-
-      sinon.assert.calledOnceWithExactly(releaseScreencasts);
-      sinon.assert.calledOnceWithExactly(releaseHeapSnapshots);
-      sinon.assert.calledOnceWithExactly(releasePerformanceTrace);
-      sinon.assert.calledOnceWithExactly(releaseDevToolsComments);
-    });
-
     it('does not release state of capabilities that stay enabled or stay disabled', async () => {
       const config = createMockServerConfig({
         memoryDebugging: false,
@@ -4062,7 +4037,7 @@ describe('McpContext', () => {
     it('stops and clears the screencast recording', async () => {
       const context = await createMockContext();
       const page = context.getSelectedMcpPage();
-      const recorder = sinon.createStubInstance(ScreenRecorder);
+      const recorder = sinon.createStubInstance(CdpScreenRecording);
       recorder.stop.resolves();
       page.setScreenRecorder({recorder, filePath: '/tmp/video.mp4'});
 
@@ -4075,12 +4050,15 @@ describe('McpContext', () => {
     it('retains the screencast recording and reports an unconfirmed stop', async () => {
       const context = await createMockContext();
       const page = context.getSelectedMcpPage();
-      const recorder = sinon.createStubInstance(ScreenRecorder);
-      recorder.stop.rejects(new Error('ffmpeg error'));
+      const recorder = sinon.createStubInstance(CdpScreenRecording);
+      recorder.stop.rejects(new Error('native recording error'));
       const recording = {recorder, filePath: '/tmp/video.mp4'};
       page.setScreenRecorder(recording);
 
-      await assert.rejects(context.releaseScreencasts(), /ffmpeg error/);
+      await assert.rejects(
+        context.releaseScreencasts(),
+        /native recording error/,
+      );
 
       sinon.assert.calledOnceWithExactly(recorder.stop);
       assert.strictEqual(page.getScreenRecorder(), recording);

@@ -25,7 +25,6 @@ export {
   KnownDevices,
   CDPSession,
   Connection,
-  ScreenRecorder,
   Target,
   TargetType,
   TimeoutError,

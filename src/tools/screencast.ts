@@ -5,76 +5,49 @@
  * Изменено в независимом форке agentic-browser-mcp.
  */
 
-import fs from 'node:fs/promises';
+import type {WriteStream} from 'node:fs';
+import fs, {type FileHandle} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import {finished} from 'node:stream/promises';
 
 import type {ParsedArguments} from '../config/mcp-options.js';
-import type {
-  Page,
-  ScreenRecorder,
-  ScreenRecording,
-  VideoFormat,
-} from '../third_party/browser.js';
+import type {Page, ScreenRecording} from '../third_party/browser.js';
 import {zod} from '../third_party/index.js';
+import {fileUrlToPathWithPosixFallback} from '../utils/files.js';
 
 import {ToolCategory} from './categories.js';
 import {definePageTool, type PageToolFactory} from './ToolDefinition.js';
+
+function normalizeFilePath(value: string): string {
+  if (!/^file:/i.test(value)) {
+    return value;
+  }
+  if (/[?#]/.test(value)) {
+    throw new Error(
+      'Screencast file URLs must not contain a query or fragment.',
+    );
+  }
+  return fileUrlToPathWithPosixFallback(value);
+}
 
 async function generateTempFilePath(): Promise<string> {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'chrome-devtools-mcp-'));
   return path.join(dir, `screencast.mp4`);
 }
 
-type SupportedVideoExtension = '.webm' | '.mp4';
-
-const supportedExtensions: SupportedVideoExtension[] = ['.webm', '.mp4'];
-
-/**
- * Resolves the output extension for the legacy ffmpeg-based recorder.
- *
- * Matches the extension case-insensitively so e.g. `.WEBM` is recognized as
- * WebM. An explicitly requested but unsupported extension is rejected rather
- * than being silently rewritten to `.mp4` (which would change both the format
- * and the output path from what was requested). A missing extension falls
- * back to `.mp4`. The matched extension is normalized to lower case.
- */
-function getLegacyExtension(filePath: string): SupportedVideoExtension {
-  const requestedExtension = path.extname(filePath);
-  const matchedExtension = supportedExtensions.find(
-    supportedExtension =>
-      supportedExtension === requestedExtension.toLowerCase(),
-  );
-  if (!matchedExtension && requestedExtension !== '') {
-    throw new Error(
-      `Unsupported screencast file extension "${requestedExtension}". ` +
-        `Supported formats: ${supportedExtensions.join(', ')} (case-insensitive).`,
-    );
-  }
-  return matchedExtension ?? '.mp4';
-}
-
-// Размер области захвата в физических пикселях.
+// Размер области страницы в физических пикселях.
 async function getCapturePixelSize(
   pptrPage: Page,
-  browserWindow: boolean,
 ): Promise<{maxWidth: number; maxHeight: number}> {
-  const {width, height, dpr} = await pptrPage.evaluate(
-    (useWindowSize: boolean) => ({
-      width: useWindowSize
-        ? window.outerWidth || window.innerWidth
-        : window.innerWidth,
-      height: useWindowSize
-        ? window.outerHeight || window.innerHeight
-        : window.innerHeight,
-      dpr: window.devicePixelRatio,
-    }),
-    browserWindow,
-  );
-  const scale = browserWindow ? Math.max(1, dpr) : dpr;
+  const {width, height, dpr} = await pptrPage.evaluate(() => ({
+    width: window.innerWidth,
+    height: window.innerHeight,
+    dpr: window.devicePixelRatio,
+  }));
   return {
-    maxWidth: Math.max(1, Math.round(width * scale)),
-    maxHeight: Math.max(1, Math.round(height * scale)),
+    maxWidth: Math.max(1, Math.round(width * dpr)),
+    maxHeight: Math.max(1, Math.round(height * dpr)),
   };
 }
 
@@ -82,26 +55,27 @@ export const startScreencast: PageToolFactory = definePageTool(
   (args: ParsedArguments) => ({
     name: 'screencast_start',
     pageEffect: 'mutation',
-    description:
-      'Starts recording the target page, or its isolated browser window when browserWindow is true. Window recording includes browser UI and whichever tab is active; it does not activate the target tab.',
+    description: 'Starts recording the target page viewport as MP4.',
     annotations: {
       category: ToolCategory.DEBUGGING,
       readOnlyHint: false,
     },
     schema: {
-      browserWindow: zod
-        .boolean()
-        .optional()
-        .describe(
-          'Record the browser window, including browser UI and the active tab, instead of the page viewport. Requires Chrome 159+ launched by this direct MCP stdio process with --isolated, a temporary profile and pipe transport, without attach, custom profiles or launch overrides. Rejected in shared OMP connections, legacy recorder and unsupported or unconfirmed modes; never falls back to page recording. Not supported for undocked DevTools or chrome-headless-shell. Defaults to false.',
-        ),
       filePath: zod
         .string()
+        .refine(value => {
+          try {
+            const extension = path
+              .extname(normalizeFilePath(value))
+              .toLowerCase();
+            return extension === '' || extension === '.mp4';
+          } catch {
+            return false;
+          }
+        }, 'Only MP4 screencast output is supported.')
         .optional()
         .describe(
-          args?.experimentalScreencast
-            ? `Output file path (${supportedExtensions.join(',')} are supported). Uses mkdtemp to generate a unique path if not provided.`
-            : 'Output file path (.mp4). Uses mkdtemp to generate a unique path if not provided.',
+          'Output file path (.mp4). Uses mkdtemp to generate a unique path if not provided.',
         ),
     },
     blockedByDialog: false,
@@ -118,92 +92,96 @@ export const startScreencast: PageToolFactory = definePageTool(
         return;
       }
 
-      const browserWindow = Boolean(request.params.browserWindow);
-      if (browserWindow) {
-        const unsupported = (): Error =>
-          new Error(
-            'browserWindow recording requires Chrome 159+ in an isolated direct MCP stdio process with a server-launched temporary profile and pipe transport; attach, legacy and launch overrides are not supported.',
-          );
-        if (
-          !args.isolated ||
-          args.browserUrl !== undefined ||
-          args.wsEndpoint !== undefined ||
-          args.autoConnect ||
-          args.userDataDir !== undefined ||
-          args.executablePath !== undefined ||
-          args.chromeArg?.length ||
-          args.ignoreDefaultChromeArg?.length ||
-          args.experimentalScreencast
-        ) {
-          throw unsupported();
-        }
-        // Флаг изоляции не доказывает, что текущий Chrome запущен нами по pipe.
-        const browser = page.pptrPage.browser();
-        if (!browser.process() || browser.wsEndpoint() !== '') {
-          throw unsupported();
-        }
-        const version = /^(?:Headless)?Chrome\/(\d+)\./.exec(
-          await browser.version(),
-        );
-        if (!version || Number(version[1]) < 159) {
-          throw unsupported();
-        }
-      }
-
       const requestedFilePath = request.params.filePath;
-      const filePath = requestedFilePath ?? (await generateTempFilePath());
+      const filePath =
+        requestedFilePath === undefined
+          ? await generateTempFilePath()
+          : normalizeFilePath(requestedFilePath);
 
-      // The built-in Chrome recorder (page.record) always produces mp4. The
-      // legacy ffmpeg recorder (page.screencast) also supports WebM.
-      const useLegacy = Boolean(args?.experimentalScreencast);
-      const extension = useLegacy ? getLegacyExtension(filePath) : '.mp4';
-      const resolvedPath = await context.ensureExtension(filePath, extension);
-
-      let recorder: ScreenRecorder | ScreenRecording;
+      let recorder: ScreenRecording | undefined;
+      let output: FileHandle | undefined;
+      let stream: WriteStream | undefined;
+      let firstCreatedDirectory: string | undefined;
+      let createdOutput = false;
+      let resolvedPath: `${string}.mp4` | undefined;
       try {
-        if (useLegacy) {
-          const format: VideoFormat = extension === '.webm' ? 'webm' : 'mp4';
-          recorder = await page.pptrPage.screencast({
-            path: resolvedPath,
-            format,
-            ffmpegPath: args?.experimentalFfmpegPath,
-            fps: args?.screencastFps,
-          });
-        } else {
-          // Явные размеры предотвращают уменьшение кадров Chrome по умолчанию.
-          const {maxWidth, maxHeight} = await getCapturePixelSize(
-            page.pptrPage,
-            browserWindow,
+        resolvedPath = await context.ensureExtension(filePath, '.mp4');
+        // Явные размеры предотвращают уменьшение кадров Chrome по умолчанию.
+        const {maxWidth, maxHeight} = await getCapturePixelSize(page.pptrPage);
+        recorder = await page.pptrPage.record({
+          fps: args.screencastFps,
+          maxWidth,
+          maxHeight,
+        });
+        // Открываем файл только после успешного старта Chrome.
+        firstCreatedDirectory = await fs.mkdir(path.dirname(resolvedPath), {
+          recursive: true,
+          mode: 0o700,
+        });
+        try {
+          output = await fs.open(
+            resolvedPath,
+            fs.constants.O_WRONLY |
+              fs.constants.O_CREAT |
+              fs.constants.O_EXCL |
+              fs.constants.O_NOFOLLOW,
+            0o600,
           );
-          recorder = await page.pptrPage.record({
-            path: resolvedPath,
-            fps: args?.screencastFps,
-            maxWidth,
-            maxHeight,
-            ...(browserWindow ? {browserWindow: true} : {}),
-          });
+          createdOutput = true;
+        } catch (error) {
+          if (
+            !error ||
+            typeof error !== 'object' ||
+            !('code' in error) ||
+            error.code !== 'EEXIST'
+          ) {
+            throw error;
+          }
+          output = await fs.open(
+            resolvedPath,
+            fs.constants.O_WRONLY | fs.constants.O_NOFOLLOW,
+          );
         }
+        stream = output.createWriteStream();
+        recorder.pipe(stream);
+        await output.truncate(0);
       } catch (err) {
-        // If we generated a temporary directory for this recording, remove it so
-        // a failed start (e.g. ffmpeg missing) does not leak an empty directory.
+        if (stream) {
+          stream.destroy();
+          await finished(stream).catch(() => {});
+        } else if (output) {
+          await output.close().catch(() => {});
+        }
+        await recorder?.stop().catch(() => {});
+        if (createdOutput && resolvedPath) {
+          await fs.rm(resolvedPath, {force: true}).catch(() => {});
+        }
+        if (firstCreatedDirectory && resolvedPath) {
+          let directory = path.dirname(resolvedPath);
+          while (true) {
+            try {
+              await fs.rmdir(directory);
+            } catch {
+              break;
+            }
+            if (directory === firstCreatedDirectory) {
+              break;
+            }
+            directory = path.dirname(directory);
+          }
+        }
+        // Удаляем только собственный временный каталог, включая отказ пути.
         if (requestedFilePath === undefined) {
           try {
-            await fs.rm(path.dirname(resolvedPath), {
+            await fs.rm(path.dirname(filePath), {
               recursive: true,
               force: true,
             });
           } catch {
-            // no-op
+            // Ошибка уборки не заменяет исходную причину отказа записи.
           }
         }
         const message = err instanceof Error ? err.message : '';
-        if (message.includes('ENOENT') && message.includes('ffmpeg')) {
-          throw new Error(
-            'ffmpeg is required for screencast recording but was not found. ' +
-              'Install ffmpeg (https://ffmpeg.org/) and ensure it is available in your PATH.',
-            {cause: err},
-          );
-        }
         if (
           message.includes('Page.startScreenRecording') &&
           message.includes("wasn't found")
@@ -219,7 +197,7 @@ export const startScreencast: PageToolFactory = definePageTool(
       page.setScreenRecorder({recorder, filePath: resolvedPath});
 
       response.appendResponseLine(
-        `Screencast recording started. The recording will be saved to ${resolvedPath}. Use ${stopScreencast(args).name} to stop recording.`,
+        `Screencast recording started. The recording will be saved to ${resolvedPath}. Use screencast_stop to stop recording.`,
       );
     },
   }),

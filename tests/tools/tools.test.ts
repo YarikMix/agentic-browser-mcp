@@ -17,22 +17,31 @@ describe('createTools', () => {
     assert.strictEqual(new Set(names).size, names.length);
   });
 
-  for (const mode of [{}, {slim: true}]) {
-    it(`never registers legacy network mocks for ${JSON.stringify(mode)}`, () => {
-      const tools = createTools(createMockParsedArguments(mode));
-      const names = tools.map(tool => tool.name);
-      assert.ok(!names.includes('mock_network'));
-      assert.ok(!names.includes('remove_network_mock'));
-      if (!mode.slim) {
-        for (const name of [
-          'add_network_override',
-          'list_network_overrides',
-          'remove_network_override',
-          'clear_network_overrides',
-        ]) {
-          assert.ok(names.includes(name));
-        }
-      }
-    });
-  }
+  it('registers full tools without former compact tools or legacy network mocks', () => {
+    const names = createTools(createMockParsedArguments()).map(
+      tool => tool.name,
+    );
+    for (const name of [
+      'navigate',
+      'evaluate',
+      'screenshot',
+      'mock_network',
+      'remove_network_mock',
+    ]) {
+      assert.ok(!names.includes(name));
+    }
+    for (const name of [
+      'navigate_page',
+      'evaluate_script',
+      'take_screenshot',
+      'screencast_start',
+      'screencast_stop',
+      'add_network_override',
+      'list_network_overrides',
+      'remove_network_override',
+      'clear_network_overrides',
+    ]) {
+      assert.ok(names.includes(name));
+    }
+  });
 });

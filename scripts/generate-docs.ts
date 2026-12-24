@@ -18,7 +18,6 @@ import {
 } from '../out/Default/gen/src/config/mcp-options.js';
 import {zod} from '../out/Default/gen/src/third_party/index.js';
 import {ToolCategory, labels} from '../out/Default/gen/src/tools/categories.js';
-import {isSlimTool} from '../out/Default/gen/src/tools/ToolDefinition.js';
 import {
   createTools,
   requiresHiddenFlag,
@@ -26,7 +25,6 @@ import {
 import type {AnyToolDefinition} from '../src/tools/ToolDefinition.js';
 
 const OUTPUT_PATH = './docs/tool-reference.md';
-const SLIM_OUTPUT_PATH = './docs/slim-tool-reference.md';
 
 interface TypeInfo {
   type?: string;
@@ -87,9 +85,6 @@ function addCrossLinks(text: string, tools: ToolWithAnnotations[]): string {
 
 function hasOffByDefaultConditions(tool: ToolWithAnnotations): boolean {
   for (const condition of tool.annotations?.conditions || []) {
-    if (condition === 'slim') {
-      continue;
-    }
     const option = mcpOptions[condition];
     if (!option || !('default' in option) || option.default !== true) {
       return true;
@@ -253,9 +248,6 @@ async function generateReference(
 
         const conditions = tool.annotations?.conditions || [];
         for (const condition of conditions) {
-          if (condition === 'slim') {
-            continue;
-          }
           const option = mcpOptions[condition];
           if (!option || !('default' in option) || option.default !== true) {
             requiredFlags.push(`--${condition}=true`);
@@ -411,7 +403,6 @@ function getToolsAndCategories(tools: AnyToolDefinition[]) {
 async function generateToolDocumentation(): Promise<void> {
   try {
     console.log('Generating tool documentation from definitions...');
-    // Returns both the regular and the slim tools.
     const args = {
       pageIdRouting: true,
       categoryExtensions: true,
@@ -419,33 +410,17 @@ async function generateToolDocumentation(): Promise<void> {
     } as ParsedArguments;
     const tools = createTools(args);
 
-    {
-      const {toolsWithAnnotations, categories, sortedCategories} =
-        getToolsAndCategories(tools.filter(tool => !isSlimTool(tool)));
-      await generateReference(
-        'Chrome DevTools MCP Tool Reference',
-        OUTPUT_PATH,
-        toolsWithAnnotations,
-        categories,
-        sortedCategories,
-      );
-    }
+    const {toolsWithAnnotations, categories, sortedCategories} =
+      getToolsAndCategories(tools);
+    await generateReference(
+      'Chrome DevTools MCP Tool Reference',
+      OUTPUT_PATH,
+      toolsWithAnnotations,
+      categories,
+      sortedCategories,
+    );
 
-    {
-      const {toolsWithAnnotations, categories, sortedCategories} =
-        getToolsAndCategories(
-          createTools({...args, slim: true}).filter(tool => isSlimTool(tool)),
-        );
-      await generateReference(
-        'Chrome DevTools MCP Slim Tool Reference',
-        SLIM_OUTPUT_PATH,
-        toolsWithAnnotations,
-        categories,
-        sortedCategories,
-      );
-    }
-
-    // Generate and update configuration options
+    // Обновляем общий справочник параметров.
     const optionsMarkdown = generateConfigOptionsMarkdown();
     updateConfigurationWithOptionsMarkdown(optionsMarkdown);
     process.exit(0);

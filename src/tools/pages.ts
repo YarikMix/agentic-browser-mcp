@@ -372,7 +372,6 @@ export const newPage: ToolFactory = defineTool((args: ParsedArguments) => {
     annotations: {
       category: ToolCategory.NAVIGATION,
       readOnlyHint: false,
-      conditions: args.slim ? ['slim'] : [],
     },
     schema: {
       url: zod.string().describe('URL to load in a new page.'),

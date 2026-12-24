@@ -130,7 +130,6 @@ for (const structured of [false, true]) {
     }
     assert.equal(calls, 0);
     for (const disabled of [
-      {slim: true},
       {categoryNavigation: false},
       {pageIdRouting: false},
       {javascriptEvaluation: false},

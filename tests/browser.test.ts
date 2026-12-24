@@ -92,7 +92,6 @@ describe('browser', () => {
     const signal = new AbortController().signal;
     await manager.assertTabPairBrowser(browser, signal);
     for (const invalid of [
-      {slim: true},
       {bringPagesToFront: true},
       {pageIdRouting: false},
       {javascriptEvaluation: false},

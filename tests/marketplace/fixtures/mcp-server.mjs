@@ -6,7 +6,6 @@
 
 import fs from 'node:fs';
 import readline from 'node:readline';
-import {setTimeout} from 'node:timers/promises';
 
 const mode = process.argv[2];
 if (process.env.CDM_PROBE_TRACE) {
@@ -96,11 +95,27 @@ const tools = [
     includeSnapshot: {type: 'boolean'},
     backgroundPopupUrl: {type: 'string'},
   }),
-  tool('screencast_start', {
-    filePath: {description: 'Save .mp4'},
-    browserWindow: {type: 'boolean'},
-  }),
-  tool('screencast_stop'),
+  {
+    ...tool('screencast_start'),
+    inputSchema: {
+      type: 'object',
+      properties: {
+        pageId: {type: 'number'},
+        filePath: {type: 'string', description: 'Save .mp4'},
+      },
+      required: ['pageId'],
+      additionalProperties: false,
+    },
+  },
+  {
+    ...tool('screencast_stop'),
+    inputSchema: {
+      type: 'object',
+      properties: {pageId: {type: 'number'}},
+      required: ['pageId'],
+      additionalProperties: false,
+    },
+  },
   tool('list_extensions'),
   tool('take_snapshot', {
     selector: {type: 'string'},
@@ -211,10 +226,15 @@ if (process.env.CDM_EXTRA_ARGS === '--bringPagesToFront=true') {
     item => item.name === 'select_page',
   ).inputSchema.properties.bringToFront = {type: 'boolean'};
 }
-if (process.env.CDM_EXTRA_ARGS?.includes('--experimentalScreencast=true')) {
+if (mode === 'browser-window') {
   tools.find(
     item => item.name === 'screencast_start',
-  ).inputSchema.properties.filePath.description = 'Save .webm';
+  ).inputSchema.properties.browserWindow = {type: 'boolean'};
+}
+if (mode === 'legacy-video') {
+  tools.find(
+    item => item.name === 'screencast_start',
+  ).inputSchema.properties.filePath.description = 'Save .mp4 or .webm';
 }
 if (mode === 'focus') {
   tools.find(
@@ -342,12 +362,6 @@ for await (const line of readline.createInterface({input: process.stdin})) {
   }
   let result;
   if (request.method === 'initialize') {
-    if (mode === 'split-warning' && process.env.CDM_FFMPEG_DIRS === '') {
-      process.stderr.write('private sentinel stderr\n');
-      process.stderr.write(Buffer.from('ffmpeg не найден').subarray(0, 8));
-      // Проверяющий процесс должен получить неполный символ до ответа сервера.
-      await setTimeout(100);
-    }
     result = {
       protocolVersion: '2025-06-18',
       capabilities: {tools: {}},
@@ -357,10 +371,6 @@ for await (const line of readline.createInterface({input: process.stdin})) {
       },
     };
   } else if (request.method === 'tools/list') {
-    if (mode === 'split-warning' && process.env.CDM_FFMPEG_DIRS === '') {
-      process.stderr.write(Buffer.from('ffmpeg не найден').subarray(8));
-      await setTimeout(100);
-    }
     result = {tools};
   } else if (
     request.method === 'tools/call' &&
