@@ -13,8 +13,10 @@ Checkout содержит исходники, **не готовый сервер
 из успешного GitHub Actions на нужном полном SHA; до первого успешного CI
 готового выпуска нет. Фактическую identity проверяют по `SOURCE.md`,
 `omp/package.json`, `server/package.json` внутри артефакта и живому
-`get_server_version`. Имена `chrome-devtools-mcp`, CLI/bin и OMP сохранены
-для совместимости. Публикации этого форка в npm, MCP Registry или магазины нет:
+`get_server_version`. Сохранены имя пакета, серверный bin `chrome-devtools-mcp`
+и имена OMP. Отдельные `chrome-devtools`, daemon и внешняя фабрика сервера удалены;
+`--viaCli` отклоняется. Внутренний stdio-сервер и парсер профиля остаются.
+Публикации этого форка в npm, MCP Registry или магазины нет:
 `npx chrome-devtools-mcp` запускает upstream, а не этот проект.
 
 Upstream — донор исходников, не маршрут обновления форка. Проверка upstream npm
@@ -64,7 +66,7 @@ Upstream — донор исходников, не маршрут обновле
    используют те же инструменты и не открывают второе подключение к Chrome.
 9. Cookie tools полного MCP удаляют точную запись domain/path/partition без
    вывода значений; `all` требует интерактивного согласия OMP. Общий профиль
-   не ограничивает эффект одной вкладкой; CLI/slim/scenario не поддерживаются.
+   не ограничивает эффект одной вкладкой; slim/scenario не поддерживаются.
 
 В 1.17 сохранён `take_snapshot.selector`: выбранная ветка вместо всей
 страницы, без selector — прежний полный снимок. `devtoolsComments` включён по
@@ -81,7 +83,7 @@ Upstream — донор исходников, не маршрут обновле
 Обычная запись остаётся постраничной. `browserWindow:true` допустим только в
 прямом приватном MCP stdio с собственным временным Chrome 159+ по pipe,
 запущенным через `--isolated`, без attach/заданного профиля/launch overrides.
-В CLI/daemon и общем OMP-подключении — отказ без fallback и файла.
+В общем OMP-подключении — отказ без fallback и файла.
 Видео окна включает UI и текущую активную вкладку; legacy WebM включается явно
 через `--experimentalScreencast`/`--experimentalFfmpegPath`.
 

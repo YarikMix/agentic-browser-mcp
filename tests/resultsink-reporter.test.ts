@@ -152,8 +152,8 @@ describe('resultsink-reporter', () => {
       'Default',
       'gen',
       'tests',
-      'daemon',
-      'utils.test.js',
+      'config',
+      'ServerConfig.test.js',
     );
     const failureError = createTestFailureError(
       'outer error',
@@ -250,13 +250,13 @@ describe('resultsink-reporter', () => {
     assert.strictEqual(sent.length, 4);
     assert.strictEqual(
       sent[0].testId,
-      `${EXPECTED_SOURCE_PATH_PREFIX}tests/daemon/utils.test.ts:outer_suite:passes`,
+      `${EXPECTED_SOURCE_PATH_PREFIX}tests/config/ServerConfig.test.ts:outer_suite:passes`,
     );
     assert.deepStrictEqual(sent[0].testIdStructured, {
       moduleName: 'devtools-frontend',
       moduleScheme: 'mocha',
-      coarseName: `${EXPECTED_SOURCE_PATH_PREFIX}tests/daemon/`,
-      fineName: 'utils.test.ts',
+      coarseName: `${EXPECTED_SOURCE_PATH_PREFIX}tests/config/`,
+      fineName: 'ServerConfig.test.ts',
       caseNameComponents: ['outer_suite', 'passes'],
     });
     assert.strictEqual(sent[0].status, 'PASS');

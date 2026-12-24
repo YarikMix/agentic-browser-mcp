@@ -41,21 +41,6 @@ export function flushLogs(
 }
 
 /**
- * Removes terminal control sequences from untrusted text before it reaches a
- * TTY. Strips CSI sequences (ESC [ ... final-byte), OSC sequences (ESC ] ...
- * terminated by BEL or ST, with payloads), and any remaining C0/C1 controls
- * except \n. An unterminated OSC affects only its own line. Used for output
- * lines that interpolate tool-response text, which may contain
- * page-controlled strings.
- */
-export function stripTerminalEscapes(value: string): string {
-  return value
-    .replace(/\x1b\[[\x30-\x3f\x20-\x2f]*[\x40-\x7e]/g, '')
-    .replace(/\x1b\][^\x07\x1b\r\n]*(?:\x07|\x1b\\)/g, '')
-    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/g, '');
-}
-
-/**
  * Encodes a value for interpolation into a one-line log or error message. The
  * result is a JSON string literal that also escapes DEL, C1 controls and
  * U+2028/U+2029, which JSON.stringify leaves raw but terminals and line
@@ -129,37 +114,6 @@ export function redactConnectOptionsForLogging<
       ? {browserURL: redactUrlForLogging(options.browserURL)}
       : {}),
   };
-}
-
-/**
- * Filter sensitive CLI arguments in the daemon startup log only.
- * Spawn still receives the original arguments unchanged.
- */
-export function redactDaemonArgsForLogging(args: readonly string[]): string[] {
-  const headersFlag = /^--ws-?headers$/i;
-  const endpointFlag = /^--(?:ws-?endpoint|browser-?url)$/i;
-  return args.map((arg, index) => {
-    const previous = args[index - 1] ?? '';
-    if (headersFlag.test(previous)) {
-      return '[REDACTED]';
-    }
-    if (endpointFlag.test(previous)) {
-      return redactUrlForLogging(arg);
-    }
-    const equalsAt = arg.indexOf('=');
-    if (equalsAt === -1) {
-      return arg;
-    }
-    const flag = arg.slice(0, equalsAt);
-    const value = arg.slice(equalsAt + 1);
-    if (headersFlag.test(flag)) {
-      return `${flag}=[REDACTED]`;
-    }
-    if (endpointFlag.test(flag)) {
-      return `${flag}=${redactUrlForLogging(value)}`;
-    }
-    return arg;
-  });
 }
 
 export const logger: Logger = (...args: unknown[]) => {

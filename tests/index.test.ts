@@ -5,6 +5,7 @@
 import {Client, type ClientCapabilities} from '@modelcontextprotocol/client';
 import {StdioClientTransport} from '@modelcontextprotocol/client/stdio';
 import assert from 'node:assert';
+import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {describe, it} from 'node:test';
@@ -90,6 +91,23 @@ describe('e2e', {concurrency: true}, () => {
       }
     }
   }
+
+  async function createPage(client: Client): Promise<number> {
+    const result = await client.callTool({
+      name: 'new_page',
+      arguments: {url: 'about:blank'},
+    });
+    assert.strictEqual(
+      result.isError,
+      undefined,
+      JSON.stringify(result.content),
+    );
+    const page = result.structuredContent?.createdPage;
+    assert.ok(page && typeof page === 'object' && 'id' in page);
+    assert.ok(typeof page.id === 'number');
+    return page.id;
+  }
+
   it('connects and negotiates 2026-07-28 era', async () => {
     await withClient(
       async client => {
@@ -232,6 +250,131 @@ describe('e2e', {concurrency: true}, () => {
         assert.ok(getHeapSnapshotSummary);
       },
       ['--memoryDebugging'],
+    );
+  });
+
+  it('evaluates inline and local JavaScript through server MCP with explicit roots', async () => {
+    using directory = createTempDir('evaluate-script-server-');
+    const sourcePath = path.join(directory.path, 'script.js');
+    const outputPath = path.join(directory.path, 'result.json');
+    await fs.writeFile(
+      sourcePath,
+      'document.title = "Local script"; document.title',
+      'utf8',
+    );
+
+    await withClient(
+      async client => {
+        const pageId = await createPage(client);
+        const inline = await client.callTool({
+          name: 'evaluate_script',
+          arguments: {pageId, function: '() => 6 * 7'},
+        });
+        assert.strictEqual(
+          inline.isError,
+          undefined,
+          JSON.stringify(inline.content),
+        );
+        assert.match(JSON.stringify(inline.content), /\b42\b/);
+
+        for (const source of [sourcePath, pathToFileURL(sourcePath).href]) {
+          const result = await client.callTool({
+            name: 'evaluate_script',
+            arguments: {
+              pageId,
+              sourcePath: source,
+              format: 'script',
+              filePath: outputPath,
+            },
+          });
+          assert.strictEqual(
+            result.isError,
+            undefined,
+            JSON.stringify(result.content),
+          );
+          assert.strictEqual(
+            JSON.parse(await fs.readFile(outputPath, 'utf8')),
+            'Local script',
+          );
+        }
+      },
+      [`--filesystemRoot=${directory.path}`, '--experimentalStructuredContent'],
+    );
+  });
+
+  it('records and reads a custom performance track through server MCP', async () => {
+    await withClient(
+      async client => {
+        const pageId = await createPage(client);
+
+        for (const request of [
+          {name: 'emulate', arguments: {pageId, cpuThrottlingRate: 2}},
+          {
+            name: 'performance_start_trace',
+            arguments: {pageId, reload: false, autoStop: false},
+          },
+          {
+            name: 'evaluate_script',
+            arguments: {
+              pageId,
+              function: `() => {
+                performance.mark('server-start');
+                performance.measure('Server render', {
+                  start: 'server-start',
+                  detail: {
+                    devtools: {
+                      dataType: 'track-entry',
+                      track: 'Server Runtime',
+                      trackGroup: 'Server',
+                    },
+                  },
+                });
+              }`,
+            },
+          },
+        ]) {
+          const result = await client.callTool(request);
+          assert.strictEqual(
+            result.isError,
+            undefined,
+            JSON.stringify(result.content),
+          );
+        }
+        const stopped = await client.callTool({
+          name: 'performance_stop_trace',
+          arguments: {pageId},
+        });
+        assert.strictEqual(
+          stopped.isError,
+          undefined,
+          JSON.stringify(stopped.content),
+        );
+        assert.match(
+          JSON.stringify(stopped.content),
+          /The performance trace has been stopped\./,
+        );
+        assert.match(JSON.stringify(stopped.content), /CPU throttling: 2x/);
+
+        const customTrack = await client.callTool({
+          name: 'performance_analyze_custom_track',
+          arguments: {
+            pageId,
+            trackName: 'Server Runtime',
+            trackGroup: 'Server',
+          },
+        });
+        assert.strictEqual(
+          customTrack.isError,
+          undefined,
+          JSON.stringify(customTrack.content),
+        );
+        assert.match(JSON.stringify(customTrack.content), /Server render/);
+        assert.match(
+          JSON.stringify(customTrack.content),
+          /Track: Server Runtime/,
+        );
+      },
+      ['--performanceCrux=false', '--experimentalStructuredContent'],
     );
   });
 

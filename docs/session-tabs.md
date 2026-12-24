@@ -224,7 +224,7 @@ manage_page_ownership {"pageId":3,"action":"cancel"}
 Предложение действует 10 минут. Новый offer заменяет предыдущий; cancel, release
 и close аннулируют его. Повторный accept, истёкший/заменённый токен, другой target
 или browser и передача себе возвращают `TRANSFER_INVALID`. В реестре сохраняются
-только хеши токенов; обычные списки, ошибки, debug-логи tool/daemon и telemetry
+только хеши токенов; обычные списки, ошибки, debug-логи tools и telemetry
 токенов не содержат. Явные ответы info/offer содержат секреты — их не публикуйте.
 
 ## Отказы и границы
@@ -297,7 +297,7 @@ identity: перезапуск не даёт основания автомати
 касается target/session locks и close-gate; застрявший close-gate блокирует close
 для всего этого browser UUID. Автоматического retry cleanup в этой версии нет.
 
-Ручная уборка — отдельная операция оператора: остановить участвующие MCP/daemon
+Ручная уборка — отдельная операция оператора: остановить участвующие MCP
 процессы, проверить нужные browserId/targetId и живые вкладки, сделать резервную
 копию store и удалить только проверенные устаревшие записи/namespace или аварийный
 lock/gate. Пути хешированы: сопоставлять их нужно с JSON metadata, не угадывать по
@@ -332,9 +332,9 @@ Guard привязан к сессии, публичный ID не являет�
 Точки интеграции: `src/index.ts`, `src/McpContext.ts`,
 `src/McpPage.ts`, `src/McpResponse.ts`, `src/tools/pages.ts`, `src/tools/ToolDefinition.ts`,
 `src/ToolHandler.ts`, `src/BrowserManager.ts`, `src/BrowserTargetSnapshot.ts`, `src/config/mcp-options.ts`,
-`src/daemon/{client,daemon}.ts`, `src/telemetry/transformation.ts`,
+`src/telemetry/transformation.ts`,
 `src/TabOwnershipContext.ts`, `src/ownership/TabRegistry.ts`,
 `src/network/{NetworkOverrides,PageNetworkOverrides}.ts`, `tests/mocks.ts`,
-`tests/utils.ts`, профильные тесты/snapshots и `README.md`. Generated CLI/tool docs
+`tests/utils.ts`, профильные тесты/snapshots и `README.md`. Generated MCP-справочники
 и metrics обновляются через `npm run gen` в CI; готовый plugin server собирается и
 устанавливается отдельным согласованным этапом.

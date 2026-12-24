@@ -65,11 +65,11 @@ async function startupFixture(t, options = {}) {
   return {run, system, commands, locks, files, service, get acquired() {return acquired;}, kicks: () => commands.filter(([, args]) => args[0] === 'kickstart'), start: async () => {ready = true; await service.start();}};
 }
 
-test('native route is exact and excludes CLI, daemon, ws and other endpoints', () => {
+test('native route is exact and excludes Doctor, probe, ws and other endpoints', () => {
   const options = {platform: 'darwin', marker: 'omp-stdio', browserUrl: 'http://127.0.0.1:9333'};
   assert.equal(isNativeAgentChrome(options), true);
   assert.equal(isNativeAgentChrome({...options, browserUrl: options.browserUrl + '/'}), true);
-  for (const change of [{platform: 'linux'}, {marker: undefined}, {viaCli: true}, {daemon: true}, {wsEndpoint: 'ws://127.0.0.1:9333/private'}, {autoConnect: true}, ...['http://localhost:9333', 'http://127.0.0.1:9334', 'http://127.0.0.1:9333/?x', 'http://127.0.0.1:9333/other'].map(browserUrl => ({browserUrl}))]) {
+  for (const change of [{platform: 'linux'}, {marker: undefined}, {marker: 'doctor'}, {marker: 'probe'}, {wsEndpoint: 'ws://127.0.0.1:9333/private'}, {autoConnect: true}, ...['http://localhost:9333', 'http://127.0.0.1:9334', 'http://127.0.0.1:9333/?x', 'http://127.0.0.1:9333/other'].map(browserUrl => ({browserUrl}))]) {
     assert.equal(isNativeAgentChrome({...options, ...change}), false);
   }
 });

@@ -15,7 +15,6 @@ import {parseDurationMs} from '../utils/duration.js';
 import {getBrowserOptions, type BrowserArguments} from './browser-options.js';
 import {
   getCategoryOptions,
-  getCategoryOptionsForViaCli,
   type CategoryArguments,
   type McpOption,
   type McpOptionsFor,
@@ -59,7 +58,6 @@ export interface McpArguments
   clearcutForceFlushIntervalMs?: number;
   clearcutIncludePidHeader: boolean;
   slim: boolean;
-  viaCli: boolean;
   idleTimeout?: string;
   redactNetworkHeaders: boolean;
   allowUnrestrictedPaths: boolean;
@@ -301,17 +299,10 @@ export const mcpOptions: McpOptions = {
       'Exposes a "slim" set of 4 tools: explicit new_page, navigation, script execution and screenshots. New pages are owned by the caller.',
     reloadable: true,
   },
-  viaCli: {
-    type: 'boolean',
-    default: false,
-    describe:
-      'Set by Chrome DevTools CLI if the MCP server is started via the CLI client (this arg exists for usage stats)',
-    hidden: true,
-  },
   idleTimeout: {
     type: 'string',
     describe:
-      'Close or disconnect an idle browser after this duration without a tool call, as an integer followed by s, m or h, for example `90s`, `30m` or `2h` (at most 596h). Closes a launched browser (closing all open pages), or disconnects when using `--browserUrl`, `--wsEndpoint` or `--autoConnect` while leaving that browser open; the next tool call relaunches or reconnects automatically. In the `chrome-devtools` CLI, the background daemon also exits shortly afterwards. Disabled by default.',
+      'Close or disconnect an idle browser after this duration without a tool call, as an integer followed by s, m or h, for example `90s`, `30m` or `2h` (at most 596h). Closes a launched browser (closing all open pages), or disconnects when using `--browserUrl`, `--wsEndpoint` or `--autoConnect` while leaving that browser open; the next tool call relaunches or reconnects automatically. Disabled by default.',
     coerce: (value: string | undefined): string | undefined => {
       if (value === undefined) {
         return;
@@ -365,50 +356,6 @@ export const mcpOptions: McpOptions = {
       'Watch the config file for changes and apply them without restarting. Tools (except --categoryExtensions) are enabled, disabled and updated on the fly; options used to launch or connect to the browser still require a restart.',
   },
 };
-
-export const mcpOptionsForViaCli: McpOptions = {
-  ...mcpOptions,
-  ...getCategoryOptionsForViaCli(),
-  headless: {
-    ...mcpOptions.headless,
-    default: true,
-  },
-  memoryDebugging: {
-    ...mcpOptions.memoryDebugging,
-    default: true,
-  },
-  experimentalStructuredContent: {
-    ...mcpOptions.experimentalStructuredContent,
-    default: true,
-  },
-  isolated: {
-    ...mcpOptions.isolated,
-    description:
-      'If specified, creates a temporary user-data-dir that is automatically cleaned up after the browser is closed. Defaults to true unless userDataDir is provided.',
-    defaultDescription:
-      'true unless userDataDir, autoConnect, browserUrl or wsEndpoint is set',
-  },
-};
-
-export function getCliOptions(): Partial<
-  Record<keyof McpOptions, YargsOptions>
-> {
-  const options: Partial<Record<keyof McpOptions, YargsOptions>> =
-    withoutDefaults(mcpOptionsForViaCli);
-
-  // Missing CLI serialization.
-  delete options.viewport;
-
-  // The CLI is generated for the full mode with pageId routing, not slim mode.
-  delete options.slim;
-  delete options.pageIdRouting;
-
-  // Change the defaults for the CLI.
-  delete options.experimentalStructuredContent;
-  delete options.experimentalInteropTools;
-
-  return options;
-}
 
 export const CLI_EXAMPLES: Array<[string, string]> = [
   [

@@ -2,9 +2,18 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import assert from 'node:assert';
 import fs from 'node:fs';
 import path from 'node:path';
 import {describe, it} from 'node:test';
+
+import {zod} from '../src/third_party/index.js';
+
+describe('light third-party bundle', () => {
+  it('does not re-export unused zod locales', () => {
+    assert.strictEqual('locales' in zod, false);
+  });
+});
 
 describe('THIRD_PARTY_NOTICES', () => {
   it('matches snapshot', t => {

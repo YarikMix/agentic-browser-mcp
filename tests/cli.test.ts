@@ -12,24 +12,15 @@ import {describe, it} from 'node:test';
 import sinon from 'sinon';
 
 import {DEFAULT_MAX_NAVIGATION_SAVED} from '../src/collectors/constants.js';
-import {
-  buildCommand,
-  getCommandArgSpec,
-  registerCommandArgs,
-  shieldLiteralArgs,
-} from '../src/config/cli-commands.js';
-import {commands} from '../src/config/cli-options.js';
 import {ConfigLocator} from '../src/config/ConfigLocator.js';
 import {ConfigParser} from '../src/config/ConfigParser.js';
 import {
-  getCliOptions,
   mcpOptions,
   DEFAULT_FILESYSTEM_ROOT,
   MAX_NAVIGATION_SAVED_LIMIT,
 } from '../src/config/mcp-options.js';
 import {puppeteerOptions} from '../src/config/puppeteer-options.js';
 import {computeFlagUsage} from '../src/telemetry/flagUtils.js';
-import {yargs} from '../src/third_party/cli.js';
 
 import {createTempFile} from './utils.js';
 
@@ -88,7 +79,6 @@ describe('cli args parsing', () => {
     clearcutIncludePidHeader: false,
     screenshotFormat: 'png',
     slim: false,
-    viaCli: false,
     devtoolsComments: true,
     watchConfig: false,
   };
@@ -101,19 +91,17 @@ describe('cli args parsing', () => {
     });
   });
 
-  it('parses with viaCli args', async () => {
-    const args = parseConfig(['--viaCli']);
-    assert.strictEqual(args.allowUnrestrictedPaths, true);
-    assert.strictEqual(args.headless, true);
-    assert.strictEqual(args.isolated, true);
-    assert.strictEqual(args.memoryDebugging, true);
-    assert.strictEqual(args.categoryExtensions, true);
-    assert.strictEqual(args.categoryPwa, undefined);
-    assert.strictEqual(args.categoryWebauthn, true);
-    assert.strictEqual(args.categoryExperimentalWebmcp, true);
-    assert.strictEqual(args.categoryExperimentalThirdParty, true);
-    assert.strictEqual(args.experimentalStructuredContent, true);
-    assert.strictEqual(args.viaCli, true);
+  for (const flag of ['--viaCli', '--via-cli', '--no-via-cli', '--daemon']) {
+    it(`rejects the removed client startup flag: ${flag}`, () => {
+      assert.throws(() => parseConfig([flag]), /Unknown arguments?: /);
+    });
+  }
+
+  it('rejects the removed client mode in a config file', () => {
+    assert.throws(
+      () => ConfigParser.parseConfigFile('config.json', '{"viaCli":true}'),
+      /Unknown arguments?: .*viaCli/,
+    );
   });
 
   it('parses with browser url', async () => {
@@ -125,6 +113,7 @@ describe('cli args parsing', () => {
   });
 
   for (const argv of [
+    ['--unrecognized'],
     ['--browserURL', 'private-option-value'],
     ['--unrecognized=private-option-value'],
     ['--no-unrecognized', 'private-option-value'],
@@ -376,24 +365,6 @@ describe('cli args parsing', () => {
       assert.strictEqual(args.allowUnrestrictedPaths, true);
     });
 
-    it('accepts an explicit unrestricted flag in CLI mode', async () => {
-      const args = parseConfig(['--viaCli', '--allow-unrestricted-paths']);
-      assert.strictEqual(args.allowUnrestrictedPaths, true);
-      assert.strictEqual(args.filesystemRoot, undefined);
-    });
-
-    it('rejects unrestricted paths with a CLI workspace', async () => {
-      assert.throws(
-        () =>
-          parseConfig([
-            '--viaCli',
-            '--allow-unrestricted-paths',
-            '--workspace=/tmp/one',
-          ]),
-        /Arguments allowUnrestrictedPaths and filesystemRoot are mutually exclusive/,
-      );
-    });
-
     it('rejects unrestricted paths with a direct filesystem root', async () => {
       assert.throws(
         () =>
@@ -405,19 +376,14 @@ describe('cli args parsing', () => {
       );
     });
 
-    it('rejects a config unrestricted flag with a CLI workspace', async () => {
+    it('rejects a config unrestricted flag with an explicit workspace', async () => {
       using testConfig = createTempFile(
         JSON.stringify({allowUnrestrictedPaths: true}),
         'cd4a.test.config.unrestricted-workspace.json',
       );
       assert.throws(
         () =>
-          parseConfig([
-            '--viaCli',
-            '--config',
-            testConfig.path,
-            '--workspace=/tmp/one',
-          ]),
+          parseConfig(['--config', testConfig.path, '--workspace=/tmp/one']),
         /Arguments allowUnrestrictedPaths and filesystemRoot are mutually exclusive/,
       );
     });
@@ -453,19 +419,7 @@ describe('cli args parsing', () => {
       assert.deepStrictEqual(args.filesystemRoot, ['/tmp/one']);
     });
 
-    it('lets an explicit workspace override the CLI unrestricted default', async () => {
-      const args = parseConfig(['--viaCli', '--workspace=/tmp/one']);
-      assert.strictEqual(args.allowUnrestrictedPaths, false);
-      assert.deepStrictEqual(args.filesystemRoot, ['/tmp/one']);
-    });
-
-    it('keeps the CLI unrestricted default when no workspace is set', async () => {
-      const args = parseConfig(['--viaCli']);
-      assert.strictEqual(args.allowUnrestrictedPaths, true);
-      assert.strictEqual(args.filesystemRoot, undefined);
-    });
-
-    it('uses yargs default identity to detect an unset CLI workspace', async () => {
+    it('retains the default filesystem root when no explicit root is set', async () => {
       const args = parseConfig([]);
       assert.strictEqual(args.filesystemRoot, DEFAULT_FILESYSTEM_ROOT);
     });
@@ -983,31 +937,20 @@ describe('cli args parsing', () => {
     assert.deepStrictEqual(args.viewport, {width: 800, height: 600});
   });
 
-  it('resolves relative config path and respects config with viaCli', async () => {
+  it('resolves relative server config paths and respects explicit values', async () => {
     using testConfig = createTempFile(
       JSON.stringify({
         userDataDir: '/tmp/custom-profile',
         headless: false,
       }),
-      'cd4a.test.config.viacli.json',
+      'cd4a.test.config.relative.json',
     );
     const relativePath = path.relative(process.cwd(), testConfig.path);
-    const args = parseConfig(['--viaCli', '--config', relativePath]);
+    const args = parseConfig(['--config', relativePath]);
     assert.strictEqual(args.config, testConfig.path);
     assert.strictEqual(args.userDataDir, '/tmp/custom-profile');
     assert.strictEqual(args.isolated, false);
     assert.strictEqual(args.headless, false);
-  });
-
-  it('respects isolated=false in config with viaCli', async () => {
-    using testConfig = createTempFile(
-      JSON.stringify({
-        isolated: false,
-      }),
-      'cd4a.test.config.viacli-isolated.json',
-    );
-    const args = parseConfig(['--viaCli', '--config', testConfig.path]);
-    assert.strictEqual(args.isolated, false);
   });
 
   it('parses config should not allow no prefix', async () => {
@@ -1083,75 +1026,6 @@ describe('cli args parsing', () => {
     );
     const args = parseConfig(['--config', testConfig.path], {CI: 'true'});
     assert.strictEqual(args.usageStatistics, false);
-  });
-
-  it('lets explicit cli flags override viaCli dynamic defaults', async () => {
-    const args = parseConfig(['--viaCli', '--no-headless']);
-    assert.strictEqual(args.headless, false);
-  });
-
-  describe('viaCli defaults', () => {
-    for (const flag of ['--viaCli=true', '--via-cli=true']) {
-      it(`applies viaCli defaults for ${flag}`, async () => {
-        const args = parseConfig([flag]);
-        assert.strictEqual(args.viaCli, true);
-        assert.strictEqual(args.headless, true);
-        assert.strictEqual(args.isolated, true);
-        assert.strictEqual(args.memoryDebugging, true);
-      });
-    }
-
-    it('does not apply viaCli defaults for --viaCli false', async () => {
-      const args = parseConfig(['--viaCli', 'false']);
-      assert.strictEqual(args.viaCli, false);
-      assert.strictEqual(args.headless, false);
-      assert.strictEqual(args.isolated, false);
-      assert.strictEqual(args.memoryDebugging, false);
-    });
-
-    it('applies viaCli defaults when viaCli is set in the config file', async () => {
-      using testConfig = createTempFile(
-        JSON.stringify({viaCli: true}),
-        'cd4a.test.config.via-cli.json',
-      );
-      const args = parseConfig(['--config', testConfig.path]);
-      assert.strictEqual(args.viaCli, true);
-      assert.strictEqual(args.headless, true);
-      assert.strictEqual(args.isolated, true);
-    });
-
-    it('lets cli viaCli=false override config viaCli', async () => {
-      using testConfig = createTempFile(
-        JSON.stringify({viaCli: true}),
-        'cd4a.test.config.via-cli-override.json',
-      );
-      const args = parseConfig(['--config', testConfig.path, '--viaCli=false']);
-      assert.strictEqual(args.viaCli, false);
-      assert.strictEqual(args.headless, false);
-      assert.strictEqual(args.isolated, false);
-    });
-
-    for (const connectArgs of [
-      ['--auto-connect'],
-      ['--browserUrl', 'http://localhost:9222'],
-      ['--wsEndpoint', 'ws://localhost:9222'],
-      ['--user-data-dir', '/tmp/chrome-profile'],
-    ]) {
-      it(`does not default to isolated with ${connectArgs[0]}`, async () => {
-        const args = parseConfig(['--viaCli', ...connectArgs]);
-        assert.strictEqual(args.isolated, false);
-      });
-    }
-
-    it('does not default to isolated with autoConnect from the config file', async () => {
-      using testConfig = createTempFile(
-        JSON.stringify({autoConnect: true}),
-        'cd4a.test.config.via-cli-auto-connect.json',
-      );
-      const args = parseConfig(['--viaCli', '--config', testConfig.path]);
-      assert.strictEqual(args.autoConnect, true);
-      assert.strictEqual(args.isolated, false);
-    });
   });
 
   it('parses devtools-comments flag', async () => {
@@ -1426,50 +1300,6 @@ describe('cli args parsing', () => {
         assertScriptName(help, 'npx chrome-devtools-mcp@latest');
       });
     }
-  });
-
-  it('clears default values and populates defaultDescription in getCliOptions', () => {
-    const cliOptions = getCliOptions();
-
-    assert.strictEqual(cliOptions.viewport, undefined);
-    assert.strictEqual(cliOptions.slim, undefined);
-    assert.strictEqual(cliOptions.experimentalStructuredContent, undefined);
-    assert.strictEqual(cliOptions.experimentalInteropTools, undefined);
-
-    for (const [key, option] of Object.entries(cliOptions)) {
-      assert.strictEqual(
-        option && 'default' in option,
-        false,
-        `Expected 'default' property for ${key} to be omitted`,
-      );
-    }
-
-    assert.strictEqual(cliOptions.headless?.defaultDescription, 'true');
-    assert.strictEqual(cliOptions.memoryDebugging?.defaultDescription, 'true');
-    assert.strictEqual(
-      cliOptions.filesystemRoot?.defaultDescription,
-      'OS temp directory',
-    );
-    assert.strictEqual(
-      cliOptions.isolated?.defaultDescription,
-      'true unless userDataDir, autoConnect, browserUrl or wsEndpoint is set',
-    );
-    assert.strictEqual(
-      cliOptions.categoryExtensions?.defaultDescription,
-      'true',
-    );
-    assert.strictEqual(cliOptions.categoryPwa?.defaultDescription, undefined);
-    assert.strictEqual(cliOptions.categoryWebauthn?.defaultDescription, 'true');
-    assert.strictEqual(
-      cliOptions.categoryExperimentalWebmcp?.defaultDescription,
-      'true',
-    );
-    assert.strictEqual(
-      cliOptions.categoryExperimentalThirdParty?.defaultDescription,
-      'true',
-    );
-    assert.strictEqual(mcpOptions.idleTimeout.hidden, undefined);
-    assert.strictEqual(cliOptions.idleTimeout?.hidden, undefined);
   });
 
   describe('mutual exclusivity', () => {
@@ -1747,37 +1577,6 @@ describe('cli args parsing', () => {
         assert.strictEqual(args.channel, undefined);
       });
     }
-
-    for (const connectArgs of [
-      ['--browserUrl', 'http://localhost:9222'],
-      ['--wsEndpoint', 'ws://localhost:9222'],
-      ['--auto-connect'],
-    ]) {
-      it(`allows viaCli with ${connectArgs[0]} and enables all categories except PWA`, async () => {
-        const args = parseConfig(['--viaCli', ...connectArgs]);
-        assert.strictEqual(args.categoryExtensions, true);
-        assert.strictEqual(args.categoryPwa, undefined);
-        assert.strictEqual(args.categoryWebauthn, true);
-        assert.strictEqual(args.categoryExperimentalWebmcp, true);
-        assert.strictEqual(args.categoryExperimentalThirdParty, true);
-        assert.strictEqual(args.isolated, false);
-      });
-    }
-
-    it('lets an explicit category flag disable its category in viaCli', async () => {
-      const args = parseConfig(['--viaCli', '--categoryWebauthn=false']);
-      assert.strictEqual(args.categoryWebauthn, false);
-    });
-
-    it('allows explicit categoryExtensions with browserUrl in viaCli', async () => {
-      const args = parseConfig([
-        '--viaCli',
-        '--category-extensions',
-        '--browserUrl',
-        'http://localhost:9222',
-      ]);
-      assert.strictEqual(args.categoryExtensions, true);
-    });
   });
 
   describe('dataFormat', () => {
@@ -1786,469 +1585,6 @@ describe('cli args parsing', () => {
       assert.strictEqual(args.experimentalToonFormat, true);
       assert.strictEqual(args.experimentalDataFormat, undefined);
     });
-  });
-});
-
-describe('cli command strings', () => {
-  const required = {description: '', required: true, positional: true};
-  const dummyArgsVariadic = {
-    arg1: {name: 'arg1', type: 'string', ...required},
-    arrArg: {name: 'arrArg', type: 'array', minItems: 1, ...required},
-  };
-
-  const dummyArgsVariadicAllowEmpty = {
-    arg1: {name: 'arg1', type: 'string', ...required},
-    arrArg: {name: 'arrArg', type: 'array', ...required},
-  };
-
-  const dummyArgsPlain = {
-    arg1: {name: 'arg1', type: 'string', ...required},
-    arg2: {name: 'arg2', type: 'string', ...required},
-  };
-
-  const dummyArgsOptional = {
-    arg1: {name: 'arg1', type: 'string', ...required},
-    optArg: {
-      name: 'optArg',
-      type: 'boolean',
-      description: '',
-      required: false,
-      positional: false,
-    },
-  };
-
-  it('renders a required array arg with minItems > 0 as a required variadic positional', () => {
-    const {command} = buildCommand('dummy_cmd', dummyArgsVariadic);
-    assert.strictEqual(command, 'dummy_cmd <arg1> <arrArg..>');
-  });
-
-  it('renders a required array arg without minItems as an optional variadic positional', () => {
-    const {command} = buildCommand('dummy_cmd', dummyArgsVariadicAllowEmpty);
-    assert.strictEqual(command, 'dummy_cmd <arg1> [arrArg..]');
-  });
-
-  it('renders required non-array args as plain positionals', () => {
-    const {command} = buildCommand('dummy_cmd', dummyArgsPlain);
-    assert.strictEqual(command, 'dummy_cmd <arg1> <arg2>');
-  });
-
-  it('keeps evaluate_script function as an optional positional', () => {
-    const {command, usage} = buildCommand(
-      'evaluate_script',
-      commands['evaluate_script'].args,
-    );
-    assert.strictEqual(command, 'evaluate_script [function]');
-    assert.ok(!usage.includes('[--function]'));
-    assert.ok(usage.includes('[--sourcePath]'));
-  });
-
-  it('lists optional args in the usage line, not the command', () => {
-    const {command, usage} = buildCommand('dummy_cmd', dummyArgsOptional);
-    assert.ok(!command.includes('--'));
-    assert.ok(usage.startsWith(`$0 ${command} `));
-    assert.ok(usage.includes('[--optArg]'));
-  });
-
-  it('keeps every generated command parsable by yargs', () => {
-    for (const [name, {args}] of Object.entries(commands)) {
-      const {command} = buildCommand(name, args);
-
-      // A `[--flag]` token in the command string is parsed as a positional.
-      assert.ok(
-        !command.includes('--'),
-        `${name}: optional args must not be in the command string`,
-      );
-
-      // yargs only allows a variadic positional as the last one.
-      const variadic = command.search(/\.\.[>\]]/);
-      assert.ok(
-        variadic === -1 || variadic === command.length - 3,
-        `${name}: a variadic positional must be last`,
-      );
-
-      // A required array arg the daemon receives as a string fails validation.
-      for (const [argName, arg] of Object.entries(args)) {
-        if (arg.required && arg.type === 'array') {
-          const expected =
-            (arg.minItems ?? 0) > 0 ? `<${argName}..>` : `[${argName}..]`;
-          assert.ok(
-            command.includes(expected),
-            `${name}: required array arg ${argName} must be variadic (${expected})`,
-          );
-        }
-      }
-    }
-  });
-});
-
-describe('cli command parsing', () => {
-  const mockCommands: typeof commands = {
-    allow_empty_array: {
-      description: 'Command whose required array arg allows empty arrays',
-      category: 'Test',
-      args: {
-        id: {
-          name: 'id',
-          type: 'number',
-          description: '',
-          required: true,
-          positional: true,
-        },
-        items: {
-          name: 'items',
-          type: 'array',
-          description: '',
-          required: true,
-          positional: true,
-        },
-      },
-    },
-    require_non_empty_array: {
-      description:
-        'Command whose required array arg requires at least one item',
-      category: 'Test',
-      args: {
-        id: {
-          name: 'id',
-          type: 'number',
-          description: '',
-          required: true,
-          positional: true,
-        },
-        items: {
-          name: 'items',
-          type: 'array',
-          description: '',
-          required: true,
-          positional: true,
-          minItems: 1,
-        },
-      },
-    },
-  };
-
-  function parseToolCommand(rawArgs: string[]): Record<string, unknown> {
-    const {argv: cliArgs, restore} = shieldLiteralArgs(rawArgs, commandName => {
-      const commandDef = mockCommands[commandName];
-      return commandDef ? getCommandArgSpec(commandDef.args) : undefined;
-    });
-
-    let parsedArgs: Record<string, unknown> | undefined;
-    const parser = yargs(cliArgs)
-      .locale('en')
-      .exitProcess(false)
-      .strict()
-      .fail((msg, err) => {
-        throw err ?? new Error(msg);
-      });
-
-    for (const [commandName, commandDef] of Object.entries(mockCommands)) {
-      const {command, usage} = buildCommand(commandName, commandDef.args);
-      parser.command(
-        command,
-        commandDef.description,
-        y => {
-          y.usage(usage);
-          y.option('output-format', {
-            choices: ['md', 'json'],
-            default: 'md',
-          });
-          registerCommandArgs(y, commandDef.args);
-        },
-        argv => {
-          const commandArgs: Record<string, unknown> = {};
-          for (const argName of Object.keys(commandDef.args)) {
-            if (argName in argv) {
-              commandArgs[argName] = restore(argv[argName]);
-            }
-          }
-          parsedArgs = commandArgs;
-        },
-      );
-    }
-
-    parser.parse();
-    assert.ok(parsedArgs, `Command did not match: ${rawArgs.join(' ')}`);
-    return parsedArgs;
-  }
-
-  it('parses an omitted variadic array arg without minItems as an empty array', () => {
-    assert.deepStrictEqual(parseToolCommand(['allow_empty_array', '2']), {
-      id: 2,
-      items: [],
-    });
-  });
-
-  it('parses an omitted variadic array arg as empty when followed by flags', () => {
-    assert.deepStrictEqual(
-      parseToolCommand(['allow_empty_array', '2', '--output-format', 'json']),
-      {
-        id: 2,
-        items: [],
-      },
-    );
-  });
-
-  it('parses multiple items for an optional variadic array arg', () => {
-    assert.deepStrictEqual(
-      parseToolCommand(['allow_empty_array', '2', 'first', 'second']),
-      {
-        id: 2,
-        items: ['first', 'second'],
-      },
-    );
-  });
-
-  it('rejects an omitted variadic array arg when minItems > 0', () => {
-    assert.throws(
-      () => parseToolCommand(['require_non_empty_array', '2']),
-      /Not enough non-option arguments/,
-    );
-  });
-});
-
-describe('cli literal args', () => {
-  const getSpec = (name: string) =>
-    Object.hasOwn(commands, name)
-      ? getCommandArgSpec(commands[name].args)
-      : undefined;
-
-  function shield(argv: string[]) {
-    const {argv: shielded, restore} = shieldLiteralArgs(argv, getSpec);
-    return {
-      shielded,
-      restored: shielded.map(restore),
-      literalIndexes: shielded.flatMap((t, i) => (t !== argv[i] ? [i] : [])),
-    };
-  }
-
-  it('passes regular args through unchanged', () => {
-    const input = ['fill', '1', '1_1', 'a-b', '-5', '--output-format', 'json'];
-    assert.deepStrictEqual(shield(input).shielded, input);
-  });
-
-  it('shields a lone dash', () => {
-    const {shielded, restored} = shield(['fill', '1', '1_1', '-']);
-    assert.ok(!shielded[3].startsWith('-'));
-    assert.deepStrictEqual(restored, ['fill', '1', '1_1', '-']);
-  });
-
-  it('shields unknown dash tokens in unfilled positional slots', () => {
-    for (const value of ['--weird', '-abc', '- item', '--pageId=2']) {
-      const {shielded, restored} = shield(['fill', '1', '1_1', value]);
-      assert.ok(!shielded[3].startsWith('-'), value);
-      assert.deepStrictEqual(restored, ['fill', '1', '1_1', value]);
-    }
-  });
-
-  it('shields number-like tokens that yargs does not read as numbers', () => {
-    for (const input of [
-      ['fill', '1', '1_1', '-1e5'],
-      ['fill', '1', '1_1', '-5.'],
-      ['handle_dialog', '1', 'accept', '--promptText', '-1e5'],
-    ]) {
-      const {restored, literalIndexes} = shield(input);
-      assert.deepStrictEqual(
-        literalIndexes,
-        [input.length - 1],
-        input.join(' '),
-      );
-      assert.deepStrictEqual(restored, input);
-    }
-  });
-
-  it('leaves tokens that yargs reads as negative numbers to yargs', () => {
-    const input = ['fill', '1', '1_1', '-.5'];
-    assert.deepStrictEqual(shield(input).shielded, input);
-  });
-
-  it('leaves unknown dash tokens alone once positionals are filled', () => {
-    const input = ['fill', '1', '1_1', 'x', '--pageid', '2'];
-    assert.deepStrictEqual(shield(input).shielded, input);
-  });
-
-  it('skips known options and their values', () => {
-    const input = [
-      '--sessionId',
-      'abc',
-      'click',
-      '--dblClick',
-      'true',
-      '--output-format=json',
-      '1',
-      '1_1',
-      '--help',
-    ];
-    assert.deepStrictEqual(shield(input).shielded, input);
-
-    const {restored, literalIndexes} = shield([
-      'evaluate_script',
-      '--pageId',
-      '1',
-      '--args',
-      'a',
-      'b',
-      '--weird',
-    ]);
-    assert.deepStrictEqual(literalIndexes, [6]);
-    assert.strictEqual(restored[6], '--weird');
-  });
-
-  it('shields dash tokens that follow a free-form string option', () => {
-    for (const input of [
-      ['emulate', '1', '--geolocation', '-33.86,151.2'],
-      ['query_heapsnapshot_objects', 'a.heapsnapshot', '--selfSize', '-1MB'],
-      ['handle_dialog', '1', 'accept', '--promptText', '- item'],
-      ['type_text', '1', 'a', '--submitKey', '-'],
-      ['emulate', '1', '--user-agent', '--weird'],
-    ]) {
-      const {restored, literalIndexes} = shield(input);
-      assert.deepStrictEqual(
-        literalIndexes,
-        [input.length - 1],
-        input.join(' '),
-      );
-      assert.deepStrictEqual(restored, input);
-    }
-  });
-
-  it('leaves other dash tokens that follow an option to yargs', () => {
-    for (const input of [
-      // A negative number, which yargs takes as the value.
-      ['handle_dialog', '1', 'accept', '--promptText', '-5'],
-      // A known option of the command.
-      ['emulate', '1', '--geolocation', '--userAgent', 'x'],
-      // After an option that takes a number or a fixed set of choices.
-      ['emulate', '1', '--cpuThrottlingRate', '-x'],
-      ['emulate', '1', '--colorScheme', '-x'],
-    ]) {
-      assert.deepStrictEqual(shield(input).shielded, input, input.join(' '));
-    }
-  });
-
-  it('accepts kebab-case and negated forms of known options', () => {
-    const input = ['click', '1', '1_1', '--dbl-click', '--no-dblClick'];
-    assert.deepStrictEqual(shield(input).shielded, input);
-  });
-
-  it('fills a variadic positional with any dash tokens', () => {
-    const {restored, literalIndexes} = shield([
-      'upload_file',
-      '1',
-      '1_1',
-      '-',
-      '--a',
-      '-b',
-    ]);
-    assert.deepStrictEqual(literalIndexes, [3, 4, 5]);
-    assert.deepStrictEqual(restored, [
-      'upload_file',
-      '1',
-      '1_1',
-      '-',
-      '--a',
-      '-b',
-    ]);
-  });
-
-  it('shields every token after -- and drops the separator', () => {
-    const {argv, restore} = shieldLiteralArgs(
-      ['fill', '1', '--', '--weird', '- item', '--', '-abc'],
-      getSpec,
-    );
-    assert.strictEqual(argv.length, 6);
-    assert.deepStrictEqual(argv.slice(0, 2), ['fill', '1']);
-    for (const token of argv.slice(2)) {
-      assert.ok(!token.startsWith('-'), `unexpected token ${token}`);
-    }
-    assert.deepStrictEqual(argv.slice(2).map(restore), [
-      '--weird',
-      '- item',
-      '--',
-      '-abc',
-    ]);
-  });
-
-  it('does not shield unknown flags of non-tool commands', () => {
-    const input = ['start', '--weird', 'status', '-x'];
-    assert.deepStrictEqual(shield(input).shielded, input);
-  });
-
-  it('does not treat a tool-named option value after a non-tool command as a tool command', () => {
-    const input = [
-      '--sessionId',
-      'abc',
-      'start',
-      '--workspace',
-      'click',
-      '--no-javascript-evaluation',
-    ];
-    assert.deepStrictEqual(shield(input).shielded, input);
-  });
-
-  it('does not shield a lone hyphen for non-tool commands', () => {
-    const input = ['start', '--userDataDir', '-'];
-    assert.deepStrictEqual(shield(input).shielded, input);
-  });
-
-  it('does not shield tokens after -- for non-tool or missing commands', () => {
-    for (const input of [
-      ['start', '--', '--workspace', 'foo'],
-      ['--', 'start'],
-      ['--', 'click', '--no-javascript-evaluation'],
-    ]) {
-      assert.deepStrictEqual(shield(input).shielded, input, input.join(' '));
-    }
-  });
-
-  it('stops scanning when a leading lone hyphen precedes a tool name', () => {
-    const input = ['-', 'click', '--no-javascript-evaluation'];
-    assert.deepStrictEqual(shield(input).shielded, input);
-  });
-
-  it('does not shield when non-global or malformed flags precede a tool name', () => {
-    for (const input of [
-      ['--workspace', 'click', '--no-javascript-evaluation', 'start'],
-      ['--unknown', 'click', '--bar'],
-      ['--sessionId', '-abc', 'click', '1', '--weird'],
-      ['--sessionId', '-', 'click', '1', '--weird'],
-      ['--sessionId', '--', 'click', '1', '--weird'],
-      ['-sessionId', 'abc', 'click', '1', '--weird'],
-    ]) {
-      assert.deepStrictEqual(shield(input).shielded, input, input.join(' '));
-    }
-  });
-
-  it('handles negated global options and negative-number global values before a tool command', () => {
-    for (const input of [
-      ['--no-sessionId', 'click', '1', '--weird'],
-      ['--no-help', 'click', '1', '--weird'],
-      ['--sessionId', '-5', 'click', '1', '--weird'],
-    ]) {
-      const {restored, literalIndexes} = shield(input);
-      assert.deepStrictEqual(
-        literalIndexes,
-        [input.length - 1],
-        input.join(' '),
-      );
-      assert.deepStrictEqual(restored, input);
-    }
-    // `--no-help` does not consume `true`, so `true` is the command token (not a tool).
-    const negatedBoolWithValue = ['--no-help', 'true', 'click', '1', '--weird'];
-    assert.deepStrictEqual(
-      shield(negatedBoolWithValue).shielded,
-      negatedBoolWithValue,
-    );
-  });
-
-  it('restores values nested in arrays and leaves other values alone', () => {
-    const {argv, restore} = shieldLiteralArgs(
-      ['fill', '--', '-a', '-b'],
-      getSpec,
-    );
-    assert.deepStrictEqual(restore([argv[1], argv[2], 'x']), ['-a', '-b', 'x']);
-    assert.strictEqual(restore(42), 42);
-    assert.strictEqual(restore(undefined), undefined);
   });
 });
 

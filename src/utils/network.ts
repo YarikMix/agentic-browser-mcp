@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import {URLPattern} from '../third_party/cli.js';
+import {URLPattern} from '../third_party/index.js';
 
 import {redactUrlForLogging} from './logger.js';
 

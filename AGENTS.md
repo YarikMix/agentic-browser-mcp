@@ -3,8 +3,10 @@ This repository contains the native OMP browser server and its development tools
 ## Граница продукта
 
 Upstream — донор исходников, не цель совместимости. Единственный продукт —
-нативный OMP. Не восстанавливай исключённые подсистемы, навыки, npm-проверку
-обновлений или старые пути ради прежних установок без отдельного запроса.
+нативный OMP. Отдельные командный клиент, daemon и внешняя фабрика сервера удалены;
+внутренний stdio-сервер и его парсер аргументов остаются. Не восстанавливай
+исключённые подсистемы, навыки, npm-проверку обновлений или старые пути ради
+прежних установок без отдельного запроса.
 При переносе upstream проверь вызовы, динамические имена, GN, fixtures,
 состав пакета и тесты; удаляй предшественника вместе с прямыми потребителями.
 Выпуск доставляется только проверенным архивом Actions, не upstream npm.
@@ -37,18 +39,18 @@ Upstream — донор исходников, не цель совместимо
   Для GN см. [проверки в CI](docs/upstream-upgrade.md#2-проверить-исходники-в-ci).
 - При добавлении, удалении и переименовании `.ts` в `src/` или `tests/` меняй
   `BUILD.gn` целевого каталога и прямые `ts_deps` потребителей.
-  `src/config/cli-options.ts` генерируется в GN, не в исходном дереве.
+  Генерации клиентских команд и `cli-options.ts` больше нет.
 
 ## Third-party bundles
 
-- `src/third_party/index.ts` is the light bundle loaded at startup (MCP SDK,
-  zod, ajv). `src/third_party/browser.ts` is the heavy bundle (Puppeteer,
-  `@puppeteer/browsers`, DevTools frontend); it is not loaded at server startup
-  and only loads once a tool call needs it.
+- `src/third_party/index.ts` — лёгкий startup bundle: MCP SDK, zod, ajv,
+  серверный yargs и полифилл URLPattern. `src/third_party/browser.ts` — тяжёлый
+  bundle (Puppeteer, `@puppeteer/browsers`, DevTools frontend): не загружается
+  при старте сервера, только по требованию инструмента.
 - Import types from `browser.js` with `import type` anywhere.
 - Startup and tool-registration modules (`src/index.ts`,
   `src/BrowserManager.ts`, `src/processors/HeapSnapshotManager.ts`,
-  `src/ToolHandler.ts`, `src/bin/`, `src/daemon/`, `src/tools/`, `src/config/`
+  `src/ToolHandler.ts`, `src/bin/`, `src/tools/`, `src/config/`
   and `src/telemetry/`) must not import values from `browser.js`. Get them on
   demand with `await loadBrowser()` (cached), with a dynamic `import()` of the
   module that needs them, or through page and context objects. Values used when
@@ -60,7 +62,7 @@ Upstream — донор исходников, не цель совместимо
 - ESLint (`@typescript-eslint/no-restricted-imports` in the DevTools configuration)
   rejects direct value imports from `browser.js` in `src/index.ts`,
   `src/BrowserManager.ts`, `src/processors/HeapSnapshotManager.ts`,
-  `src/ToolHandler.ts`, `src/bin/`, `src/daemon/`, `src/tools/`, `src/config/`
+  `src/ToolHandler.ts`, `src/bin/`, `src/tools/`, `src/config/`
   and `src/telemetry/`, as well as value imports from `./McpContext.js` in
   `src/index.ts`.
 
@@ -147,7 +149,7 @@ verify the release artifact before installing it.
 - [ ] If Puppeteer or devtools-frontend owns the bug, fix it there first. Do
       not copy or re-implement upstream code in this repository.
 - [ ] Puppeteer internals are imported only through `src/third_party/`.
-- [ ] Server startup, CLI/daemon, tool, config and telemetry modules do not
+- [ ] Server startup, tool, config and telemetry modules do not
       import values from `src/third_party/browser.js` or reach it at startup.
 - [ ] Repeated code is one helper. Extract a helper when the same block
       appears two or more times. Prefer an existing helper or a Puppeteer
@@ -204,8 +206,8 @@ verify the release artifact before installing it.
 - [ ] A filesystem path parameter is validated with `validatePath()` even
       when the value parses as a URL. The error says what the parameter
       expects.
-- [ ] A value that crosses a process boundary (daemon IPC, CLI) is
-      serialized with `JSON.stringify` when it is not a primitive.
+- [ ] Непримитивное значение на границе MCP сериализуется штатным транспортом;
+      отдельного daemon IPC нет.
 - [ ] An identifier is issued only for items that a tool can resolve later.
 - [ ] A dedup key never collapses for items without identifying fields.
       Use a counter or skip such items.

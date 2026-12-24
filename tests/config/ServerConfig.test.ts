@@ -82,17 +82,8 @@ describe('ServerConfig', () => {
       );
     });
 
-    it('accepts idleTimeout via the CLI', () => {
-      const config = parseConfig(['--viaCli', '--idleTimeout=30m']);
-      assert.strictEqual(config.resolved.idleTimeout, '30m');
-    });
-
     it('leaves idleTimeout unset by default', () => {
       assert.strictEqual(parseConfig().resolved.idleTimeout, undefined);
-      assert.strictEqual(
-        parseConfig(['--viaCli']).resolved.idleTimeout,
-        undefined,
-      );
     });
 
     it('accepts idleTimeout in a config file', () => {
@@ -173,64 +164,14 @@ describe('ServerConfig', () => {
       });
     }
 
-    it('applies viaCli defaults when launching a browser', () => {
-      const args = ServerConfig.applyDefaults(
-        {
-          viaCli: true,
-          filesystemRoot: DEFAULT_FILESYSTEM_ROOT,
-        },
-        {env: {}},
-      );
-      assert.strictEqual(args.headless, true);
-      assert.strictEqual(args.isolated, true);
-      assert.strictEqual(args.categoryExtensions, true);
-      assert.strictEqual(args.categoryPwa, undefined);
-      assert.strictEqual(args.categoryWebauthn, true);
-      assert.strictEqual(args.categoryExperimentalWebmcp, true);
-      assert.strictEqual(args.categoryExperimentalThirdParty, true);
-      assert.strictEqual(args.allowUnrestrictedPaths, true);
-      assert.strictEqual(args.filesystemRoot, undefined);
-    });
-
-    it('keeps the default filesystem root for viaCli with explicit allowUnrestrictedPaths=false', () => {
-      const args = ServerConfig.applyDefaults(
-        {
-          viaCli: true,
-          allowUnrestrictedPaths: false,
-        },
-        {env: {}},
-      );
+    it('restricts filesystem access without widening opt-in categories', () => {
+      const args = ServerConfig.applyDefaults({}, {env: {}});
       assert.strictEqual(args.allowUnrestrictedPaths, false);
       assert.deepStrictEqual(args.filesystemRoot, DEFAULT_FILESYSTEM_ROOT);
-    });
-
-    it('does not enable isolated for viaCli with browserUrl but enables all categories except PWA', () => {
-      const args = ServerConfig.applyDefaults(
-        {
-          viaCli: true,
-          browserUrl: 'http://localhost:9222',
-        },
-        {env: {}},
-      );
-      assert.strictEqual(args.isolated, false);
-      assert.strictEqual(args.categoryExtensions, true);
-      assert.strictEqual(args.categoryPwa, undefined);
-      assert.strictEqual(args.categoryWebauthn, true);
-      assert.strictEqual(args.categoryExperimentalWebmcp, true);
-      assert.strictEqual(args.categoryExperimentalThirdParty, true);
-    });
-
-    it('locks slim=false and pageIdRouting=true for viaCli even when set in explicitArgs', () => {
-      const args = ServerConfig.applyDefaults(
-        {
-          viaCli: true,
-          slim: true,
-          pageIdRouting: false,
-        },
-        {env: {}},
-      );
-      assert.strictEqual(args.slim, false);
-      assert.strictEqual(args.pageIdRouting, true);
+      assert.strictEqual(args.categoryWebauthn, undefined);
+      assert.strictEqual(args.categoryExperimentalWebmcp, undefined);
+      assert.strictEqual(args.categoryExperimentalThirdParty, undefined);
+      assert.strictEqual(args.memoryDebugging, false);
     });
 
     it('turns off usage statistics in CI', () => {
@@ -348,19 +289,6 @@ describe('ServerConfig', () => {
       assert.strictEqual(merged.categoryExtensions, undefined);
       assert.strictEqual(merged.headless, false);
       assert.strictEqual(merged.experimentalDevtools, false);
-    });
-
-    it('keeps options derived from restart-required options', () => {
-      const previous = parseConfig(['--viaCli']);
-      const next = parseConfig([
-        '--viaCli',
-        '--browserUrl=http://127.0.0.1:9222',
-      ]);
-
-      const merged = previous.mergeReloadable(next).resolved;
-
-      assert.strictEqual(merged.categoryExtensions, true);
-      assert.strictEqual(merged.browserUrl, undefined);
     });
 
     it('preserves CLI precedence over reloaded config file values', () => {
@@ -508,14 +436,8 @@ describe('ServerConfig', () => {
     });
 
     it('ignores restart-required options whose defaults are derived from other options', () => {
-      const previous = parseConfig(['--viaCli']);
-      const next = parseConfig([
-        '--viaCli',
-        '--browserUrl=http://127.0.0.1:9222',
-      ]);
-
-      assert.strictEqual(previous.resolved.isolated, true);
-      assert.strictEqual(next.resolved.isolated, false);
+      const previous = parseConfig();
+      const next = parseConfig(['--browserUrl=http://127.0.0.1:9222']);
       assert.strictEqual(previous.resolved.channel, 'stable');
       assert.strictEqual(next.resolved.channel, undefined);
       assert.deepStrictEqual(previous.getRestartRequiredChanges(next), [

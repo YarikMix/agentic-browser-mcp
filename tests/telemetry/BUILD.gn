@@ -17,7 +17,6 @@ for_agents_test_module("telemetry") {
   ts_deps = [
     "..:helpers",
     "../../src/config",
-    "../../src/daemon:utils",
     "../../src/telemetry",
     "../../src/telemetry:types",
     "../../src/telemetry/watchdog",

@@ -429,20 +429,35 @@ describe('browser', () => {
       });
     }
 
-    for (const route of [
-      {browserUrl: 'http://127.0.0.1:9334'},
-      {browserUrl: 'http://localhost:9333'},
-      {browserUrl: 'http://127.0.0.1:9333', viaCli: true},
-      {wsEndpoint: 'ws://127.0.0.1:9333/devtools/browser/explicit'},
+    for (const {route, nativeTransport} of [
+      {
+        route: {browserUrl: 'http://127.0.0.1:9334'},
+        nativeTransport: 'omp-stdio',
+      },
+      {
+        route: {browserUrl: 'http://localhost:9333'},
+        nativeTransport: 'omp-stdio',
+      },
+      {
+        route: {wsEndpoint: 'ws://127.0.0.1:9333/devtools/browser/explicit'},
+        nativeTransport: 'omp-stdio',
+      },
+      {
+        route: {browserUrl: 'http://127.0.0.1:9333'},
+        nativeTransport: undefined,
+      },
+      {route: {browserUrl: 'http://127.0.0.1:9333'}, nativeTransport: 'doctor'},
+      {route: {browserUrl: 'http://127.0.0.1:9333'}, nativeTransport: 'probe'},
     ]) {
-      it(`preserves third-party connection route ${JSON.stringify(route)}`, async () => {
+      const marker = nativeTransport ?? 'unmarked';
+      it(`preserves the ${marker} connection route ${JSON.stringify(route)}`, async () => {
         sinon.stub(os, 'platform').returns('darwin');
         const startup = sinon
           .stub()
           .rejects(new Error('Unexpected native startup'));
         sinon.stub(puppeteer, 'connect').resolves(createMockPuppeteerBrowser());
         const manager = new BrowserManager(createMockServerConfig(route), {
-          nativeTransport: 'omp-stdio',
+          nativeTransport,
           ensureAgentChrome: startup,
         });
         await manager.ensureBrowser();

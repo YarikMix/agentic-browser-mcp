@@ -17,12 +17,7 @@ describe('createTools', () => {
     assert.strictEqual(new Set(names).size, names.length);
   });
 
-  for (const mode of [
-    {},
-    {slim: true},
-    {viaCli: true},
-    {slim: true, viaCli: true},
-  ]) {
+  for (const mode of [{}, {slim: true}]) {
     it(`never registers legacy network mocks for ${JSON.stringify(mode)}`, () => {
       const tools = createTools(createMockParsedArguments(mode));
       const names = tools.map(tool => tool.name);

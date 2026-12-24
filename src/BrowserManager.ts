@@ -181,7 +181,6 @@ export class BrowserManager {
         os.platform() !== 'darwin' ||
         args.headless ||
         args.executablePath ||
-        args.viaCli ||
         args.slim ||
         args.bringPagesToFront !== false ||
         !args.categoryNavigation ||
@@ -507,7 +506,6 @@ export class BrowserManager {
       headless,
       isolated = false,
       categoryExtensions: enableExtensions,
-      viaCli,
       viewport,
       acceptInsecureCerts,
       experimentalDevtools: devtools = false,
@@ -527,7 +525,7 @@ export class BrowserManager {
       userDataDir = path.join(
         os.homedir(),
         '.cache',
-        viaCli ? 'chrome-devtools-mcp-cli' : 'chrome-devtools-mcp',
+        'chrome-devtools-mcp',
         profileDirName,
       );
       await fs.promises.mkdir(userDataDir, {

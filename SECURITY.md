@@ -68,6 +68,10 @@ there is no startup update check to disable.
 Note that the MCP server always retains access to the OS-provided tmp directory. We treat security issues in the MCP roots implementation as low-severity issues because it is an optional configuration. To have full
 filesystem sandboxing, we recommend using OS sandbox mechanisms.
 
+There is no separate command client or unrestricted CLI default. Explicit
+`--filesystemRoot` directories and negotiated MCP roots still apply; removing
+the client does not broaden filesystem access or disable URL guardrails.
+
 ### Network guardrails
 
 Optional `--allowed-url-pattern` and `--blocked-url-pattern` arguments configure the **browser** to reject access to the identified URLs. Note that this is not a complete network sandbox and it only applies to Chrome DevTools targets while `chrome-devtools-mcp` is attached to them.

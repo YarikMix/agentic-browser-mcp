@@ -40,9 +40,6 @@
       "path": "./build/devtools-frontend/out/Default/gen/front_end/core/root/bundle-tsconfig.ref.json"
     },
     {
-      "path": "./build/devtools-frontend/out/Default/gen/for_agents/src/config/cli_options-tsconfig.ref.json"
-    },
-    {
       "path": "./build/devtools-frontend/out/Default/gen/for_agents/src/third_party/devtools/devtools-tsconfig.ref.json"
     },
     {

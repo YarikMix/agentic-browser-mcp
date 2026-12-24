@@ -135,7 +135,7 @@ sequenceDiagram
   list повторно и не включайте второй interceptor. Проверки:
   [страница, кеш и неопределённость](../tests/tools/network_override_measurements.test.ts),
   [контроллеры и cleanup](../tests/network/).
-- **Совет установить upstream.** Обе bin-точки не проверяют npm и не читают
+- **Совет установить upstream.** Серверный bin не проверяет npm и не читает
   `latest.json`; отдельного checker нет. Проверки:
   [startup/help без обновлений](../tests/e2e/lazy-startup.test.ts) и
   [отказ старому checker в архиве](../tests/verify-npm-package.test.ts).
@@ -143,6 +143,16 @@ sequenceDiagram
   [McpResponse](../tests/McpResponse.test.ts). Eval читает только явный skill-path:
   [подготовка prompt](../scripts/eval-prompt.mjs),
   [проверки](../tests/eval-prompt.test.ts).
+- **Запуск и состав сервера.** Единственный bin — `chrome-devtools-mcp`,
+  его main создаёт сервер через `McpServer.from`. Отдельный командный клиент,
+  daemon/IPC, генератор команд и внешняя фабрика удалены. Парсер профиля,
+  yargs и URLPattern находятся на лёгком startup-пути; browser bundle загружается
+  только для требующего его инструмента. Неизвестные параметры отклоняются после
+  нормализации имён, до чтения конфигурации, без значений в ошибке.
+  Проверки: [серверные аргументы](../tests/cli.test.ts),
+  [состав архива](../tests/verify-npm-package.test.ts),
+  [version/discovery](../tests/e2e/lazy-startup.test.ts),
+  [MCP и файловые корни](../tests/index.test.ts), [roots](../tests/roots.test.ts).
 - **Не та версия.** Сопоставьте [идентичность сервера](../src/serverInfo.ts),
   [упаковку](../omp/package-release.mjs) и [установщик](../marketplace/install-omp-browser.mjs).
   Проверки: [версия](../tests/serverInfo.test.ts), [установка](../omp/tests/install.test.ts),

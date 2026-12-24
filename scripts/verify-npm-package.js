@@ -24,11 +24,9 @@ function verifyPackageContents() {
       'out/Default/gen/src/buildInfo.js',
       'out/Default/gen/src/serverInfo.js',
       'out/Default/gen/src/bin/chrome-devtools-mcp.js',
-      'out/Default/gen/src/bin/chrome-devtools.js',
-      'out/Default/gen/src/config/cli-options.js',
+      'out/Default/gen/src/bin/chrome-devtools-mcp-main.js',
       'out/Default/gen/src/third_party/index.js',
       'out/Default/gen/src/third_party/browser.js',
-      'out/Default/gen/src/third_party/cli.js',
       'out/Default/gen/src/third_party/devtools-formatter-worker.js',
       'out/Default/gen/src/third_party/devtools-heap-snapshot-worker.js',
       'out/Default/gen/src/third_party/lighthouse-devtools-mcp-bundle.js',
@@ -71,6 +69,11 @@ function verifyPackageContents() {
         file.startsWith('out/Default/gen/skills/') ||
         file === 'out/Default/gen/src/bin/check-latest-version.js' ||
         file === 'out/Default/gen/src/utils/check-for-updates.js' ||
+        file === 'out/Default/gen/src/bin/chrome-devtools.js' ||
+        file === 'out/Default/gen/src/config/cli-options.js' ||
+        file === 'out/Default/gen/src/config/cli-commands.js' ||
+        file === 'out/Default/gen/src/third_party/cli.js' ||
+        file.startsWith('out/Default/gen/src/daemon/') ||
         forbiddenSuffixes.some(suffix => file.endsWith(suffix))
       ) {
         console.error(

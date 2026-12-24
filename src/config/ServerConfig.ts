@@ -4,7 +4,7 @@
 
 import {isDeepStrictEqual} from 'node:util';
 
-import {yargs} from '../third_party/cli.js';
+import {yargs} from '../third_party/index.js';
 
 import {
   CONFLICTING_ARGS,
@@ -12,9 +12,7 @@ import {
   IMPLICATIONS,
   isReloadableOption,
   mcpOptions,
-  mcpOptionsForViaCli,
   stripYargsPositionalArgs,
-  type McpOptions,
   type ParsedArguments,
 } from './mcp-options.js';
 
@@ -36,14 +34,13 @@ function copyOption<K extends keyof ParsedArguments>(
 
 function filterExplicitArgs(
   args: Partial<ParsedArguments>,
-  baseOptions: McpOptions,
 ): Partial<ParsedArguments> {
   const filtered: Partial<ParsedArguments> = {};
   for (const key of Object.keys(args)) {
     if (!isMcpOptionKey(key)) {
       continue;
     }
-    if (args[key] === undefined && 'default' in baseOptions[key]) {
+    if (args[key] === undefined && 'default' in mcpOptions[key]) {
       continue;
     }
     copyOption(filtered, args, key);
@@ -64,18 +61,17 @@ function mergeLayer(
   return merged;
 }
 
-function parseDefaultArgs(options: McpOptions): ParsedArguments {
+function parseDefaultArgs(): ParsedArguments {
   const parsed = yargs([])
     .parserConfiguration({
       'strip-aliased': true,
       'camel-case-expansion': false,
     })
-    .options(options)
+    .options(mcpOptions)
     .parseSync([]);
   return {
     ...stripYargsPositionalArgs(parsed),
-    // yargs copies array defaults, so restore the shared reference that the
-    // `viaCli` check in `applyDefaults()` compares with `===`.
+    // Сохраняем маркер каталога по умолчанию для предупреждения о roots.
     filesystemRoot: DEFAULT_FILESYSTEM_ROOT,
   };
 }
@@ -158,11 +154,7 @@ export class ServerConfig implements ReadonlyServerConfig {
     }
   }
 
-  /**
-   * Step 5: fills in defaults for everything that was not set explicitly.
-   * `viaCli` is an explicit input like any other; it selects which defaults
-   * apply.
-   */
+  /** Применяет серверные defaults к явно не заданным параметрам. */
   static applyDefaults(
     explicitArgs: Partial<ParsedArguments>,
     options?: {
@@ -171,11 +163,9 @@ export class ServerConfig implements ReadonlyServerConfig {
     },
   ): ParsedArguments {
     const env = options?.env ?? process.env;
-    const isViaCli = explicitArgs.viaCli === true;
-    const baseOptions = isViaCli ? mcpOptionsForViaCli : mcpOptions;
     const resolvedArgs: ParsedArguments = {
-      ...parseDefaultArgs(baseOptions),
-      ...filterExplicitArgs(explicitArgs, baseOptions),
+      ...parseDefaultArgs(),
+      ...filterExplicitArgs(explicitArgs),
     };
 
     // `channel` only applies when Chrome is launched by channel. Leaving it
@@ -186,29 +176,6 @@ export class ServerConfig implements ReadonlyServerConfig {
       !resolvedArgs.executablePath;
     if (!launchesByChannel && explicitArgs.channel === undefined) {
       delete resolvedArgs.channel;
-    }
-
-    if (isViaCli) {
-      resolvedArgs.slim = false;
-      resolvedArgs.pageIdRouting = true;
-      if (
-        resolvedArgs.filesystemRoot === DEFAULT_FILESYSTEM_ROOT &&
-        explicitArgs.allowUnrestrictedPaths !== false
-      ) {
-        resolvedArgs.allowUnrestrictedPaths = true;
-        resolvedArgs.filesystemRoot = undefined;
-      }
-      const connectsToExistingBrowser =
-        resolvedArgs.autoConnect ||
-        resolvedArgs.browserUrl ||
-        resolvedArgs.wsEndpoint;
-      if (
-        explicitArgs.isolated === undefined &&
-        resolvedArgs.userDataDir === undefined &&
-        !connectsToExistingBrowser
-      ) {
-        resolvedArgs.isolated = true;
-      }
     }
 
     if (env['CI'] || env['CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS']) {

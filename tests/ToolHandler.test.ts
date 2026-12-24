@@ -3041,27 +3041,6 @@ describe('ToolHandler', () => {
         : '',
       /Tool evaluate_script requires flag --javascriptEvaluation and is currently disabled/,
     );
-
-    const cliConfig = parseConfig(['--no-javascript-evaluation', '--viaCli']);
-    const cliTool = createTools(cliConfig.resolved).find(
-      t => t.name === 'evaluate_script',
-    );
-    if (!cliTool) {
-      assert.fail('evaluate_script not found');
-    }
-    const cliHandler = new ToolHandler(
-      cliTool,
-      cliConfig,
-      async () => mockContext,
-      sinon.spy(),
-    );
-    assert.strictEqual(cliHandler.disabled, false);
-    const cliResult = await cliHandler.handle({function: '() => 1'});
-    assert.strictEqual(cliResult.isError, true);
-    assert.match(
-      cliResult.content[0].type === 'text' ? cliResult.content[0].text : '',
-      /Tool evaluate_script requires flag --javascriptEvaluation and is currently disabled/,
-    );
   });
 
   it('disables slim evaluate tool when javascriptEvaluation is false', async () => {
@@ -3251,11 +3230,8 @@ describe('ToolHandler', () => {
       assert.strictEqual(createHandler('navigate', ['--slim']).disabled, false);
     });
 
-    it('disables tools from the other mode even via CLI', () => {
-      assert.strictEqual(
-        createHandler('navigate', ['--viaCli']).disabled,
-        true,
-      );
+    it('disables slim tools in the full server mode', () => {
+      assert.strictEqual(createHandler('navigate').disabled, true);
     });
   });
 

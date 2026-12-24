@@ -29,8 +29,9 @@ Do not relax grants, approval, privacy defaults or test assertions to obtain gre
 ## Development and validation
 
 Use an isolated branch/worktree; leave user profiles, installed releases and
-shared Chrome untouched. Runtime package, CLI/bin and OMP IDs stay compatible;
-the package version is `1.17.0`. No npm, registry or plugin-store publication.
+shared Chrome untouched. The runtime package, `chrome-devtools-mcp` server bin
+and OMP IDs are retained; the command client, daemon and external server factory
+are removed. The package version is `1.17.0`. No npm, registry or plugin-store publication.
 The root package is private; `npm pack` is used only to stage the CI artifact.
 
 Full sync/build/gen, GN and their component stages run in GitHub Actions on

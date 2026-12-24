@@ -4,9 +4,7 @@
 
 import os from 'node:os';
 
-// Node 22 has no global URLPattern. The CLI bundle exports Puppeteer's
-// polyfill, so this module does not need the full third-party bundle.
-import {URLPattern} from '../third_party/cli.js';
+import {URLPattern} from '../third_party/index.js';
 
 import {isTabSwitchOrigin} from './tabSwitchOrigin.js';
 

@@ -1298,12 +1298,6 @@ describe('McpServer', () => {
       sinon.assert.notCalled(warnStub);
     });
 
-    it('does not warn when started via the CLI', async () => {
-      const warnStub = await warnOnInitialized(['--viaCli']);
-
-      sinon.assert.notCalled(warnStub);
-    });
-
     it('does not warn when the client negotiates roots', async () => {
       const warnStub = await warnOnInitialized([], true);
 
@@ -1337,33 +1331,29 @@ describe('McpServer', () => {
       assert.deepStrictEqual(exposedNames, definedNames.sort());
     });
 
-    for (const mode of ['MCP', 'CLI']) {
-      it(`rejects network mocks by default in ${mode} mode`, async () => {
-        const {server, browserManager} = await createTestServer(
-          mode === 'CLI' ? ['--viaCli'] : [],
-        );
-        const names = await listServerToolNames(server);
-        assert.ok(names.includes('list_network_requests'));
-        for (const name of [
-          'add_network_override',
-          'list_network_overrides',
-          'remove_network_override',
-          'clear_network_overrides',
-        ]) {
-          assert.ok(names.includes(name));
-        }
-        for (const name of ['mock_network', 'remove_network_mock']) {
-          assert.strictEqual(names.includes(name), false);
-          const result = await server.callTool(name, {pageId: 1});
-          assert.strictEqual(result.isError, true);
-          const content = result.content[0];
-          assert.strictEqual(content.type, 'text');
-          assert.match(content.text, /not found/);
-        }
-        sinon.assert.notCalled(browserManager.ensureBrowser);
-        await server.close();
-      });
-    }
+    it('rejects network mocks by default in the server', async () => {
+      const {server, browserManager} = await createTestServer();
+      const names = await listServerToolNames(server);
+      assert.ok(names.includes('list_network_requests'));
+      for (const name of [
+        'add_network_override',
+        'list_network_overrides',
+        'remove_network_override',
+        'clear_network_overrides',
+      ]) {
+        assert.ok(names.includes(name));
+      }
+      for (const name of ['mock_network', 'remove_network_mock']) {
+        assert.strictEqual(names.includes(name), false);
+        const result = await server.callTool(name, {pageId: 1});
+        assert.strictEqual(result.isError, true);
+        const content = result.content[0];
+        assert.strictEqual(content.type, 'text');
+        assert.match(content.text, /not found/);
+      }
+      sinon.assert.notCalled(browserManager.ensureBrowser);
+      await server.close();
+    });
 
     it('has experimental third-party developer tools', async () => {
       const names = await listToolNames([

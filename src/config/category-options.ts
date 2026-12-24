@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import type {YargsOptions} from '../third_party/cli.js';
+import type {YargsOptions} from '../third_party/index.js';
 import {ToolCategory} from '../tools/categories.js';
 
 export interface McpOption extends YargsOptions {
@@ -153,22 +153,6 @@ export function getCategoryOptions(): CategoryFlags {
     options[flagName] = createOption(category);
   }
 
-  return options;
-}
-
-export function getCategoryOptionsForViaCli(): CategoryFlags {
-  const options = getCategoryOptions();
-  for (const category of getOffByDefaultCategories()) {
-    // PWA tools need a pipe connection, so they conflict with connect options.
-    if (category === ToolCategory.PWA) {
-      continue;
-    }
-    const flagName = categoryToFlagName(category);
-    options[flagName] = {
-      ...options[flagName],
-      default: true,
-    };
-  }
   return options;
 }
 
