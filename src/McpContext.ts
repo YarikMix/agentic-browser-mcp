@@ -677,17 +677,6 @@ export class McpContext implements Context, BrowserlessContext {
       );
     }
 
-    // If the client never negotiated roots and the operator has explicitly
-    // opted into unrestricted access via --allow-unrestricted-paths, restore
-    // the previous permissive behavior and skip validation.
-    if (
-      this.#roots === undefined &&
-      this.#config.resolved.allowUnrestrictedPaths
-    ) {
-      // Canonical path might not exist yet so we fallback to
-      // path.resolve(filePath). Consumers should not follow symlinks.
-      return canonicalPath || path.resolve(filePath);
-    }
     // roots() always returns at least the temp directory, even if the
     // connecting client never negotiated the optional `roots` capability.
     // Path validation must not be skipped just because no workspace roots

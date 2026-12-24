@@ -257,7 +257,6 @@ export async function withMcpContext(
     args?: string[];
     blockedUrlPattern?: string[];
     allowedUrlPattern?: string[];
-    allowUnrestrictedPaths?: boolean;
     navigationTimeout?: number;
     initialPageOwnership?: 'self' | 'unowned';
   } = {},
@@ -276,7 +275,6 @@ export async function withMcpContext(
         sourceMaps: options.sourceMaps,
         allowedUrlPattern: options.allowedUrlPattern,
         blockedUrlPattern: options.blockedUrlPattern,
-        allowUnrestrictedPaths: options.allowUnrestrictedPaths,
       }),
     });
     const response = new McpResponse(serverConfig);

@@ -62,7 +62,6 @@ describe('server identity', () => {
       await using server = await McpServer.from(
         createMockServerConfig({
           usageStatistics: false,
-          allowUnrestrictedPaths: true,
           ...(mode === 'categories disabled'
             ? {
                 categoryInput: false,

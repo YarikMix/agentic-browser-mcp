@@ -209,7 +209,7 @@ describe('McpServer', () => {
       await server.applyConfig(
         parseConfig([
           '--no-performance-crux',
-          `--workspace=${reloadedRootPath}`,
+          `--filesystemRoot=${reloadedRootPath}`,
         ]),
       );
 
@@ -677,7 +677,10 @@ describe('McpServer', () => {
 
     it('does not launch or connect a browser for browserless tools', async () => {
       const {server, browserManager} = await createTestServer(
-        ['--memoryDebugging', '--allowUnrestrictedPaths'],
+        [
+          '--memoryDebugging',
+          `--filesystemRoot=${path.resolve('tests/fixtures')}`,
+        ],
         {mockContext: false},
       );
 
@@ -1220,8 +1223,7 @@ describe('McpServer', () => {
     const tempDirectoryWarning =
       '[chrome-devtools-mcp] The connecting client did not negotiate the MCP roots ' +
       'capability. Tools that read or write local files will be restricted to the OS temp directory. ' +
-      'To restore the previous unrestricted behavior, start the server with ' +
-      '--allow-unrestricted-paths.';
+      'Configure explicit --filesystemRoot directories for additional file access.';
 
     async function warnOnInitialized(
       extraArgs: string[] = [],
@@ -1261,16 +1263,10 @@ describe('McpServer', () => {
       sinon.assert.calledOnceWithExactly(warnStub, tempDirectoryWarning);
     });
 
-    it('does not warn for an explicit workspace', async () => {
+    it('does not warn for an explicit filesystem root', async () => {
       const warnStub = await warnOnInitialized([
-        '--workspace=/tmp/explicit-workspace',
+        '--filesystemRoot=/tmp/explicit-workspace',
       ]);
-
-      sinon.assert.notCalled(warnStub);
-    });
-
-    it('does not warn when unrestricted paths are allowed', async () => {
-      const warnStub = await warnOnInitialized(['--allow-unrestricted-paths']);
 
       sinon.assert.notCalled(warnStub);
     });
@@ -1585,7 +1581,7 @@ describe('McpServer', () => {
       const rootPath = path.resolve('/tmp/reloaded-workspace');
 
       await server.applyConfig(
-        parseConfig(['--no-performance-crux', `--workspace=${rootPath}`]),
+        parseConfig(['--no-performance-crux', `--filesystemRoot=${rootPath}`]),
       );
 
       sinon.assert.calledWithExactly(context.setRoots.secondCall, [

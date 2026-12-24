@@ -11,7 +11,7 @@ import type {ParsedArguments} from './config/mcp-options.js';
 import type {ReadonlyServerConfig} from './config/ServerConfig.js';
 import type {McpContext} from './McpContext.js';
 import type {McpPage} from './McpPage.js';
-import type {McpResponse, DataFormat} from './McpResponse.js';
+import type {McpResponse} from './McpResponse.js';
 import {ClearcutLogger} from './telemetry/ClearcutLogger.js';
 import type {Browser} from './third_party/browser.js';
 import {
@@ -362,15 +362,6 @@ export class ToolHandler {
     return new ToolCallTimeoutError(message);
   }
 
-  #dataFormat(serverArgs: ParsedArguments): DataFormat {
-    // --experimentalDataFormat takes precedence over the legacy
-    // --experimentalToonFormat.
-    return (
-      serverArgs.experimentalDataFormat ??
-      (serverArgs.experimentalToonFormat ? 'toon' : 'default')
-    );
-  }
-
   /**
    * Browserless tools never establish a browser connection, so they also never
    * wait for one under TOOL_CALL_TIMEOUT_MS.
@@ -393,10 +384,7 @@ export class ToolHandler {
       response.setError(err, stage);
     }
     signal.throwIfAborted();
-    return await response.handle(
-      context,
-      this.#dataFormat(this.#config.resolved),
-    );
+    return await response.handle(context);
   }
 
   async #runBrowserTool(
@@ -428,10 +416,7 @@ export class ToolHandler {
         isCookieTool(tool) ? new Error('COOKIE_OPERATION_FAILED') : error,
         'connection',
       );
-      return await response.handle(
-        context,
-        this.#dataFormat(this.#config.resolved),
-      );
+      return await response.handle(context);
     }
     logger?.(`${tool.name} browser: resolved`);
     if (context.consumeReconnectNotice()) {
@@ -512,10 +497,7 @@ export class ToolHandler {
       signal.throwIfAborted();
       onTelemetryData(devToolsData, context.getSelectedMcpPageUrl(page));
     }
-    const result = await response.handle(
-      context,
-      this.#dataFormat(this.#config.resolved),
-    );
+    const result = await response.handle(context);
     signal.throwIfAborted();
     if (tool.name === 'list_pages' && !response.error) {
       context.confirmTabList(browser);

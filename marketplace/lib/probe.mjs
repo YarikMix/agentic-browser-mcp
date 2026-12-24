@@ -3,6 +3,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 
+import {launchEnvironment, parseLaunchOptions} from '../../omp/launch-options.mjs';
+
 import {inspectPlugin} from './release-store.mjs';
 import {resolveServerEntrypoint} from './server-entry.mjs';
 
@@ -10,15 +12,16 @@ import {resolveServerEntrypoint} from './server-entry.mjs';
 
 export async function probeStdio(root, args, timeoutMs = 30000, options = {}) {
   await resolveServerEntrypoint(root);
+  parseLaunchOptions(args, {
+    CDM_EXTRA_ARGS: options.env?.CDM_EXTRA_ARGS ?? '',
+    CDM_FILESYSTEM_ROOT: options.env?.CDM_FILESYSTEM_ROOT ?? '',
+  }, timeoutMs);
   const env = {
     ...process.env,
-    CDM_EXTRA_ARGS: '',
-    CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY: '1',
     CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS: '1',
     CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: '1',
-    ...options.env,
+    ...launchEnvironment(options.env),
   };
-  if (!options.env?.CDM_FILESYSTEM_ROOT) {delete env.CDM_FILESYSTEM_ROOT;}
   const child = spawn(options.command ?? 'sh', [
     options.launcher ?? path.join(root, 'bin/run.sh'),
     ...args,
@@ -43,10 +46,12 @@ export async function probeStdio(root, args, timeoutMs = 30000, options = {}) {
   const pending = new Map();
   const failure = new Promise((resolve, reject) => {
     failed = () => reject(new Error('Plugin stdio probe failed'));
-    timer = setTimeout(
-      () => reject(new Error('Plugin stdio probe timed out')),
-      timeoutMs,
-    );
+    if (timeoutMs !== 0) {
+      timer = setTimeout(
+        () => reject(new Error('Plugin stdio probe timed out')),
+        timeoutMs,
+      );
+    }
   });
   child.on('error', failed);
   child.on('exit', failed);

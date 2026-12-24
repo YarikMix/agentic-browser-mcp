@@ -157,6 +157,7 @@ node_script_test("devtools_for_agents_tests") {
     "../node_modules/",
     "../omp/catalog.mjs",
     "../omp/extension.mjs",
+    "../omp/launch-options.mjs",
     "../omp/package.json",
     "../omp/scenario.mjs",
     "../omp/session-pool.mjs",

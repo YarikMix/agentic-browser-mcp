@@ -972,7 +972,11 @@ describe('OMP package launcher', () => {
           'console.log(JSON.stringify(process.argv.slice(2)));',
         );
         const root = path.join(f.root, 'explicit files');
-        const args = scenario === 'argument' ? ['--filesystemRoot', root] : [];
+        const base = ['--browserUrl=http://127.0.0.1:1', '--pageIdRouting'];
+        const args = [
+          ...base,
+          ...(scenario === 'argument' ? ['--filesystemRoot', root] : []),
+        ];
         const {promise, resolve, reject} = Promise.withResolvers<string>();
         execFile(
           'sh',
@@ -989,6 +993,7 @@ describe('OMP package launcher', () => {
         );
         const result = await promise;
         assert.deepEqual(JSON.parse(result), [
+          ...base,
           '--filesystemRoot',
           scenario === 'default'
             ? path.join(f.root, `omp-browser-${process.getuid?.()}`)

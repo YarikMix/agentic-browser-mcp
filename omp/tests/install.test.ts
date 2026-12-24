@@ -29,7 +29,11 @@ import {
 import {catalogKey, publicTools, readCatalog} from '../catalog.mjs';
 import {packageRelease} from '../package-release.mjs';
 import {runScenario as sourceScenario} from '../scenario.mjs';
-import {actorOptions, readManagedProfile} from '../session-pool.mjs';
+import {
+  actorOptions,
+  readManagedProfile,
+  validateLaunchOptions,
+} from '../session-pool.mjs';
 
 import {native} from './fixtures/host.ts';
 
@@ -712,6 +716,7 @@ test('release packager stamps one server identity and SDK names without shipping
     assert.deepEqual((await fs.readdir(staged)).sort(), [
       'catalog.mjs',
       'extension.mjs',
+      'launch-options.mjs',
       'package.json',
       'scenario.mjs',
       'session-pool.mjs',
@@ -1543,6 +1548,342 @@ for (const mode of [
   });
 }
 
+for (const viaEnv of [false, true]) {
+  test(`removed and managed-only forbidden options refuse before writes (${viaEnv ? 'extra' : 'argv'})`, async () => {
+    const f = await installerFixture();
+    try {
+      const {installOmpBrowser} = await f.installer();
+      for (const option of [
+        '--workspace=/tmp/files',
+        '--allowUnrestrictedPaths=false',
+        '--allow-unrestricted-paths=0',
+        '--experimentalToonFormat=false',
+        '--experimentalDataFormat=gcf',
+        '--experimentalMemory=false',
+        '--config=false',
+        '--tabOwnershipDir=0',
+        '--tabOwnershipDir=false',
+        '--config=0',
+        '--filesystemRoot=/tmp/conflicting-root',
+        '--experimentalScreencastFps=30',
+      ]) {
+        const route = {
+          ...f.route,
+          args: [...f.route.args, ...(viaEnv ? [] : [option])],
+          env: {
+            ...f.route.env,
+            CDM_EXTRA_ARGS: `${f.route.env.CDM_EXTRA_ARGS}${viaEnv ? ` ${option}` : ''}`,
+          },
+        };
+        await fs.writeFile(
+          nativeConfig,
+          JSON.stringify({mcpServers: {'chrome-devtools': route}}),
+        );
+        const before = await snapshot(state);
+        const config = await fs.readFile(nativeConfig);
+        for (const apply of [false, true]) {
+          await assert.rejects(
+            installOmpBrowser({...f.options, apply}, f.dependencies),
+            {code: 'OMP_BROWSER_PROFILE_UNSUPPORTED'},
+            option,
+          );
+          assert.deepEqual(await snapshot(state), before);
+          assert.deepEqual(await fs.readFile(nativeConfig), config);
+          assert.deepEqual(f.links, []);
+        }
+      }
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+
+test('managed validation preserves canonical fps, dashed restrictions, zero timeout and literal profile identity', () => {
+  const args = [
+    '--browser-url=http://127.0.0.1:9333',
+    '--page-id-routing',
+    '--no-javascript-evaluation',
+    '--bring-pages-to-front=false',
+    '--performance-crux=false',
+    '--usage-statistics=false',
+    '--allowed-url-pattern=https://example.test/*',
+    '--filesystem-root',
+    '/tmp/explicit files',
+    '/tmp/second',
+    '--screencastFps=30',
+    '--filesystemRoot=/tmp/third',
+    '/tmp/fourth',
+    '--memoryDebugging=false',
+    '--category-experimentalWebmcp=false',
+    '--category-experimentalThirdParty=true',
+  ];
+  const env = {
+    CDM_EXTRA_ARGS: '--devtools-comments=false\u00a0--source-maps=false',
+  };
+  assert.deepEqual(validateLaunchOptions(args, env, 0), {
+    args,
+    env,
+    timeout: 0,
+  });
+  const withoutFps = args.filter(arg => arg !== '--screencastFps=30');
+  for (const fps of ['0', '-1', '1.5', '01', '1e1', '+1', '9007199254740992']) {
+    assert.throws(
+      () =>
+        validateLaunchOptions(
+          [...withoutFps, `--screencastFps=${fps}`],
+          env,
+          0,
+        ),
+      {code: 'BROWSER_PROFILE_UNSUPPORTED'},
+      fps,
+    );
+  }
+});
+
+test('duplicate scalars within argv, within extra and across sources refuse before writes', async () => {
+  const f = await installerFixture();
+  try {
+    const {installOmpBrowser} = await f.installer();
+    for (const [name, first, last] of [
+      ['browserUrl', 'http://127.0.0.1:1', 'http://127.0.0.1:2'],
+      ['idleTimeout', '30m', '1s'],
+      ['screencastFps', '30', '1'],
+    ]) {
+      for (const source of ['argv', 'extra', 'mixed']) {
+        const args = [f.route.args[0], '--pageIdRouting'];
+        if (name !== 'browserUrl') {
+          args.push('--browserUrl=http://127.0.0.1:1');
+        }
+        const firstOption = `--${name}=${first}`;
+        const lastOption = `--${name}=${last}`;
+        if (source !== 'extra') {
+          args.push(firstOption);
+        }
+        if (source === 'argv') {
+          args.push(lastOption);
+        }
+        let extra = lastOption;
+        if (source === 'argv') {
+          extra = '';
+        } else if (source === 'extra') {
+          extra = `${firstOption} ${lastOption}`;
+        }
+        const env = {...f.route.env, CDM_EXTRA_ARGS: extra};
+        assert.throws(() => validateLaunchOptions(args.slice(1), env), {
+          code: 'BROWSER_PROFILE_UNSUPPORTED',
+        });
+        assert.throws(() => actorOptions({command: 'sh', args, env}), {
+          code: 'BROWSER_PROFILE_UNSUPPORTED',
+        });
+        const route = {...f.route, args, env};
+        await fs.writeFile(
+          nativeConfig,
+          JSON.stringify({mcpServers: {'chrome-devtools': route}}),
+        );
+        const before = await snapshot(state);
+        const config = await fs.readFile(nativeConfig);
+        for (const apply of [false, true]) {
+          await assert.rejects(
+            installOmpBrowser({...f.options, apply}, f.dependencies),
+            {code: 'OMP_BROWSER_PROFILE_UNSUPPORTED'},
+          );
+          assert.deepEqual(await snapshot(state), before);
+          assert.deepEqual(await fs.readFile(nativeConfig), config);
+          assert.deepEqual(f.links, []);
+        }
+      }
+    }
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('managed roots reject ambiguous sources without discarding same-source roots', () => {
+  const base = ['--browserUrl=http://127.0.0.1:1', '--pageIdRouting'];
+  for (const env of [
+    {CDM_FILESYSTEM_ROOT: '/tmp/environment'},
+    {CDM_EXTRA_ARGS: '--filesystemRoot=/tmp/extra'},
+    {
+      CDM_FILESYSTEM_ROOT: '/tmp/environment',
+      CDM_EXTRA_ARGS: '--filesystemRoot=/tmp/extra',
+    },
+  ]) {
+    assert.throws(
+      () => validateLaunchOptions([...base, '--filesystemRoot=/tmp/argv'], env),
+      {code: 'BROWSER_PROFILE_UNSUPPORTED'},
+    );
+  }
+  assert.throws(
+    () =>
+      validateLaunchOptions(base, {
+        CDM_FILESYSTEM_ROOT: '/tmp/environment',
+        CDM_EXTRA_ARGS: '--filesystemRoot=/tmp/extra',
+      }),
+    {code: 'BROWSER_PROFILE_UNSUPPORTED'},
+  );
+  const args = [
+    ...base,
+    '--filesystemRoot',
+    '/tmp/one',
+    '/tmp/two',
+    '--filesystemRoot=/tmp/three',
+  ];
+  assert.deepEqual(validateLaunchOptions(args), {args, env: {}});
+});
+
+test('real launcher preserves literal roots and last extra options without an accidental temporary root', async () => {
+  const f = await installation('release', undefined, 'out/Default/gen/src');
+  try {
+    const plugin = `${f.plugin} #%`;
+    await fs.rename(f.plugin, plugin);
+    f.plugin = plugin;
+    await fs.cp(
+      path.join(workspace, 'plugins/chrome-devtools/bin/run.sh'),
+      path.join(f.plugin, 'bin/run.sh'),
+    );
+    await fs.writeFile(
+      path.join(
+        f.plugin,
+        'server/out/Default/gen/src/bin/chrome-devtools-mcp.js',
+      ),
+      'console.log(JSON.stringify({args: process.argv.slice(2), discovery: process.env.CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY}));',
+    );
+    const base = ['--browserUrl=http://127.0.0.1:1', '--pageIdRouting'];
+    const root = path.join(f.root, 'explicit files');
+    const injection = path.join(f.root, 'must-not-exist');
+    for (const entry of [
+      {
+        args: ['--filesystemRoot', root],
+        env: {},
+        roots: ['--filesystemRoot', root],
+      },
+      {
+        args: [`--filesystemRoot=${root}`],
+        env: {},
+        roots: [`--filesystemRoot=${root}`],
+      },
+      {
+        args: [
+          '--filesystemRoot',
+          root,
+          '/tmp/second',
+          '--filesystemRoot=/tmp/third',
+        ],
+        env: {},
+        roots: [
+          '--filesystemRoot',
+          root,
+          '/tmp/second',
+          '--filesystemRoot=/tmp/third',
+        ],
+      },
+      {
+        args: [],
+        env: {CDM_FILESYSTEM_ROOT: root},
+        roots: ['--filesystemRoot', root],
+      },
+      {
+        args: [],
+        env: {
+          CDM_EXTRA_ARGS:
+            '--filesystem-root=/tmp/extra\u00a0--bringPagesToFront=false',
+        },
+        roots: ['--filesystem-root=/tmp/extra', '--bringPagesToFront=false'],
+      },
+      {
+        args: [],
+        env: {
+          CDM_EXTRA_ARGS:
+            '--filesystemRoot=/tmp/one /tmp/two --filesystem-root /tmp/three',
+        },
+        roots: [
+          '--filesystemRoot=/tmp/one',
+          '/tmp/two',
+          '--filesystem-root',
+          '/tmp/three',
+        ],
+      },
+      {
+        args: [],
+        env: {},
+        roots: [
+          '--filesystemRoot',
+          path.join(f.root, `omp-browser-${process.getuid?.()}`),
+        ],
+      },
+      {
+        args: [],
+        env: {CDM_FILESYSTEM_ROOT: '/tmp/literal $HOME * --config=false'},
+        roots: ['--filesystemRoot', '/tmp/literal $HOME * --config=false'],
+      },
+    ]) {
+      const result = childProcess.spawnSync(
+        'sh',
+        [path.join(f.plugin, 'bin/run.sh'), ...base, ...entry.args],
+        {
+          env: {
+            PATH: process.env.PATH,
+            HOME: f.root,
+            TMPDIR: f.root,
+            CDM_EXTRA_ARGS: '',
+            ...entry.env,
+          },
+          encoding: 'utf8',
+          timeout: 5000,
+        },
+      );
+      assert.equal(result.status, 0, result.stderr);
+      assert.deepEqual(JSON.parse(result.stdout), {
+        args: [...base, ...entry.roots],
+        discovery: '1',
+      });
+    }
+    for (const entry of [
+      {
+        args: ['--filesystemRoot=/tmp/argv'],
+        env: {CDM_FILESYSTEM_ROOT: '/tmp/env'},
+      },
+      {
+        args: ['--filesystemRoot=/tmp/argv'],
+        env: {CDM_EXTRA_ARGS: '--filesystemRoot=/tmp/extra'},
+      },
+      {args: [], env: {CDM_EXTRA_ARGS: '--workspace=/tmp/old'}},
+      {args: ['--allowUnrestrictedPaths=false'], env: {}},
+      {args: [], env: {CDM_EXTRA_ARGS: '--tabOwnershipDir=0'}},
+      {args: ['--config=false'], env: {}},
+      {args: ['--idleTimeout=30m', '--idleTimeout=1s'], env: {}},
+      {args: [], env: {CDM_EXTRA_ARGS: '--screencastFps=30 --screencastFps=1'}},
+      {args: [], env: {CDM_EXTRA_ARGS: '--browserUrl=http://127.0.0.1:2'}},
+      {args: [], env: {CDM_EXTRA_ARGS: `$(touch ${injection})`}},
+    ]) {
+      const result = childProcess.spawnSync(
+        'sh',
+        [path.join(f.plugin, 'bin/run.sh'), ...base, ...entry.args],
+        {
+          env: {
+            PATH: process.env.PATH,
+            HOME: f.root,
+            TMPDIR: f.root,
+            CDM_EXTRA_ARGS: '',
+            ...entry.env,
+          },
+          encoding: 'utf8',
+          timeout: 5000,
+        },
+      );
+      assert.notEqual(result.status, 0);
+      assert.equal(result.stdout, '');
+      assert.doesNotMatch(
+        result.stderr,
+        /\/tmp\/old|\/tmp\/argv|must-not-exist/,
+      );
+    }
+    await assert.rejects(fs.lstat(injection), {code: 'ENOENT'});
+  } finally {
+    await f.cleanup();
+  }
+});
+
 for (const [args, extra, structured, background, added] of [
   [[], '', true, false, true],
   [
@@ -1554,7 +1895,7 @@ for (const [args, extra, structured, background, added] of [
   ],
   [['--experimentalStructuredContent=false'], '', false, false, false],
   [['--experimentalStructuredContent', 'false'], '', false, false, false],
-  [[], '--experimentalToonFormat=true', false, false, false],
+  [['--javascriptEvaluation'], 'false', true, false, true],
   [
     ['--experimentalStructuredContent=false'],
     '--experimentalStructuredContent=true --bringPagesToFront=true',
@@ -1570,13 +1911,12 @@ for (const [args, extra, structured, background, added] of [
     false,
   ],
   [
-    ['--experimentalStructuredContent=true'],
-    '--experimentalToonFormat=true',
+    ['--experimental-structured-content=true'],
+    '--experimental-structured-content=false\u00a0--bring-pages-to-front=false',
+    false,
     true,
     false,
-    false,
   ],
-  [[], '--experimentalToonFormat=false', false, false, false],
 ] as const) {
   test(`actor options respect explicit output and last extra-args value (${JSON.stringify([args, extra])})`, async () => {
     const profile = {
@@ -1603,7 +1943,11 @@ for (const [args, extra, structured, background, added] of [
     assert.deepEqual(
       options.config.args,
       added
-        ? [...profile.args, '--experimentalStructuredContent=true']
+        ? [
+            profile.args[0],
+            '--experimentalStructuredContent=true',
+            ...profile.args.slice(1),
+          ]
         : profile.args,
     );
   });
@@ -2050,8 +2394,10 @@ for (const [previousVersion, previousCommit] of [
 for (const damage of [
   'missing-catalog',
   'missing-scenario',
+  'missing-launch-options',
   'symlink-catalog',
   'symlink-scenario',
+  'symlink-launch-options',
   'browser-api',
   'missing-browser-api',
   'scenario-version',
@@ -2059,7 +2405,7 @@ for (const damage of [
   'scenario-tool',
   'scenario-namespace',
 ]) {
-  test(`new release requires both modules and rejects ${damage} without changing current`, async () => {
+  test(`new release requires runtime modules and rejects ${damage} without changing current`, async () => {
     const f = await installerFixture();
     const next = await installation('release', '1.17.0-y.1234567');
     try {
@@ -2118,7 +2464,7 @@ for (const damage of [
         const file = path.join(
           next.plugin,
           'omp',
-          damage.endsWith('catalog') ? 'catalog.mjs' : 'scenario.mjs',
+          `${damage.slice(damage.indexOf('-') + 1)}.mjs`,
         );
         const bytes = await fs.readFile(file);
         await fs.rm(file);
@@ -2473,23 +2819,29 @@ test('WebMCP opt-in preserves an option split between argv and extra args', asyn
   }
 });
 
-test('installer opt-in cannot override a WebMCP opt-out in extra arguments', async () => {
-  const f = await installerFixture();
-  try {
-    f.route.env.CDM_EXTRA_ARGS += ' --categoryExperimentalWebmcp false';
-    await fs.writeFile(
-      nativeConfig,
-      JSON.stringify({mcpServers: {'chrome-devtools': f.route}}),
-    );
-    const {installOmpBrowser} = await f.installer();
-    await assert.rejects(
-      installOmpBrowser({...f.options, enableWebMcp: true}, f.dependencies),
-      {code: 'OMP_BROWSER_PROFILE_UNSUPPORTED'},
-    );
-  } finally {
-    await f.cleanup();
-  }
-});
+for (const flag of [
+  '--categoryExperimentalWebmcp false',
+  '--category-experimentalWebmcp=false',
+  '--no-category-experimental-webmcp',
+]) {
+  test(`installer opt-in cannot override a WebMCP opt-out in extra arguments: ${flag}`, async () => {
+    const f = await installerFixture();
+    try {
+      f.route.env.CDM_EXTRA_ARGS += ` ${flag}`;
+      await fs.writeFile(
+        nativeConfig,
+        JSON.stringify({mcpServers: {'chrome-devtools': f.route}}),
+      );
+      const {installOmpBrowser} = await f.installer();
+      await assert.rejects(
+        installOmpBrowser({...f.options, enableWebMcp: true}, f.dependencies),
+        {code: 'OMP_BROWSER_PROFILE_UNSUPPORTED'},
+      );
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
 
 test('apply does not add experimental third-party category without an explicit flag', async () => {
   const f = await installerFixture();
@@ -2583,6 +2935,8 @@ for (const viaEnv of [false, true]) {
         '--categoryExperimentalWebmcp=true',
         '--devtoolsComments=false',
         '--idleTimeout=30m',
+        '--screencastFps=30',
+        '--memoryDebugging=false',
       ];
       if (viaEnv) {
         f.route.env.CDM_EXTRA_ARGS += ` ${controls.join(' ')}`;
@@ -2619,15 +2973,22 @@ for (const viaEnv of [false, true]) {
         ['--idleTimeout=2147483s'],
         ['--idleTimeout=00030m'],
       ]) {
+        const replacesIdle = controls.some(arg =>
+          arg.startsWith('--idleTimeout'),
+        );
+        const args = replacesIdle
+          ? profile.args.filter(arg => arg !== '--idleTimeout=30m')
+          : profile.args;
+        const extra = replacesIdle
+          ? profile.env.CDM_EXTRA_ARGS.replace('--idleTimeout=30m', '')
+          : profile.env.CDM_EXTRA_ARGS;
         const changed = {
           ...profile,
-          args: [...profile.args, ...(viaEnv ? [] : controls)],
+          args: [...args, ...(viaEnv ? [] : controls)],
           env: {
             ...profile.env,
             ...(viaEnv
-              ? {
-                  CDM_EXTRA_ARGS: `${profile.env.CDM_EXTRA_ARGS} ${controls.join(' ')}`,
-                }
+              ? {CDM_EXTRA_ARGS: `${extra} ${controls.join(' ')}`}
               : {}),
           },
         };
@@ -2651,14 +3012,19 @@ for (const viaEnv of [false, true]) {
         '--idleTimeout',
         '--unknownProfileFlag=true',
       ]) {
+        const replacesIdle = invalid.startsWith('--idleTimeout');
+        const args = replacesIdle
+          ? profile.args.filter(arg => arg !== '--idleTimeout=30m')
+          : profile.args;
+        const extra = replacesIdle
+          ? profile.env.CDM_EXTRA_ARGS.replace('--idleTimeout=30m', '')
+          : profile.env.CDM_EXTRA_ARGS;
         const changed = {
           ...profile,
-          args: [...profile.args, ...(viaEnv ? [] : [invalid])],
+          args: [...args, ...(viaEnv ? [] : [invalid])],
           env: {
             ...profile.env,
-            ...(viaEnv
-              ? {CDM_EXTRA_ARGS: `${profile.env.CDM_EXTRA_ARGS} ${invalid}`}
-              : {}),
+            ...(viaEnv ? {CDM_EXTRA_ARGS: `${extra} ${invalid}`} : {}),
           },
         };
         await fs.writeFile(profileFile, JSON.stringify(changed));

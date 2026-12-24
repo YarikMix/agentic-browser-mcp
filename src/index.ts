@@ -177,15 +177,13 @@ export class McpServer {
           },
         );
       } else if (
-        !this.#config.resolved.allowUnrestrictedPaths &&
-        ((this.#config.resolved.filesystemRoot ?? []).length === 0 ||
-          this.#config.resolved.filesystemRoot === DEFAULT_FILESYSTEM_ROOT)
+        (this.#config.resolved.filesystemRoot ?? []).length === 0 ||
+        this.#config.resolved.filesystemRoot === DEFAULT_FILESYSTEM_ROOT
       ) {
         console.warn(
           '[chrome-devtools-mcp] The connecting client did not negotiate the MCP roots ' +
             'capability. Tools that read or write local files will be restricted to the OS temp directory. ' +
-            'To restore the previous unrestricted behavior, start the server with ' +
-            '--allow-unrestricted-paths.',
+            'Configure explicit --filesystemRoot directories for additional file access.',
         );
       }
     };
@@ -445,9 +443,7 @@ export class McpServer {
 
   #combinedRoots(): Root[] | undefined {
     const serverArgs = this.#config.resolved;
-    const configuredRoots = (
-      serverArgs.allowUnrestrictedPaths ? [] : (serverArgs.filesystemRoot ?? [])
-    ).map(root => {
+    const configuredRoots = (serverArgs.filesystemRoot ?? []).map(root => {
       const rootPath = path.resolve(root);
       return {
         uri: pathToFileURL(rootPath).href,

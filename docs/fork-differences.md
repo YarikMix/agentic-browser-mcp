@@ -370,13 +370,14 @@ CrUX «не запрошен» отличается от «нет данных»
 упаковкой. Серверный bin не читает и не меняет upstream `latest.json`,
 не советует npm-обновление и не запускает checker. Gerrit/tag helpers,
 release-please и унаследованные навыки удалены. Semver нужен сборочному build-info,
-но не экспортируется runtime bundle. Отсутствующий компактный кодек сохраняет
-исходный cause без предложения запустить чужой сервер через npx.
+но не экспортируется runtime bundle. Компактные TOON/GCF-форматы, lazy-кодеки
+и их прямые optional/dev зависимости удалены: актуальных OMP, Doctor или probe
+потребителей нет. Штатные текстовые и structured ответы остаются без нового формата.
 Eval без параметров не читает skill; `--skill-path` читает только явный файл,
 отсутствующий файл — ошибка. Режима `--include-skill` больше нет.
 Проверки: [startup/help](../tests/e2e/lazy-startup.test.ts),
 [состав npm](../tests/verify-npm-package.test.ts),
-[кодеки](../tests/McpResponse.test.ts), [eval prompt](../tests/eval-prompt.test.ts),
+[ответы](../tests/McpResponse.test.ts), [eval prompt](../tests/eval-prompt.test.ts),
 [notices](../tests/third_party_notices.test.ts). VERSION и release identity не меняются.
 
 Отдельный `chrome-devtools`, daemon/IPC, `viaCli`, генерация клиентских команд
@@ -393,6 +394,31 @@ browser bundle не нужен для version/discovery. Исторически�
 [слои конфигурации](../tests/config/ServerConfig.test.ts),
 [roots](../tests/roots.test.ts), [MCP tools и custom track](../tests/index.test.ts).
 Verifier требует серверные bin/main и отклоняет клиентские runtime-файлы.
+
+Managed запуск разбирает args и буквальный `CDM_EXTRA_ARGS` единым
+[модулем](../omp/launch-options.mjs) для installer, actor, probe и launcher.
+Сохраняются точные args/env/timeout для ключа каталога и приоритет последнего extra,
+включая Unicode-разделители и dashed имена категорий. Явные structured=false,
+запреты, endpoint и timeout 0 не заменяются defaults. Без явного structured actor
+добавляет его перед args, не разрывая значение на границе с extra. Сценарий без
+structured отказывает до мутации. WebMCP и third party остаются независимыми opt-in.
+Корни задаёт только один источник: argv, extra либо `CDM_FILESYSTEM_ROOT`;
+несколько корней одного источника сохраняются, пути argv/env могут содержать пробелы.
+Временный корень добавляется только без явных. Удалены workspace, unrestricted bypass,
+TOON/data-format и memory aliases, короткие -u/-w/-e и старые подсказки.
+Managed профиль отказывает `--config`/`--tabOwnershipDir` даже с false/0;
+внутренний сервер по-прежнему принимает явный config. Actor и probe отключают
+config discovery и наследование посторонних CDM/third-party настроек.
+`--screencastFps` принимает каноническое положительное безопасное целое.
+Повтор скалярных browserUrl/idleTimeout/screencastFps внутри argv/extra или между
+ними отвергается до записи/старта: server coercion не поддерживает last-wins для
+этих значений. Boolean-флаги сохраняют last-wins, повторяемые URL/FS-списки — все значения.
+Пакет дополнен `omp/launch-options.mjs`, browserApi остаётся 1.
+GN runtime data включает общий модуль; внешние compact codec edges удалены.
+Проверки: [до записи и реальный launcher](../omp/tests/install.test.ts),
+[actor и формат](../omp/tests/session-pool.test.ts),
+[ранний отказ и dashed flags](../tests/cli.test.ts),
+[корни](../tests/roots.test.ts), [probe](../tests/marketplace/probe.test.ts).
 
 Сборка/sync/gen и их отдельные стадии — только CI; старый ignored output
 не является проверкой 1.17. Проверенный generated diff возвращается из CI,

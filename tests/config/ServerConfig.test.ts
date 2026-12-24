@@ -166,7 +166,6 @@ describe('ServerConfig', () => {
 
     it('restricts filesystem access without widening opt-in categories', () => {
       const args = ServerConfig.applyDefaults({}, {env: {}});
-      assert.strictEqual(args.allowUnrestrictedPaths, false);
       assert.deepStrictEqual(args.filesystemRoot, DEFAULT_FILESYSTEM_ROOT);
       assert.strictEqual(args.categoryWebauthn, undefined);
       assert.strictEqual(args.categoryExperimentalWebmcp, undefined);
@@ -328,13 +327,12 @@ describe('ServerConfig', () => {
       );
     });
 
-    it('does not conflict with default options', () => {
+    it('replaces default roots with explicit roots on reload', () => {
       const merged = parseConfig().mergeReloadable(
-        parseConfig(['--allow-unrestricted-paths']),
+        parseConfig(['--filesystemRoot=/tmp/explicit']),
       ).resolved;
 
-      assert.strictEqual(merged.allowUnrestrictedPaths, true);
-      assert.strictEqual(merged.filesystemRoot, DEFAULT_FILESYSTEM_ROOT);
+      assert.deepStrictEqual(merged.filesystemRoot, ['/tmp/explicit']);
     });
 
     it('applies env overrides when merging reloadable options', () => {

@@ -3261,18 +3261,6 @@ describe('McpContext', () => {
     });
   });
 
-  it('validatePath allows all paths if roots are undefined and allowUnrestrictedPaths is set', async () => {
-    await withMcpContext(
-      async (_response, context) => {
-        context.setRoots(undefined);
-        const targetPath = path.resolve(os.homedir(), 'anywhere.txt');
-        const resolved = await context.validatePath(targetPath);
-        assert.strictEqual(resolved, await resolveCanonicalPath(targetPath));
-      },
-      {allowUnrestrictedPaths: true},
-    );
-  });
-
   it('validatePath returns undefined if filePath is undefined', async () => {
     await withMcpContext(async (_response, context) => {
       const resolved = await context.validatePath(undefined);
@@ -3292,7 +3280,7 @@ describe('McpContext', () => {
     });
   });
 
-  it('validatePath denies paths outside tmpdir if roots are undefined and allowUnrestrictedPaths is not set', async () => {
+  it('validatePath denies paths outside tmpdir if roots are undefined', async () => {
     await withMcpContext(async (_response, context) => {
       // setRoots() never called — simulates a client that skips roots capability.
       const outsidePath = path.resolve(os.homedir(), 'anywhere.txt');
@@ -3802,22 +3790,6 @@ describe('McpContext', () => {
       await updateConfig(config, context, {performanceCrux: false});
 
       assert.strictEqual(context.isCruxEnabled(), false);
-    });
-
-    it('reads the updated allowUnrestrictedPaths setting from the shared config', async () => {
-      const config = createMockServerConfig({
-        allowUnrestrictedPaths: false,
-      });
-      const context = await createMockContext({config});
-      const outsidePath = path.resolve(os.homedir(), 'anywhere.txt');
-      await assert.rejects(context.validatePath(outsidePath), /Access denied/);
-
-      await updateConfig(config, context, {allowUnrestrictedPaths: true});
-
-      assert.strictEqual(
-        await context.validatePath(outsidePath),
-        await resolveCanonicalPath(outsidePath),
-      );
     });
 
     it('updates sourceMaps on existing pages only when changed', async () => {
