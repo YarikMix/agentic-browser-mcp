@@ -267,7 +267,8 @@ export function formatThrownError(error) {
   return cleanDiagnostic(parts.join('\nCause: '));
 }
 
-function failureDiagnostic(operation, data, stage = 'tool', response) {
+export function selectDiagnostic(data, content, defaultStage) {
+  let stage = defaultStage;
   const source = dataField(data, 'diagnostic');
   const sourceStage = dataField(source, 'stage');
   const sourceMessage = dataField(source, 'message');
@@ -285,25 +286,43 @@ function failureDiagnostic(operation, data, stage = 'tool', response) {
   if (!message && typeof errorMessage === 'string' && errorMessage.trim()) {
     message = errorMessage;
   }
-  if (!message && response?.error) {
-    const blocks = response.content;
-    if (Array.isArray(blocks)) {
-      message = blocks
-        .filter(part => part?.type === 'text' && typeof part.text === 'string')
-        .map(part => part.text)
-        .join('\n');
-    } else if (typeof blocks === 'string') {
-      message = blocks;
+  if (!message) {
+    if (typeof content === 'string' && content.trim()) {
+      message = content;
+    } else if (Array.isArray(content)) {
+      const parts = [];
+      for (let index = 0; index < content.length; index++) {
+        const part = dataField(content, index);
+        if (dataField(part, 'type') !== 'text') {
+          continue;
+        }
+        const value = dataField(part, 'text');
+        if (typeof value === 'string' && value.trim()) {
+          parts.push(value);
+        }
+      }
+      message = parts.join('\n');
     }
   }
-  const code = dataField(data, 'errorCode');
   return {
-    operation,
     stage,
     message: cleanDiagnostic(
       message ||
         'Failure reason unavailable; the call returned no error diagnostic.',
     ),
+  };
+}
+
+function failureDiagnostic(operation, data, stage = 'tool', response) {
+  const diagnostic = selectDiagnostic(
+    data,
+    response?.error ? response.content : undefined,
+    stage,
+  );
+  const code = dataField(data, 'errorCode');
+  return {
+    operation,
+    ...diagnostic,
     ...(typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(code)
       ? {code}
       : {}),

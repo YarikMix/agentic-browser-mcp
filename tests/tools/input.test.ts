@@ -2525,12 +2525,13 @@ describe('input', () => {
       });
     });
 
-    it('reports failure when the locator rejects a fill', async () => {
+    it('preserves a fill timeout without asserting noninteractivity or replaying input', async () => {
       const {page, context, response, args} = createHandlerMocks();
       const {handle, locator} = createMockElementHandle();
       page.getElementByUid.resolves(handle);
       page.pptrPage.getDefaultTimeout.returns(5000);
-      locator.fill.rejects(new TimeoutError('Timed out'));
+      const timeout = new TimeoutError('Timed out');
+      locator.fill.rejects(timeout);
 
       await assert.rejects(
         fill(args).handler(
@@ -2541,10 +2542,11 @@ describe('input', () => {
           response,
           context,
         ),
-        {
-          message:
-            'Failed to interact with the element with uid 1_1. ' +
-            'The element did not become interactive within the configured timeout.',
+        error => {
+          assert.ok(error instanceof Error);
+          assert.equal(error.cause, timeout);
+          assert.doesNotMatch(error.message, /did not become interactive/);
+          return true;
         },
       );
 
@@ -2722,7 +2724,8 @@ describe('input', () => {
       const {handle, locator} = createMockElementHandle();
       page.getElementByUid.resolves(handle);
       page.pptrPage.getDefaultTimeout.returns(5000);
-      locator.fill.rejects(new TimeoutError('Timed out'));
+      const timeout = new TimeoutError('Timed out');
+      locator.fill.rejects(timeout);
 
       await assert.rejects(
         fillForm(args).handler(
@@ -2739,10 +2742,11 @@ describe('input', () => {
           response,
           context,
         ),
-        {
-          message:
-            'Failed to interact with the element with uid 1_1. ' +
-            'The element did not become interactive within the configured timeout.',
+        error => {
+          assert.ok(error instanceof Error);
+          assert.equal(error.cause, timeout);
+          assert.doesNotMatch(error.message, /did not become interactive/);
+          return true;
         },
       );
 

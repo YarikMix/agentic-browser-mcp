@@ -215,6 +215,17 @@ CrUX «не запрошен» отличается от «нет данных»
   числовой pageId не является долговременной identity. `ownership: mine`,
   guarded close, явные adopt/offer/accept/release и last-tab guard должны работать
   между независимыми MCP. Ошибки store/locks не разрешают захват или закрытие.
+- Исключение `navigate_page` при URL/back/forward/reload — ошибка MCP, не успех
+  с пояснением. Сохраняются исходная причина, список страниц и результат обработки
+  beforeunload; временный initScript снимается. Сам обработанный диалог без
+  исключения не является отказом. Проверки: [навигация](../tests/tools/pages.test.ts)
+  и [статус MCP в обоих форматах](../tests/ToolHandler.test.ts).
+- OMP выбирает непустой `diagnostic.message`, затем непустой `errorMessage`,
+  затем текст ответа. Пробелы не скрывают причину; текст не подтверждает код
+  и не расширяет grants. Bootstrap не раскрывает приватную диагностику.
+  Проверки: [пул](../omp/tests/session-pool.test.ts),
+  [оба моста сценария](../omp/tests/scenario.test.ts) и
+  [исходные cause](../tests/utils/errorHandling.test.ts).
 - Ошибка первой навигации `new_page` не закрывает уже созданную живую вкладку:
   сохраняются владелец и собранные network/console события. Исходная диагностика
   сопровождается `createdPage={id,targetId}` и отдельной строкой с pageId/targetId.

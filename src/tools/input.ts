@@ -71,24 +71,20 @@ const submitKeySchema = zod
  * The open dialog is already reported in the response, so treat this as an
  * interruption instead of a failure.
  */
-async function handleActionError(
+function handleActionError(
   error: unknown,
   uid: string,
   page: ContextPage,
-): Promise<void> {
+): void {
   if (page.getDialog()) {
     logger?.('action interrupted by a dialog');
     return;
   }
 
   logger?.('failed to act using a locator');
-  const {TimeoutError} = await loadBrowser();
-  let message = `Failed to interact with the element with uid ${uid}.`;
-  if (error instanceof TimeoutError) {
-    message +=
-      ' The element did not become interactive within the configured timeout.';
-  }
-  throw new Error(message, {cause: error});
+  throw new Error(`Failed to interact with the element with uid ${uid}.`, {
+    cause: error,
+  });
 }
 
 function handleInputLookupError(

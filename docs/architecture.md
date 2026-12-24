@@ -114,6 +114,11 @@ sequenceDiagram
   `reason`. Текст не присваивает машинный код и не разрешает сбор свидетельств.
   Проверки: [cause](../tests/utils/errorHandling.test.ts),
   [пул](../omp/tests/session-pool.test.ts), [отчёт](../omp/tests/scenario.test.ts).
+  Пустые и пробельные поля не перекрывают содержательный текст ответа.
+  Исключения `navigate_page` проходят через общий путь ошибки с причиной,
+  списком страниц и результатом обработки beforeunload;
+  [проверки навигации](../tests/tools/pages.test.ts) и
+  [статуса MCP](../tests/ToolHandler.test.ts) отличают отказ от успеха.
 - **Фокус и пара.** [TabPairs](../src/TabPairs.ts) связывает документы,
   [мост](../src/TabSwitchBridge.ts) вызывает [расширение](../plugins/chrome-devtools/tab-switch-extension/control.js),
   [TabVisibility](../src/TabVisibility.ts) проверяет события. Тесты:

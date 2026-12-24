@@ -9,7 +9,6 @@ import type {ParsedArguments} from '../config/mcp-options.js';
 import type {OwnershipCommand} from '../ownership/types.js';
 import type {CdpPage} from '../third_party/browser.js';
 import {zod} from '../third_party/index.js';
-import {formatToolDiagnostic} from '../utils/errorHandling.js';
 import {logger} from '../utils/logger.js';
 import {validateUrl} from '../utils/url.js';
 
@@ -531,52 +530,35 @@ export const navigatePage: PageToolFactory = definePageTool(
 
         try {
           const action = request.params.handleBeforeUnload ?? 'accept';
+          let navigationFailure: {cause: unknown} | undefined;
           const result = await page.waitForEventsAfterAction(
             async () => {
-              switch (request.params.type) {
-                case 'url':
-                  if (!request.params.url) {
-                    throw new Error(
-                      'A URL is required for navigation of type=url.',
-                    );
-                  }
-                  try {
+              try {
+                switch (request.params.type) {
+                  case 'url':
+                    if (!request.params.url) {
+                      throw new Error(
+                        'A URL is required for navigation of type=url.',
+                      );
+                    }
                     await page.pptrPage.goto(request.params.url, options);
                     response.appendResponseLine(
                       `Successfully navigated to ${request.params.url}.`,
                     );
-                  } catch (error) {
-                    response.appendResponseLine(
-                      `Unable to navigate in the selected page: ${formatToolDiagnostic(error, 'execution').message}.`,
-                    );
-                  }
-                  break;
-                case 'back':
-                  try {
+                    break;
+                  case 'back':
                     await page.pptrPage.goBack(options);
                     response.appendResponseLine(
                       `Successfully navigated back to ${page.pptrPage.url()}.`,
                     );
-                  } catch (error) {
-                    response.appendResponseLine(
-                      `Unable to navigate back in the selected page: ${formatToolDiagnostic(error, 'execution').message}.`,
-                    );
-                  }
-                  break;
-                case 'forward':
-                  try {
+                    break;
+                  case 'forward':
                     await page.pptrPage.goForward(options);
                     response.appendResponseLine(
                       `Successfully navigated forward to ${page.pptrPage.url()}.`,
                     );
-                  } catch (error) {
-                    response.appendResponseLine(
-                      `Unable to navigate forward in the selected page: ${formatToolDiagnostic(error, 'execution').message}.`,
-                    );
-                  }
-                  break;
-                case 'reload':
-                  try {
+                    break;
+                  case 'reload':
                     await page.pptrPage.reload({
                       ...options,
                       ignoreCache: request.params.ignoreCache,
@@ -584,12 +566,10 @@ export const navigatePage: PageToolFactory = definePageTool(
                     response.appendResponseLine(
                       `Successfully reloaded the page.`,
                     );
-                  } catch (error) {
-                    response.appendResponseLine(
-                      `Unable to reload the selected page: ${formatToolDiagnostic(error, 'execution').message}.`,
-                    );
-                  }
-                  break;
+                    break;
+                }
+              } catch (error) {
+                navigationFailure = {cause: error};
               }
             },
             {
@@ -603,7 +583,13 @@ export const navigatePage: PageToolFactory = definePageTool(
             );
             page.clearDialog();
           }
+          if (navigationFailure) {
+            throw navigationFailure.cause;
+          }
         } finally {
+          response.setIncludePages(true);
+          response.setListThirdPartyDeveloperTools();
+          response.setListWebMcpTools();
           if (initScriptId) {
             await page.pptrPage
               .removeScriptToEvaluateOnNewDocument(initScriptId)
@@ -612,10 +598,6 @@ export const navigatePage: PageToolFactory = definePageTool(
               });
           }
         }
-
-        response.setIncludePages(true);
-        response.setListThirdPartyDeveloperTools();
-        response.setListWebMcpTools();
       },
     };
   },

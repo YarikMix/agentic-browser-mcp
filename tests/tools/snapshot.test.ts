@@ -12,6 +12,7 @@ import sinon from 'sinon';
 import {McpResponse} from '../../src/McpResponse.js';
 import {TimeoutError, type Protocol} from '../../src/third_party/browser.js';
 import {takeSnapshot, waitFor} from '../../src/tools/snapshot.js';
+import {getToolErrorCode} from '../../src/utils/errorHandling.js';
 import {
   createHandlerMocks,
   createMockCDPSession,
@@ -200,6 +201,7 @@ describe('snapshot', () => {
         thrown => {
           assert.ok(thrown instanceof TimeoutError);
           assert.strictEqual(thrown.cause, error);
+          assert.equal(getToolErrorCode(thrown), 'WAIT_TIMEOUT');
           assert.match(
             thrown.message,
             /timed out.*Text matching is case-sensitive/,
@@ -212,41 +214,45 @@ describe('snapshot', () => {
       sinon.assert.notCalled(response.includeSnapshot);
     });
 
-    it('keeps timeout advice in the formatted error and structuredContent', async () => {
-      const {page, context, args} = createHandlerMocks();
-      const response = new McpResponse(createMockServerConfig());
-      const error = new TimeoutError('Timed out after waiting 2000ms');
-      page.waitForTextOnPage.rejects(error);
-      await assert.rejects(
-        waitFor(args).handler(
-          {params: {text: ['Order confirmed']}, page},
-          response,
-          context,
-        ),
-        thrown => {
-          assert.ok(thrown instanceof TimeoutError);
-          response.setError(thrown);
-          return true;
-        },
-      );
-      const result = await response.handle(context);
-      assert.match(
-        JSON.stringify(result.content),
-        /timed out.*Text matching is case-sensitive/,
-      );
-      assert.match(
-        Reflect.get(result.structuredContent, 'errorMessage'),
-        /shorter distinctive substring/,
-      );
-      assert.equal(
-        Reflect.get(result.structuredContent, 'errorCode'),
-        'WAIT_TIMEOUT',
-      );
-      assert.equal(
-        Reflect.get(result.structuredContent, 'diagnostic').stage,
-        'execution',
-      );
-    });
+    for (const structured of [false, true]) {
+      it(`keeps timeout advice and WAIT_TIMEOUT in MCP (structured=${structured})`, async () => {
+        const {page, context, args} = createHandlerMocks();
+        const response = new McpResponse(
+          createMockServerConfig({experimentalStructuredContent: structured}),
+        );
+        const error = new TimeoutError('Timed out after waiting 2000ms');
+        page.waitForTextOnPage.rejects(error);
+        await assert.rejects(
+          waitFor(args).handler(
+            {params: {text: ['Order confirmed']}, page},
+            response,
+            context,
+          ),
+          thrown => {
+            assert.ok(thrown instanceof TimeoutError);
+            response.setError(thrown);
+            return true;
+          },
+        );
+        const result = await response.handle(context);
+        assert.match(
+          JSON.stringify(result.content),
+          /timed out.*Text matching is case-sensitive/,
+        );
+        assert.match(
+          Reflect.get(result.structuredContent, 'errorMessage'),
+          /shorter distinctive substring/,
+        );
+        assert.equal(
+          Reflect.get(result.structuredContent, 'errorCode'),
+          'WAIT_TIMEOUT',
+        );
+        assert.equal(
+          Reflect.get(result.structuredContent, 'diagnostic').stage,
+          'execution',
+        );
+      });
+    }
 
     it('preserves newlines and repeated spaces in the wait pattern', async () => {
       const {page, context, response, args} = createHandlerMocks();

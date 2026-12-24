@@ -1070,6 +1070,50 @@ test('returned setup diagnostics remain text while bootstrap fields stay private
   }
 });
 
+test('whitespace setup errorMessage does not hide response text or grant its code', async () => {
+  const f = await fixture();
+  const call = f.bridge.callTool;
+  f.bridge.callTool = async (...args) =>
+    args[1] === 'get_server_version'
+      ? {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text: 'Setup refused: WAIT_TIMEOUT\nCause: Error: missing descriptor',
+            },
+          ],
+          structuredContent: {errorMessage: ' \t\n '},
+        }
+      : await call(...args);
+  const pool = await f.pool();
+  try {
+    const result = await pool.execute(
+      'host-root',
+      'list_pages',
+      {},
+      callContext(),
+    );
+    assert.equal(result.isError, true);
+    assert.equal(
+      result.details.structuredContent.diagnostic.message,
+      'Setup refused: WAIT_TIMEOUT\nCause: Error: missing descriptor',
+    );
+    assert.equal(
+      result.details.structuredContent.errorCode,
+      'BROWSER_BOOTSTRAP_FAILED',
+    );
+    assert.equal(
+      (await f.trace()).filter(call => call.params?.name === 'list_pages')
+        .length,
+      0,
+    );
+  } finally {
+    await pool.close();
+    await f.close();
+  }
+});
+
 test('returned fallback messages preserve full text without granting typed status', async () => {
   const f = await fixture();
   const pool = await f.pool();
@@ -1109,6 +1153,17 @@ test('returned fallback messages preserve full text without granting typed statu
           errorMessage: 'Error: outer\x9dtitle\x9c\x9b31m\nCause: Error: inner',
         },
         want: 'Error: outer\nCause: Error: inner',
+      },
+      {
+        structuredContent: {errorMessage: ' \t\n '},
+        want: 'raw WAIT_TIMEOUT',
+      },
+      {
+        structuredContent: {
+          diagnostic: {stage: 'input', message: ' \t\n '},
+          errorMessage: ' \t\n ',
+        },
+        want: 'raw WAIT_TIMEOUT',
       },
       {structuredContent: {}, want: 'raw WAIT_TIMEOUT'},
     ]) {

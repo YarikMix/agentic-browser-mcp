@@ -1881,60 +1881,116 @@ describe('pages', () => {
         // Grant user activation so Chrome permits the beforeunload dialog
         await page.mouse.click(10, 10);
 
-        await navigatePage(args).handler(
-          {
-            params: {
-              type: 'reload',
-              handleBeforeUnload: 'dismiss',
-              timeout: 500,
+        await assert.rejects(
+          navigatePage(args).handler(
+            {
+              params: {
+                type: 'reload',
+                handleBeforeUnload: 'dismiss',
+                timeout: 500,
+              },
+              page: context.getSelectedMcpPage(),
             },
-            page: context.getSelectedMcpPage(),
+            response,
+            context,
+          ),
+          {
+            name: 'TimeoutError',
+            message: 'Navigation timeout of 500 ms exceeded',
           },
-          response,
-          context,
         );
 
         assert.strictEqual(context.getSelectedMcpPage().getDialog(), undefined);
         assert.ok(response.includePages);
-        assert.strictEqual(
-          response.responseLines.join('\n'),
-          'Unable to reload the selected page: TimeoutError: Navigation timeout of 500 ms exceeded.\nDismissed a beforeunload dialog.',
-        );
+        assert.deepEqual(response.responseLines, [
+          'Dismissed a beforeunload dialog.',
+        ]);
       });
     });
 
-    it('go forward with error', async () => {
-      await withMcpContext(async (response, context, args) => {
+    for (const [type, method] of [
+      ['url', 'goto'],
+      ['back', 'goBack'],
+      ['forward', 'goForward'],
+      ['reload', 'reload'],
+    ] satisfies Array<
+      [
+        'url' | 'back' | 'forward' | 'reload',
+        'goto' | 'goBack' | 'goForward' | 'reload',
+      ]
+    >) {
+      it(`preserves ${method} failure, handled dialog and pages while removing initScript`, async () => {
+        const {page, context, response, args} = createHandlerMocks();
+        const error = new TypeError('Navigation refused', {
+          cause: new Error('transport failed'),
+        });
+        page.pptrPage[method].rejects(error);
+        page.pptrPage.evaluateOnNewDocument.resolves({
+          identifier: 'init-script',
+        });
+        page.pptrPage.removeScriptToEvaluateOnNewDocument.resolves();
+        page.waitForEventsAfterAction.callsFake(async action => {
+          await action(new AbortController().signal);
+          return {dialogHandled: true};
+        });
+        await assert.rejects(
+          navigatePage(args).handler(
+            {
+              params: {
+                type,
+                url: 'https://example.test/',
+                initScript: 'window.ready = true',
+              },
+              page,
+            },
+            response,
+            context,
+          ),
+          actual => {
+            assert.equal(actual, error);
+            return true;
+          },
+        );
+        sinon.assert.calledOnce(page.pptrPage[method]);
+        sinon.assert.calledOnceWithExactly(
+          response.appendResponseLine,
+          'Accepted a beforeunload dialog.',
+        );
+        sinon.assert.calledOnceWithExactly(response.setIncludePages, true);
+        sinon.assert.calledOnce(page.clearDialog);
+        sinon.assert.calledOnceWithExactly(
+          page.pptrPage.removeScriptToEvaluateOnNewDocument,
+          'init-script',
+        );
+      });
+    }
+
+    for (const action of ['accept', 'dismiss'] satisfies Array<
+      'accept' | 'dismiss'
+    >) {
+      it(`does not fail merely because beforeunload was handled with ${action}`, async () => {
+        const {page, context, response, args} = createHandlerMocks();
+        page.waitForEventsAfterAction.callsFake(async callback => {
+          await callback(new AbortController().signal);
+          return {dialogHandled: true};
+        });
         await navigatePage(args).handler(
-          {params: {type: 'forward'}, page: context.getSelectedMcpPage()},
+          {params: {type: 'reload', handleBeforeUnload: action}, page},
           response,
           context,
         );
-
-        assert.ok(
-          response.responseLines
-            .at(0)
-            ?.startsWith('Unable to navigate forward in the selected page:'),
+        sinon.assert.calledOnceWithExactly(page.pptrPage.reload, {
+          timeout: undefined,
+          ignoreCache: undefined,
+        });
+        sinon.assert.calledWithExactly(
+          response.appendResponseLine.secondCall,
+          `${action === 'dismiss' ? 'Dismissed' : 'Accepted'} a beforeunload dialog.`,
         );
-        assert.ok(response.includePages);
+        sinon.assert.calledOnceWithExactly(response.setIncludePages, true);
+        sinon.assert.calledOnce(page.clearDialog);
       });
-    });
-    it('go back with error', async () => {
-      await withMcpContext(async (response, context, args) => {
-        await navigatePage(args).handler(
-          {params: {type: 'back'}, page: context.getSelectedMcpPage()},
-          response,
-          context,
-        );
-
-        assert.ok(
-          response.responseLines
-            .at(0)
-            ?.startsWith('Unable to navigate back in the selected page:'),
-        );
-        assert.ok(response.includePages);
-      });
-    });
+    }
     it('navigates to correct page with initScript', async () => {
       await withMcpContext(async (response, context, args) => {
         await navigatePage(args).handler(

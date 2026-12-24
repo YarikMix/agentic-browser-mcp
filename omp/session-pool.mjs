@@ -22,7 +22,7 @@ import path from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 
 import {publicTools} from './catalog.mjs';
-import {formatThrownError} from './scenario.mjs';
+import {formatThrownError, selectDiagnostic} from './scenario.mjs';
 
 const native = {
   callTool,
@@ -229,28 +229,11 @@ async function confirmCookieDeletion(params, callContext, signal) {
 function setupValue(result, bootstrap = false) {
   if (result.isError) {
     const code = result.structuredContent?.errorCode;
-    let message;
-    if (!bootstrap) {
-      message = sourceDiagnostic(result.structuredContent?.diagnostic)?.message;
-      if (
-        !message &&
-        typeof result.structuredContent?.errorMessage === 'string'
-      ) {
-        message = result.structuredContent.errorMessage;
-      }
-      if (!message) {
-        message = result.content
-          ?.filter(
-            part => part.type === 'text' && typeof part.text === 'string',
-          )
-          .map(part => part.text)
-          .join('\n');
-      }
-    }
-    fail(
-      setupCodes.has(code) ? code : 'BROWSER_BOOTSTRAP_FAILED',
-      message && formatThrownError(message),
-    );
+    const message = bootstrap
+      ? undefined
+      : selectDiagnostic(result.structuredContent, result.content, 'setup')
+          .message;
+    fail(setupCodes.has(code) ? code : 'BROWSER_BOOTSTRAP_FAILED', message);
   }
   if (object(result.structuredContent)) {
     const value = result.structuredContent;
@@ -545,24 +528,6 @@ const interactionHints = {
     'After the pointer failure, another element was observed at the target point. This does not establish the cause or outcome of the operation.',
 };
 
-function sourceDiagnostic(value) {
-  if (!object(value)) {
-    return;
-  }
-  const stage = Object.getOwnPropertyDescriptor(value, 'stage')?.value;
-  const message = Object.getOwnPropertyDescriptor(value, 'message')?.value;
-  if (typeof message !== 'string' || !message.trim()) {
-    return;
-  }
-  return {
-    stage:
-      typeof stage === 'string' && /^[a-z][a-z0-9_-]{0,63}$/.test(stage)
-        ? stage
-        : 'tool',
-    message: formatThrownError(message),
-  };
-}
-
 function safeFailure(tool, code, trusted, result) {
   let allowed = false;
   if (code === 'INTERACTION_TIMEOUT') {
@@ -596,28 +561,11 @@ function safeFailure(tool, code, trusted, result) {
       ? code
       : undefined;
   const data = result.details?.structuredContent;
-  let diagnostic = sourceDiagnostic(data?.diagnostic);
-  if (!diagnostic) {
-    let message = data?.errorMessage;
-    if (typeof message !== 'string' || !message.trim()) {
-      const blocks = result.details?.rawContent ?? result.content;
-      message = Array.isArray(blocks)
-        ? blocks
-            .filter(
-              part => part?.type === 'text' && typeof part.text === 'string',
-            )
-            .map(part => part.text)
-            .join('\n')
-        : undefined;
-    }
-    diagnostic = {
-      stage: 'tool',
-      message: formatThrownError(
-        message ||
-          'Failure reason unavailable; the call returned no error diagnostic.',
-      ),
-    };
-  }
+  const diagnostic = selectDiagnostic(
+    data,
+    result.details?.rawContent ?? result.content,
+    'tool',
+  );
   let message = `${tool} (${diagnostic.stage}): ${diagnostic.message}`;
   if (hint) {
     message += `\nHint: ${hint}`;
