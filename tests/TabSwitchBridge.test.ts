@@ -603,9 +603,15 @@ describe('TabSwitchBridge', () => {
   ]) {
     it(`refuses invalid live browser identity ${JSON.stringify(targetInfo)} before attachment`, async () => {
       const f = bridgeFixture();
-      f.connection.send
-        .withArgs('Target.getTargetInfo', undefined)
-        .resolves({targetInfo});
+      f.connection.send.withArgs('Target.getTargetInfo', undefined).resolves({
+        targetInfo: {
+          ...targetInfo,
+          title: '',
+          url: '',
+          attached: false,
+          canAccessOpener: false,
+        },
+      });
       await assert.rejects(
         f.bridge.createPair(new AbortController().signal),
         error => {
@@ -621,7 +627,9 @@ describe('TabSwitchBridge', () => {
 
   for (const stop of ['abort', 'deadline']) {
     it(`releases a late manual root once without blocking ${stop} or leaking its timer`, async () => {
-      const clock = sinon.useFakeTimers();
+      const clock = sinon.useFakeTimers({
+        toFake: ['Date', 'setTimeout', 'clearTimeout'],
+      });
       try {
         const f = bridgeFixture();
         const controller = new AbortController();

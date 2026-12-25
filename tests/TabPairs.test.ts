@@ -17,6 +17,7 @@ import {TabOperationError} from '../src/tools/ToolDefinition.js';
 import {TAB_SWITCH_MARKER_URL} from '../src/utils/tabSwitchOrigin.js';
 
 import {
+  createMockCDPSession,
   createMockMcpPage,
   createMockPuppeteerBrowser,
   createMockPuppeteerConnection,
@@ -299,15 +300,17 @@ describe('TabPairs', () => {
 
   it('refuses B when A changes origin as the final B marker check completes', async () => {
     const f = pairFixture();
-    const session = await f.second.pptrPage.createCDPSession();
-    f.second.pptrPage.createCDPSession.resolves(session);
-    const frameTree = session.send.withArgs('Page.getFrameTree');
-    const response = await session.send('Page.getFrameTree');
-    frameTree.callsFake(async () => {
-      if (f.first.pptrPage.goto.called) {
-        f.first.navigate('https://other.test/late');
-      }
-      return response;
+    let originChanged = false;
+    f.second.pptrPage.createCDPSession.callsFake(async () => {
+      const session = createMockCDPSession();
+      session.send.withArgs('Page.getFrameTree').callsFake(async () => {
+        if (f.first.pptrPage.goto.called && !originChanged) {
+          originChanged = true;
+          f.first.navigate('https://other.test/late');
+        }
+        return {frameTree: {frame: {...f.second.frame}}};
+      });
+      return session;
     });
     await assert.rejects(f.open(), error => {
       assert.ok(error instanceof TabOperationError);
