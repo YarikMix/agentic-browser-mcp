@@ -181,9 +181,8 @@ for (const source of ['user-hidden', 'project', 'project-hidden']) {
           }),
         );
         // Загружаем отдельную копию runtime-плагина, созданную fixture.
-        const {default: extension} = await import(
-          `${f.entry}?source=${source}&denied=${denied}`
-        );
+        const specifier = `${f.entry}?source=${source}&denied=${denied}`;
+        const {default: extension} = await import(specifier);
         const api = {
           on() {},
           registerTool(tool: object) {

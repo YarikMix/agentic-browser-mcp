@@ -273,6 +273,13 @@ describe('managed release store', () => {
               );
               await rm(target, {force: true});
               await symlink(outside, target);
+            } else if (damage === 'current' || damage === 'temporary-current') {
+              await rm(
+                path.join(
+                  old.plugin,
+                  'server/out/Default/gen/src/agentChrome/startup.mjs',
+                ),
+              );
             }
           },
         );
@@ -332,6 +339,7 @@ describe('managed release store', () => {
         assert.equal(await readlink(path.join(old.state, 'current')), target);
         if (damage === 'current' || damage === 'temporary-current') {
           await assert.rejects(store.readCurrent());
+          assert.equal(await readlink(path.join(old.state, 'current')), target);
         } else {
           assert.equal(
             (await store.readCurrent())?.releaseId,
@@ -891,7 +899,12 @@ describe('managed release store', () => {
         const before = await fs.lstat(final);
         const source = await readFile(path.join(final, 'SOURCE.md'));
         const reopened = new ReleaseStore(f.state);
-        await assert.rejects(reopened.publish(await reopened.stage(f.plugin)));
+        if (foreign === 'replaced-inode') {
+          const repeated = await reopened.stage(f.plugin);
+          await assert.rejects(reopened.publish(repeated));
+        } else {
+          await assert.rejects(reopened.stage(f.plugin));
+        }
         assert.equal((await fs.lstat(final)).ino, before.ino);
         assert.deepEqual(await readFile(path.join(final, 'SOURCE.md')), source);
         if (foreign === 'foreign-record') {
@@ -1371,12 +1384,17 @@ describe('managed release store', () => {
       await symlink('../SOURCE.md', path.join(f.plugin, 'bin/source'));
       const store = new ReleaseStore(f.state);
       const first = await store.publish(await store.stage(f.plugin));
+      await store.activate(first, null);
       assert.equal(
         await readlink(path.join(first.directory, 'bin/source')),
         '../SOURCE.md',
       );
       await chmod(path.join(f.plugin, 'bin/run.sh'), 0o600);
-      await assert.rejects(store.publish(await store.stage(f.plugin)));
+      const changed = await store.stage(f.plugin);
+      await assert.rejects(
+        store.publish(changed),
+        /Version already published with different content/,
+      );
       await symlink('/tmp', path.join(f.plugin, 'outside'));
       await assert.rejects(store.stage(f.plugin));
       await rm(path.join(f.plugin, 'outside'));
@@ -1692,13 +1710,14 @@ describe('managed release store', () => {
       const next = await installation('release', '1.17.0-y.1234567');
       try {
         const d = await f.store.publish(await f.store.stage(next.plugin));
+        await f.store.activate(d, f.c.releaseId);
         const snapshot = processSnapshot(
           `${process.pid} node fixture\n42 ${command}\n`,
         );
         try {
           assert.deepEqual(
-            await f.store.prune(f.c.releaseId, f.b.releaseId),
-            [f.a.releaseId, d.releaseId].sort(),
+            await f.store.prune(d.releaseId, f.c.releaseId),
+            [f.a.releaseId, f.b.releaseId].sort(),
           );
           for (const record of [f.a, f.b, f.c, d]) {
             assert.equal(
@@ -1706,7 +1725,7 @@ describe('managed release store', () => {
               record.releaseId,
             );
           }
-          assert.equal((await f.store.readCurrent())?.releaseId, f.c.releaseId);
+          assert.equal((await f.store.readCurrent())?.releaseId, d.releaseId);
         } finally {
           snapshot.restore();
         }
@@ -1729,6 +1748,7 @@ describe('managed release store', () => {
       const next = await installation('release', '1.17.0-y.1234567');
       try {
         const d = await f.store.publish(await f.store.stage(next.plugin));
+        await f.store.activate(d, f.c.releaseId);
         const visible = command === 'visible-release';
         const snapshot = processSnapshot(
           `${process.pid} node fixture\n42 ${
@@ -1739,15 +1759,18 @@ describe('managed release store', () => {
         );
         try {
           assert.deepEqual(
-            await f.store.prune(f.c.releaseId, f.b.releaseId),
+            await f.store.prune(d.releaseId, f.c.releaseId),
             visible ? [f.a.releaseId] : [],
           );
-          await assert.rejects(fs.lstat(d.directory), {code: 'ENOENT'});
+          await assert.rejects(fs.lstat(f.b.directory), {code: 'ENOENT'});
           if (visible) {
             await f.store.readRelease(f.a.releaseId);
           } else {
             await assert.rejects(fs.lstat(f.a.directory), {code: 'ENOENT'});
           }
+          await f.store.readRelease(f.c.releaseId);
+          await f.store.readRelease(d.releaseId);
+          assert.equal((await f.store.readCurrent())?.releaseId, d.releaseId);
         } finally {
           snapshot.restore();
         }
