@@ -4,7 +4,12 @@
 
 import {randomUUID} from 'node:crypto';
 
-import type {Browser, CDPSession, Protocol} from './third_party/browser.js';
+import {
+  CdpBrowser,
+  type Browser,
+  type BrowserCDPSession,
+  type Protocol,
+} from './third_party/browser.js';
 import {markBridgeDiagnostic} from './utils/errorHandling.js';
 import {
   TAB_SWITCH_CONTROL_URL,
@@ -66,8 +71,8 @@ export class TabSwitchBridgeError extends Error {
 }
 
 interface Operation {
-  root: CDPSession;
-  control: CDPSession;
+  root: BrowserCDPSession;
+  control: BrowserCDPSession;
   controlContextUniqueId: string;
   operationId: string;
   deadline: number;
@@ -270,7 +275,7 @@ export class TabSwitchBridge {
     }
   }
 
-  #check(operation: Operation): void {
+  #check(operation: Pick<Operation, 'signal' | 'deadline'>): void {
     operation.signal.throwIfAborted();
     if (Date.now() >= operation.deadline) {
       throw new Error('Bridge operation deadline expired');
@@ -350,10 +355,11 @@ export class TabSwitchBridge {
   }
 
   async #attach(
-    root: CDPSession,
+    root: BrowserCDPSession,
     targetId: string,
     deadline: number,
-  ): Promise<CDPSession> {
+    cleanupErrors: unknown[],
+  ): Promise<BrowserCDPSession> {
     const {sessionId} = await root.send(
       'Target.attachToTarget',
       {
@@ -364,7 +370,16 @@ export class TabSwitchBridge {
     );
     const session = root.connection()?.session(sessionId);
     if (!session) {
-      throw new Error('Control CDP session unavailable');
+      try {
+        await root.send(
+          'Target.detachFromTarget',
+          {sessionId},
+          {timeout: 1000},
+        );
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
+      throw new Error('Attached CDP session unavailable');
     }
     return session;
   }
@@ -396,6 +411,7 @@ export class TabSwitchBridge {
       operation.root,
       target.targetId,
       operation.deadline,
+      operation.cleanupErrors,
     );
     let bindingFailed = false;
     try {
@@ -480,7 +496,7 @@ export class TabSwitchBridge {
   }
 
   async #waitForControlDocument(
-    control: CDPSession,
+    control: BrowserCDPSession,
     signal: AbortSignal,
     deadline: number,
   ): Promise<string> {
@@ -643,14 +659,21 @@ export class TabSwitchBridge {
     }
     this.#busy = true;
     const deadline = Date.now() + 5000;
+    const preparation = {signal, deadline};
     const operationId = randomUUID();
-    let root: CDPSession | undefined;
-    let control: CDPSession | undefined;
+    const connection =
+      this.#browser instanceof CdpBrowser
+        ? this.#browser._connection
+        : undefined;
+    let rootSessionId: string | undefined;
+    let root: BrowserCDPSession | undefined;
+    let control: BrowserCDPSession | undefined;
     let controlContextUniqueId: string | undefined;
     let targetId: string | undefined;
     let operation: Operation | undefined;
     let stage: BridgeStage = 'open-browser-session';
     let completed: {value: T} | undefined;
+    let actionStarted = false;
     let primary: unknown;
     const cleanupErrors: unknown[] = [];
     let cancellation: Promise<unknown> | undefined;
@@ -672,8 +695,20 @@ export class TabSwitchBridge {
       }
     };
     try {
-      root = await this.#browser.target().createCDPSession();
-      signal.throwIfAborted();
+      if (!connection) {
+        throw new Error('Live browser CDP connection unavailable');
+      }
+      this.#check(preparation);
+      ({sessionId: rootSessionId} = await connection.send(
+        'Target.attachToBrowserTarget',
+        undefined,
+        {timeout: Math.max(1, deadline - Date.now())},
+      ));
+      root = connection.session(rootSessionId) ?? undefined;
+      if (!root) {
+        throw new Error('Browser root CDP session unavailable');
+      }
+      this.#check(preparation);
       stage = 'create-hidden-control';
       ({targetId} = await root.send(
         'Target.createTarget',
@@ -684,6 +719,7 @@ export class TabSwitchBridge {
         },
         {timeout: Math.max(1, deadline - Date.now())},
       ));
+      this.#check(preparation);
       stage = 'inspect-hidden-control';
       const {targetInfo} = await root.send(
         'Target.getTargetInfo',
@@ -693,14 +729,17 @@ export class TabSwitchBridge {
         },
       );
       this.#checkControlTarget(targetInfo, targetId, true);
+      this.#check(preparation);
       stage = 'attach-hidden-control';
-      control = await this.#attach(root, targetId, deadline);
+      control = await this.#attach(root, targetId, deadline, cleanupErrors);
+      this.#check(preparation);
       stage = 'wait-hidden-control';
       controlContextUniqueId = await this.#waitForControlDocument(
         control,
         signal,
         deadline,
       );
+      this.#check(preparation);
       const committedTarget = await root.send(
         'Target.getTargetInfo',
         {targetId},
@@ -709,7 +748,7 @@ export class TabSwitchBridge {
         },
       );
       this.#checkControlTarget(committedTarget.targetInfo, targetId);
-      signal.throwIfAborted();
+      this.#check(preparation);
       stage = 'evaluate-hidden-control';
       const {result, exceptionDetails} = await control.send(
         'Runtime.evaluate',
@@ -731,6 +770,7 @@ export class TabSwitchBridge {
       if (exceptionDetails) {
         throw remoteException(exceptionDetails);
       }
+      this.#check(preparation);
       stage = 'validate-hidden-control';
       const hello: unknown = result.value;
       if (!record(hello)) {
@@ -762,6 +802,7 @@ export class TabSwitchBridge {
       };
       signal.addEventListener('abort', cancel, {once: true});
       this.#check(operation);
+      actionStarted = true;
       completed = {value: await action(operation)};
       this.#check(operation);
     } catch (error) {
@@ -820,9 +861,13 @@ export class TabSwitchBridge {
           cleanupErrors.push(error);
         }
       }
-      if (root) {
+      if (connection && rootSessionId) {
         try {
-          await root.detach();
+          await connection.send(
+            'Target.detachFromTarget',
+            {sessionId: rootSessionId},
+            {timeout: 1000},
+          );
         } catch (error) {
           cleanupErrors.push(error);
         }
@@ -832,6 +877,7 @@ export class TabSwitchBridge {
     if (primary || cleanupErrors.length) {
       if (
         observationScope &&
+        actionStarted &&
         primary instanceof Error &&
         !(primary instanceof TabSwitchBridgeError) &&
         !cleanupErrors.length

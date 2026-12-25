@@ -187,7 +187,7 @@ const openTabPairSchema = {
 export const openTabPair: ToolFactory = defineTool(() => ({
   name: 'open_tab_pair',
   description:
-    'Open two owned pages in a new inactive window of Chrome Beta on macOS. The first page is active inside that window and selected for MCP. Requires a compatible opt-in tab bridge, a standard full session and bringPagesToFront=false. Returns tabPair coordinates, not login verification. On uncertain failure inspect surviving pages; do not retry automatically.',
+    'Open two owned pages sequentially through DOMContentLoaded in a new inactive window of Chrome Beta on macOS. Each navigation allows 20000ms or a longer configured navigation timeout; a disabled timeout stays disabled. The first page is active inside that window and selected for MCP. Requires a compatible opt-in tab bridge, a standard full session and bringPagesToFront=false. Returns tabPair coordinates, not application readiness or login verification. On uncertain failure inspect its stage and surviving pages; do not retry automatically.',
   annotations: {
     category: ToolCategory.NAVIGATION,
     readOnlyHint: false,

@@ -446,9 +446,20 @@ export interface TabSwitchReceipt {
   visibility: 'confirmed';
 }
 
+export type TabPairStage =
+  | 'create'
+  | 'bind'
+  | 'verify'
+  | 'navigate-first'
+  | 'check-first'
+  | 'navigate-second'
+  | 'check-second'
+  | 'finish';
+
 export class TabOperationError extends Error {
   readonly tabOperation: {
     status: 'uncertain';
+    stage?: TabPairStage;
     survivingPageIds: number[];
     unresolvedMarkers: number;
   };
@@ -458,6 +469,7 @@ export class TabOperationError extends Error {
     message: string,
     options: {
       cause: unknown;
+      stage?: TabPairStage;
       survivingPageIds: number[];
       unresolvedMarkers: number;
       cleanupErrors: readonly unknown[];
@@ -466,6 +478,7 @@ export class TabOperationError extends Error {
     super(message, {cause: options.cause});
     this.tabOperation = {
       status: 'uncertain',
+      ...(options.stage ? {stage: options.stage} : {}),
       survivingPageIds: options.survivingPageIds,
       unresolvedMarkers: options.unresolvedMarkers,
     };

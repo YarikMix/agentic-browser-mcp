@@ -394,6 +394,17 @@ const interactionHints = {
     'After the pointer failure, another element was observed at the target point. This does not establish the cause or outcome of the operation.',
 };
 
+const tabPairStages = [
+  'create',
+  'bind',
+  'verify',
+  'navigate-first',
+  'check-first',
+  'navigate-second',
+  'check-second',
+  'finish',
+];
+
 function safeFailure(tool, code, trusted, result) {
   let allowed = false;
   if (code === 'INTERACTION_TIMEOUT') {
@@ -529,6 +540,10 @@ export class BrowserSessionPool {
           status: 'uncertain',
           survivingPageIds: operation.survivingPageIds,
           unresolvedMarkers: operation.unresolvedMarkers,
+          ...(toolName === 'open_tab_pair' &&
+          tabPairStages.includes(operation.stage)
+            ? {stage: operation.stage}
+            : {}),
         };
       }
       let createdPage;

@@ -10,16 +10,16 @@ import sinon from 'sinon';
 
 import {McpResponse} from '../src/McpResponse.js';
 import {TabSwitchBridge, TabSwitchBridgeError} from '../src/TabSwitchBridge.js';
-import type {Protocol} from '../src/third_party/browser.js';
+import {CdpBrowser, type Protocol} from '../src/third_party/browser.js';
 import {formatToolDiagnostic} from '../src/utils/errorHandling.js';
 
 import {
   createMockCDPSession,
   createMockPuppeteerBrowser,
   createMockPuppeteerConnection,
-  createMockPuppeteerTarget,
   createMockServerConfig,
 } from './mocks.js';
+import {withBrowser} from './utils.js';
 
 const extensionId = 'bfgpgdnbokiknlpbanikkdicainnhmja';
 const origin = `chrome-extension://${extensionId}`;
@@ -160,16 +160,21 @@ function controlFixture() {
 
 function bridgeFixture() {
   const f = controlFixture();
-  const browser = createMockPuppeteerBrowser();
-  const target = createMockPuppeteerTarget();
+  const connection = createMockPuppeteerConnection();
+  const browser = createMockPuppeteerBrowser(connection);
   const root = createMockCDPSession();
+  root.id.returns('root-session');
+  connection.send
+    .withArgs('Target.attachToBrowserTarget')
+    .resolves({sessionId: 'root-session'});
+  connection.session.withArgs('root-session').returns(root);
+  const rootRelease = connection.send
+    .withArgs('Target.detachFromTarget', {sessionId: 'root-session'})
+    .resolves({});
   const control = createMockCDPSession();
   control.id.returns('control-session');
   const markers = [createMockCDPSession(), createMockCDPSession()];
-  const connection = createMockPuppeteerConnection();
   root.connection.returns(connection);
-  browser.target.returns(target);
-  target.createCDPSession.resolves(root);
   const frame: Protocol.Page.Frame = {
     id: 'control-frame',
     loaderId: 'control-loader',
@@ -291,7 +296,9 @@ function bridgeFixture() {
   return {
     ...f,
     browser,
+    connection,
     root,
+    rootRelease,
     control,
     markers,
     frame,
@@ -300,6 +307,243 @@ function bridgeFixture() {
 }
 
 describe('TabSwitchBridge', () => {
+  it('attaches to the live root connection without consulting a stale cached browser target', async () => {
+    const f = bridgeFixture();
+    f.browser.target.throws(new Error('Stale peer browser target'));
+    const pair = await f.bridge.createPair(new AbortController().signal);
+    assert.equal(pair.first.targetId, 'first-target');
+    sinon.assert.notCalled(f.browser.target);
+    sinon.assert.calledOnceWithMatch(
+      f.connection.send.withArgs('Target.attachToBrowserTarget'),
+      'Target.attachToBrowserTarget',
+      undefined,
+      sinon.match({timeout: sinon.match.number}),
+    );
+    sinon.assert.calledOnceWithExactly(
+      f.rootRelease,
+      'Target.detachFromTarget',
+      {sessionId: 'root-session'},
+      {timeout: 1000},
+    );
+    sinon.assert.notCalled(f.root.detach);
+    sinon.assert.notCalled(f.connection.dispose);
+  });
+
+  it('uses a real browser-root attachment and releases that exact session in the isolated GN browser', async () => {
+    await withBrowser(async browser => {
+      assert.ok(browser instanceof CdpBrowser);
+      const connection = browser._connection;
+      const send = sinon.spy(connection, 'send');
+      const resolve = connection.session.bind(connection);
+      const cached = sinon
+        .stub(browser, 'target')
+        .throws(new Error('Cached target must not be used'));
+      const cause = new Error('Stop before hidden target creation');
+      let rootId: string | undefined;
+      let queried = false;
+      const lookup = sinon.stub(connection, 'session').callsFake(id => {
+        const session = resolve(id);
+        if (session && rootId === undefined) {
+          rootId = id;
+          const rootSend = session.send.bind(session);
+          sinon
+            .stub(session, 'send')
+            .callThrough()
+            .withArgs('Target.createTarget')
+            .callsFake(async () => {
+              const {targetInfos} = await rootSend(
+                'Target.getTargets',
+                undefined,
+                {timeout: 1000},
+              );
+              assert.ok(targetInfos.some(info => info.type === 'page'));
+              queried = true;
+              throw cause;
+            });
+        }
+        return session;
+      });
+      try {
+        await assert.rejects(
+          new TabSwitchBridge(browser).withObservation(
+            new AbortController().signal,
+            async () => {
+              assert.fail('Observation must not begin');
+            },
+          ),
+          error => {
+            assert.ok(error instanceof TabSwitchBridgeError);
+            assert.equal(error.stage, 'create-hidden-control');
+            assert.equal(error.cause, cause);
+            return true;
+          },
+        );
+        assert.equal(queried, true);
+        assert.ok(rootId);
+        assert.equal(resolve(rootId), null);
+        sinon.assert.calledOnce(send.withArgs('Target.attachToBrowserTarget'));
+        sinon.assert.calledOnceWithExactly(
+          send.withArgs('Target.detachFromTarget', {sessionId: rootId}),
+          'Target.detachFromTarget',
+          {sessionId: rootId},
+          {timeout: 1000},
+        );
+        sinon.assert.notCalled(cached);
+        assert.equal(browser.connected, true);
+      } finally {
+        lookup.restore();
+        cached.restore();
+        send.restore();
+      }
+    });
+  });
+
+  it('releases the returned root session ID even when Puppeteer has no session object', async () => {
+    const f = bridgeFixture();
+    f.connection.session.withArgs('root-session').returns(null);
+    await assert.rejects(
+      f.bridge.withObservation(new AbortController().signal, async () =>
+        assert.fail('No callback'),
+      ),
+      error => {
+        assert.ok(error instanceof TabSwitchBridgeError);
+        assert.equal(error.stage, 'open-browser-session');
+        assert.equal(error.effectPossible, false);
+        assert.ok(error.cause instanceof Error);
+        return true;
+      },
+    );
+    sinon.assert.calledOnceWithExactly(
+      f.rootRelease,
+      'Target.detachFromTarget',
+      {sessionId: 'root-session'},
+      {timeout: 1000},
+    );
+    sinon.assert.notCalled(f.root.send);
+    sinon.assert.notCalled(f.create);
+  });
+
+  it('does not create a hidden target after cancellation during root attachment', async () => {
+    const f = bridgeFixture();
+    const controller = new AbortController();
+    const cause = new Error('Cancelled during attachment');
+    f.connection.send
+      .withArgs('Target.attachToBrowserTarget')
+      .callsFake(async () => {
+        controller.abort(cause);
+        return {sessionId: 'root-session'};
+      });
+    await assert.rejects(
+      f.bridge.withObservation(controller.signal, async () =>
+        assert.fail('No callback'),
+      ),
+      error => {
+        assert.ok(error instanceof TabSwitchBridgeError);
+        assert.equal(error.stage, 'open-browser-session');
+        assert.equal(error.cause, cause);
+        return true;
+      },
+    );
+    sinon.assert.calledOnce(f.rootRelease);
+    sinon.assert.notCalled(f.root.send);
+  });
+
+  it('preserves a root attachment failure before observation without retry', async () => {
+    const f = bridgeFixture();
+    const cause = new Error('Root attachment failed');
+    f.connection.send.withArgs('Target.attachToBrowserTarget').rejects(cause);
+    await assert.rejects(
+      f.bridge.withObservation(new AbortController().signal, async () =>
+        assert.fail('No callback'),
+      ),
+      error => {
+        assert.ok(error instanceof TabSwitchBridgeError);
+        assert.equal(error.stage, 'open-browser-session');
+        assert.equal(error.cause, cause);
+        assert.equal(error.effectPossible, false);
+        return true;
+      },
+    );
+    sinon.assert.calledOnce(
+      f.connection.send.withArgs('Target.attachToBrowserTarget'),
+    );
+    sinon.assert.notCalled(f.rootRelease);
+    sinon.assert.notCalled(f.root.send);
+  });
+
+  it('preserves attach-hidden-control and its cause before observation without creating a pair', async () => {
+    const f = bridgeFixture();
+    const cause = new Error('Hidden target disappeared');
+    f.root.send
+      .withArgs('Target.attachToTarget', {
+        targetId: 'hidden-control',
+        flatten: true,
+      })
+      .rejects(cause);
+    await assert.rejects(
+      f.bridge.withObservation(new AbortController().signal, async () =>
+        assert.fail('No callback'),
+      ),
+      error => {
+        assert.ok(error instanceof TabSwitchBridgeError);
+        assert.equal(error.stage, 'attach-hidden-control');
+        assert.equal(error.cause, cause);
+        assert.equal(error.effectPossible, false);
+        return true;
+      },
+    );
+    sinon.assert.calledOnce(f.root.send.withArgs('Target.createTarget'));
+    sinon.assert.calledOnce(f.root.send.withArgs('Target.attachToTarget'));
+    sinon.assert.calledOnce(f.rootRelease);
+    sinon.assert.notCalled(f.create);
+  });
+
+  for (const sessionId of ['control-session', 'first-target']) {
+    it(`releases missing attached session ${sessionId} by ID once`, async () => {
+      const f = bridgeFixture();
+      const release = new Error('Missing session release failed');
+      f.connection.session.withArgs(sessionId).returns(null);
+      f.root.send
+        .withArgs('Target.detachFromTarget', {sessionId})
+        .rejects(release);
+      await assert.rejects(
+        f.bridge.createPair(new AbortController().signal),
+        error => {
+          assert.ok(error instanceof TabSwitchBridgeError);
+          assert.equal(
+            error.stage,
+            sessionId === 'control-session'
+              ? 'attach-hidden-control'
+              : 'bind-marker',
+          );
+          assert.ok(error.cleanupErrors.includes(release));
+          return true;
+        },
+      );
+      sinon.assert.calledOnce(
+        f.root.send.withArgs('Target.detachFromTarget', {sessionId}),
+      );
+      sinon.assert.calledOnce(f.rootRelease);
+      sinon.assert.notCalled(f.markers[1].send);
+      if (sessionId === 'control-session') {
+        sinon.assert.notCalled(f.create);
+      }
+    });
+  }
+
+  it('preserves a callback error without misclassifying it as bridge preparation', async () => {
+    const f = bridgeFixture();
+    const cause = new Error('Application navigation failed');
+    await assert.rejects(
+      f.bridge.withObservation(new AbortController().signal, async () => {
+        throw cause;
+      }),
+      error => error === cause,
+    );
+    sinon.assert.calledOnce(f.rootRelease);
+    sinon.assert.notCalled(f.create);
+  });
+
   it('redacts privileged native rejection details only in the public response', async () => {
     for (const detail of [
       'No window with id: 7',
@@ -309,7 +553,7 @@ describe('TabSwitchBridge', () => {
       const signal = new AbortController().signal;
       const pair = await f.bridge.createPair(signal);
       f.get.rejects(new Error(detail));
-      f.root.detach.rejects(new Error(`cleanup ${origin}/control.html`));
+      f.rootRelease.rejects(new Error(`cleanup ${origin}/control.html`));
       let rejection: unknown;
       try {
         await f.bridge.verify(pair, 11, signal);
@@ -413,7 +657,7 @@ describe('TabSwitchBridge', () => {
   it('bounds every creation transport request by the operation deadline', async () => {
     const f = bridgeFixture();
     await f.bridge.createPair(new AbortController().signal);
-    for (const session of [f.root, f.control, ...f.markers]) {
+    for (const session of [f.connection, f.root, f.control, ...f.markers]) {
       for (const call of session.send.getCalls()) {
         const timeout = call.args[2]?.timeout;
         assert.ok(
@@ -621,7 +865,7 @@ describe('TabSwitchBridge', () => {
       );
       sinon.assert.notCalled(f.create);
       sinon.assert.notCalled(f.update);
-      sinon.assert.calledOnce(f.root.detach);
+      sinon.assert.calledOnce(f.rootRelease);
     });
   }
 
@@ -671,7 +915,7 @@ describe('TabSwitchBridge', () => {
       },
     );
     sinon.assert.notCalled(f.update);
-    sinon.assert.calledOnce(f.root.detach);
+    sinon.assert.calledOnce(f.rootRelease);
   });
 
   it('retains a page-side hidden-control exception instead of an identity refusal', async () => {
@@ -723,7 +967,7 @@ describe('TabSwitchBridge', () => {
     await f.bridge.verify(pair, 11, signal);
     sinon.assert.calledWithExactly(f.update.firstCall, 12, {active: true});
     sinon.assert.calledWithExactly(f.update.secondCall, 11, {active: true});
-    sinon.assert.callCount(f.root.detach, 4);
+    sinon.assert.callCount(f.rootRelease, 4);
     sinon.assert.callCount(
       f.root.send.withArgs('Target.detachFromTarget', {
         sessionId: 'control-session',
@@ -764,7 +1008,7 @@ describe('TabSwitchBridge', () => {
     );
     sinon.assert.notCalled(f.markers[0].detach);
     sinon.assert.notCalled(f.markers[1].send);
-    sinon.assert.calledOnce(f.root.detach);
+    sinon.assert.calledOnce(f.rootRelease);
     sinon.assert.calledOnce(
       f.root.send.withArgs('Target.detachFromTarget', {
         sessionId: 'control-session',
@@ -792,7 +1036,7 @@ describe('TabSwitchBridge', () => {
     sinon.assert.notCalled(f.markers[1].send);
     sinon.assert.notCalled(f.markers[0].detach);
     sinon.assert.calledOnce(f.root.send.withArgs('Target.createTarget'));
-    sinon.assert.calledOnce(f.root.detach);
+    sinon.assert.calledOnce(f.rootRelease);
   });
 
   it('retains the hidden-control primary error alongside parent and root cleanup failures', async () => {
@@ -817,7 +1061,7 @@ describe('TabSwitchBridge', () => {
         targetId: 'hidden-control',
       })
       .rejects(close);
-    f.root.detach.rejects(rootRelease);
+    f.rootRelease.rejects(rootRelease);
     await assert.rejects(
       f.bridge.createPair(new AbortController().signal),
       error => {
@@ -830,7 +1074,7 @@ describe('TabSwitchBridge', () => {
     );
     sinon.assert.notCalled(f.control.detach);
     sinon.assert.notCalled(f.create);
-    sinon.assert.calledOnce(f.root.detach);
+    sinon.assert.calledOnce(f.rootRelease);
   });
 
   for (const cleanup of ['control child', 'hidden target', 'root session']) {
@@ -848,7 +1092,7 @@ describe('TabSwitchBridge', () => {
           .withArgs('Target.closeTarget', {targetId: 'hidden-control'})
           .rejects(release);
       } else {
-        f.root.detach.rejects(release);
+        f.rootRelease.rejects(release);
       }
       await assert.rejects(
         f.bridge.createPair(new AbortController().signal),
@@ -868,7 +1112,7 @@ describe('TabSwitchBridge', () => {
           targetId: 'hidden-control',
         }),
       );
-      sinon.assert.calledOnce(f.root.detach);
+      sinon.assert.calledOnce(f.rootRelease);
     });
   }
 
@@ -918,7 +1162,7 @@ describe('TabSwitchBridge', () => {
       );
       sinon.assert.calledOnce(f.create);
       sinon.assert.notCalled(f.remove);
-      sinon.assert.calledOnce(f.root.detach);
+      sinon.assert.calledOnce(f.rootRelease);
     } finally {
       clock.restore();
     }
@@ -943,7 +1187,7 @@ describe('TabSwitchBridge', () => {
       TabSwitchBridgeError,
     );
     sinon.assert.notCalled(f.update);
-    sinon.assert.calledOnce(f.root.detach);
+    sinon.assert.calledOnce(f.rootRelease);
   });
 
   it('accounts for a partial native creation without deleting unbound targets', async () => {
@@ -964,7 +1208,7 @@ describe('TabSwitchBridge', () => {
     sinon.assert.notCalled(f.remove);
     sinon.assert.notCalled(f.markers[0].send);
     sinon.assert.calledOnce(f.create);
-    sinon.assert.calledOnce(f.root.detach);
+    sinon.assert.calledOnce(f.rootRelease);
   });
 
   it('refuses a concurrent creation rather than starting a second window', async () => {
@@ -1027,7 +1271,7 @@ describe('TabSwitchBridge', () => {
       );
       sinon.assert.notCalled(f.create);
       sinon.assert.notCalled(f.update);
-      sinon.assert.calledOnce(f.root.detach);
+      sinon.assert.calledOnce(f.rootRelease);
     });
   }
 
@@ -1061,7 +1305,7 @@ describe('TabSwitchBridge', () => {
     );
     sinon.assert.notCalled(f.update);
     sinon.assert.notCalled(f.remove);
-    sinon.assert.calledOnce(f.root.detach);
+    sinon.assert.calledOnce(f.rootRelease);
   });
 });
 

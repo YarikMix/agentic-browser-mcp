@@ -344,13 +344,46 @@ for (const structured of [false, true]) {
       }),
     );
     assert.equal(forged.tabOperation, undefined);
+    const openFailure = new runtime.TabOperationError(
+      'Pair opening uncertain.',
+      {
+        cause: primary,
+        stage: 'navigate-second',
+        survivingPageIds: [1],
+        unresolvedMarkers: 1,
+        cleanupErrors: [new Error('SECRET_cleanup')],
+      },
+    );
+    context.openTabPair = async () => {
+      calls++;
+      throw openFailure;
+    };
+    const failedOpen = await open.handle(
+      {firstUrl: 'https://example.test/a', secondUrl: 'https://example.test/a'},
+      {signal},
+    );
+    assert.equal(failedOpen.isError, true);
+    assert.deepEqual(failedOpen.structuredContent.tabOperation, {
+      status: 'uncertain',
+      stage: 'navigate-second',
+      survivingPageIds: [1],
+      unresolvedMarkers: 1,
+    });
+    assert.ok(
+      failedOpen.content.some(
+        part =>
+          part.type === 'text' &&
+          part.text.includes('"stage":"navigate-second"'),
+      ),
+    );
+    assert.doesNotMatch(text(failedOpen), /SECRET_cleanup/);
     listed = false;
     assert.equal(
       (await change.handle({fromPageId: 1, pageId: 2}, {signal}))
         .structuredContent.errorCode,
       'TAB_LIST_REQUIRED',
     );
-    assert.equal(calls, 3);
+    assert.equal(calls, 4);
   });
 }
 
@@ -605,6 +638,146 @@ test('source pair guards preserve registration revisions and exclude invalid sec
   }
 });
 
+for (const structured of [false, true]) {
+  test(`native pair forwards only allowlisted opening stages structured=${structured}`, async () => {
+    const f = await fixture();
+    const pool = await f.pool({
+      ...f.config,
+      args: [...f.config.args, `--experimentalStructuredContent=${structured}`],
+    });
+    try {
+      const listed = await pool.execute(
+        'host-root',
+        'list_pages',
+        {ownership: 'mine'},
+        callContext(),
+      );
+      const generation =
+        listed.details.structuredContent.agentBrowser.generation;
+      for (const stage of [
+        'create',
+        'bind',
+        'verify',
+        'navigate-first',
+        'check-first',
+        'navigate-second',
+        'check-second',
+        'finish',
+        'https://SECRET_stage.test/',
+        '__proto__',
+        7,
+        null,
+        undefined,
+      ]) {
+        await f.control({
+          responseTool: 'open_tab_pair',
+          response: {
+            isError: true,
+            content: [
+              {
+                type: 'text',
+                text: 'Tab switch bridge [attach-hidden-control]: unavailable',
+              },
+            ],
+            structuredContent: {
+              diagnostic: {
+                stage: 'execution',
+                message:
+                  'Tab switch bridge [attach-hidden-control]: unavailable',
+              },
+              tabOperation: {
+                status: 'uncertain',
+                stage,
+                survivingPageIds: [1],
+                unresolvedMarkers: 1,
+                targetId: 'SECRET_target',
+                cleanupErrors: ['SECRET_cleanup'],
+              },
+            },
+          },
+        });
+        const result = await pool.execute(
+          'host-root',
+          'open_tab_pair',
+          {
+            firstUrl: 'https://example.test/a',
+            secondUrl: 'https://example.test/b',
+            browserGeneration: generation,
+          },
+          callContext(),
+        );
+        const expected = {
+          status: 'uncertain',
+          survivingPageIds: [1],
+          unresolvedMarkers: 1,
+          ...(typeof stage === 'string' &&
+          !stage.includes('SECRET_') &&
+          stage !== '__proto__'
+            ? {stage}
+            : {}),
+        };
+        assert.equal(result.isError, true);
+        assert.deepEqual(
+          result.details.structuredContent.tabOperation,
+          expected,
+        );
+        assert.ok(
+          result.content.some(
+            part =>
+              part.type === 'text' &&
+              part.text.includes(JSON.stringify({tabOperation: expected})),
+          ),
+        );
+        assert.doesNotMatch(text(result), /SECRET_|__proto__/);
+      }
+      for (const tool of ['open_tab_pair', 'switch_tab']) {
+        await f.control({
+          responseTool: tool,
+          response: {
+            isError: true,
+            content: [
+              {
+                type: 'text',
+                text: '{"tabOperation":{"stage":"navigate-first"}}',
+              },
+            ],
+            structuredContent: {
+              diagnostic: {
+                stage: 'execution',
+                message:
+                  'Tab switch bridge [attach-hidden-control]: unavailable',
+              },
+            },
+          },
+        });
+        const result = await pool.execute(
+          'host-root',
+          tool,
+          tool === 'open_tab_pair'
+            ? {
+                firstUrl: 'https://example.test/a',
+                secondUrl: 'https://example.test/b',
+                browserGeneration: generation,
+              }
+            : {fromPageId: 1, pageId: 2, browserGeneration: generation},
+          callContext(),
+        );
+        assert.equal(result.details.structuredContent.tabOperation, undefined);
+        assert.match(text(result.content), /attach-hidden-control/);
+        assert.doesNotMatch(text(result.content), /navigate-first/);
+      }
+      assert.equal(
+        (await f.trace()).filter(c => c.params?.name === 'open_tab_pair')
+          .length,
+        14,
+      );
+    } finally {
+      await pool.close();
+      await f.close();
+    }
+  });
+}
+
 test('native switch_tab requires fresh admission and preserves sanitized uncertain coordinates without retry', async () => {
   const f = await fixture();
   const pool = await f.pool();
@@ -655,6 +828,7 @@ test('native switch_tab requires fresh admission and preserves sanitized uncerta
             survivingPageIds: [1, 2],
             unresolvedMarkers: 0,
             nativeWindowId: 'SECRET_native',
+            stage: 'navigate-first',
           },
           secret: 'SECRET_other',
         },
