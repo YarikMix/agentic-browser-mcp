@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import {publicTools} from '../omp/catalog.mjs';
+
 import {OMP_RUNTIME_FILES} from './lib/omp-package.mjs';
 import {probeStdio, verifyRuntime, hasTool, toolProperty, hasHiddenFocus, hasNativeVideo, hasRightButton} from './lib/probe.mjs';
 import {inspectPlugin} from './lib/release-store.mjs';
