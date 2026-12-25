@@ -18,7 +18,7 @@ import {
 } from '../../src/telemetry/transformation.js';
 import {zod} from '../../src/third_party/index.js';
 import {addNetworkOverride} from '../../src/tools/networkOverrides.js';
-import {handleDialog} from '../../src/tools/pages.js';
+import {handleDialog, tabSession} from '../../src/tools/pages.js';
 import {createMockParsedArguments} from '../mocks.js';
 
 describe('ownership token telemetry', () => {
@@ -128,6 +128,21 @@ describe('bucketizeDaysSince', () => {
 });
 
 describe('sanitizeParams', () => {
+  it('sanitizes registered tab_session bootstrap without logging the client or conversation identity', () => {
+    const tool = tabSession(createMockParsedArguments());
+    const registeredSchema = zod.object(tool.schema).strict();
+    const params = registeredSchema.parse({
+      action: 'bootstrap',
+      client: 'omp',
+      conversationId: 'conversation-1',
+    });
+
+    assert.deepStrictEqual(sanitizeParams(params, registeredSchema.shape), {
+      action: 'bootstrap',
+      conversation_id_length: 20,
+    });
+  });
+
   it('omits private override objects after registration while preserving ordinary action enums', () => {
     const args = createMockParsedArguments();
     const tool = addNetworkOverride(args);

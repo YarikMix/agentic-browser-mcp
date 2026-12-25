@@ -22,7 +22,6 @@ export interface OwnershipGuard {
 
 export interface SessionInfo {
   sessionId: string;
-  resumeToken?: string;
 }
 
 export interface SessionBootstrapResult {

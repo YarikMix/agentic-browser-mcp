@@ -42,12 +42,8 @@ export class TabOwnershipContext {
     return {browserId, targetId};
   }
 
-  sessionInfo(includeResumeToken: boolean): Promise<SessionInfo> {
-    return this.#session.info(includeResumeToken);
-  }
-
-  resume(token: string): Promise<SessionInfo> {
-    return this.#session.resume(token);
+  sessionInfo(): Promise<SessionInfo> {
+    return this.#session.info();
   }
 
   get isOmp(): boolean {

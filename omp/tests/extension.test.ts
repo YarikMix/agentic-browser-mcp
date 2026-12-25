@@ -7,6 +7,7 @@
 import {toolWireSchema} from '@oh-my-pi/pi-ai';
 import {RegisteredToolAdapter} from '@oh-my-pi/pi-coding-agent/extensibility/extensions/wrapper';
 import {initializeExtensions} from '@oh-my-pi/pi-coding-agent/modes/runtime-init';
+import {resolveApproval} from '@oh-my-pi/pi-coding-agent/tools/approval';
 import {UiNode} from '@oh-my-pi/pi-tui';
 import {renderBlock} from '@oh-my-pi/pi-tui/term/render';
 import {visibleWidth} from '@oh-my-pi/pi-tui/text/width';
@@ -369,7 +370,7 @@ test('metadata, legacy approval key and strict public tab_session schema survive
   try {
     const pool = await f.pool();
     try {
-      // Module loading itself is part of this new extension integration boundary.
+      // Регистрация проверяется через настоящий загрузчик SDK.
       const {registerBrowserTools} = await import('../extension.mjs');
       const connection = await f.bridge.connectToServer(
         'chrome-devtools',
@@ -424,13 +425,18 @@ test('metadata, legacy approval key and strict public tab_session schema survive
         const callsBefore = (await f.trace()).filter(
           entry => entry.method === 'tools/call',
         ).length;
-        const rejected = await tab.execute(
-          'secret-rejected',
-          {action: 'info', includeResumeToken: true},
-          new AbortController().signal,
-        );
-        assert.equal(rejected.isError, true);
-        assert.doesNotMatch(JSON.stringify(rejected), /FIXTURE_RESUME_SECRET/);
+        for (const includeResumeToken of [true, false]) {
+          const rejected = await tab.execute(
+            'secret-rejected',
+            {action: 'info', includeResumeToken},
+            new AbortController().signal,
+          );
+          assert.equal(rejected.isError, true);
+          assert.doesNotMatch(
+            JSON.stringify(rejected),
+            /FIXTURE_RESUME_SECRET/,
+          );
+        }
         assert.equal(
           (await f.trace()).filter(entry => entry.method === 'tools/call')
             .length,
@@ -443,6 +449,73 @@ test('metadata, legacy approval key and strict public tab_session schema survive
       await pool.close();
     }
   } finally {
+    await host.close();
+    await f.close();
+  }
+});
+
+test('real digit-bearing tools retain canonical grants and SDK fail-closed approval keys without alias registration', async () => {
+  const f = await fixture();
+  const host = await agentFixture();
+  const pool = await f.pool();
+  // Регистрация проходит ту же границу загрузки плагина, что и соседние SDK-тесты.
+  const {registerBrowserTools} = await import('../extension.mjs');
+  const tools = ['list_3p_developer_tools', 'execute_3p_developer_tool'].map(
+    name => ({
+      name,
+      description: 'Fixture opt-in tool',
+      inputSchema: {
+        type: 'object',
+        properties: {},
+        additionalProperties: false,
+      },
+      annotations: {readOnlyHint: name === 'list_3p_developer_tools'},
+    }),
+  );
+  const names = tools.map(tool =>
+    native.createMCPToolName('chrome-devtools', tool.name),
+  );
+  const {session} = await sdk.createAgentSession({
+    ...host.options,
+    agentRegistry: new sdk.AgentRegistry(),
+    toolNames: [names[0]],
+    extensions: [api => registerBrowserTools(api, pool, tools)],
+  });
+  try {
+    assert.deepEqual(
+      session.getActiveToolNames().filter(name => name.startsWith('mcp__')),
+      [names[0]],
+    );
+    for (const name of names) {
+      const tool = session.getToolByName(name);
+      assert.ok(tool);
+      assert.ok(tool.legacyName);
+      assert.notEqual(tool.legacyName, tool.name);
+      assert.equal(session.getToolByName(tool.legacyName), undefined);
+      assert.equal(
+        resolveApproval(tool, {}, 'yolo', {[tool.legacyName]: 'deny'}).policy,
+        'deny',
+      );
+      assert.equal(
+        resolveApproval(tool, {}, 'yolo', {[tool.legacyName]: 'prompt'}).policy,
+        'prompt',
+      );
+      assert.equal(
+        resolveApproval(tool, {}, 'always-ask', {[tool.legacyName]: 'allow'})
+          .policy,
+        'prompt',
+      );
+      assert.equal(
+        resolveApproval(tool, {}, 'yolo', {
+          [tool.legacyName]: 'allow',
+          [tool.name]: 'deny',
+        }).policy,
+        'deny',
+      );
+    }
+  } finally {
+    await session.dispose();
+    await pool.close();
     await host.close();
     await f.close();
   }

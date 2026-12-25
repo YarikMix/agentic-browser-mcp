@@ -1347,10 +1347,12 @@ test('catalog public projection validates private capabilities and rejects unser
       inputSchema: {
         type: 'object',
         properties: {
-          action: {enum: ['info', 'bootstrap', 'resume']},
-          client: {type: 'string'},
+          action: {type: 'string', enum: ['info', 'bootstrap']},
+          client: {type: 'string', const: 'omp'},
           conversationId: {type: 'string'},
         },
+        required: ['action'],
+        additionalProperties: false,
       },
       _meta: {secret: 'FIXTURE_RESUME_SECRET'},
     },
@@ -1367,6 +1369,28 @@ test('catalog public projection validates private capabilities and rejects unser
     JSON.stringify(result),
     /conversationId|FIXTURE_RESUME_SECRET|category/,
   );
+  const session = tools.find(tool => tool.name === 'tab_session');
+  assert.ok(session);
+  for (const properties of [
+    {
+      ...session.inputSchema.properties,
+      action: {type: 'string', enum: ['info', 'bootstrap', 'resume']},
+    },
+    {...session.inputSchema.properties, includeResumeToken: {type: 'boolean'}},
+    {...session.inputSchema.properties, resumeToken: {type: 'string'}},
+  ]) {
+    assert.throws(
+      () =>
+        publicTools(
+          tools.map(tool =>
+            tool === session
+              ? {...tool, inputSchema: {...session.inputSchema, properties}}
+              : tool,
+          ),
+        ),
+      {code: 'BROWSER_CATALOG_INVALID'},
+    );
+  }
   assert.throws(() => publicTools([...tools, tools[0]]));
   assert.throws(() =>
     publicTools(tools.filter(tool => tool.name !== 'list_pages')),
@@ -1493,6 +1517,10 @@ for (const mode of [
   'catalog-bootstrap-missing',
   'catalog-duplicate',
   'catalog-runtime-mismatch',
+  'session-resume',
+  'session-token',
+  'session-token-flag',
+  'session-client',
   'browser-window',
   'legacy-video',
 ]) {

@@ -63,7 +63,6 @@ interface WorkerMessage {
   event: string;
   code?: string;
   pid?: number;
-  resumeToken?: string;
   sessionId?: string;
 }
 

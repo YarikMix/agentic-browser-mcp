@@ -6,6 +6,7 @@
 
 import {randomUUID} from 'node:crypto';
 import {once} from 'node:events';
+import path from 'node:path';
 
 import {FileLocks} from '../../../src/ownership/FileLocks.js';
 import {OwnershipStore} from '../../../src/ownership/OwnershipStore.js';
@@ -19,9 +20,9 @@ const start = once(process, 'message');
 process.send?.({event: 'ready'});
 await start;
 try {
-  if (['session', 'resume', 'adopt', 'accept'].includes(mode)) {
+  if (['bootstrap', 'adopt', 'accept'].includes(mode)) {
     const store = new OwnershipStore(root);
-    const session = new TabSession(store);
+    const session = new TabSession(store, path.join(root, 'client-sessions'));
     const registry = new TabRegistry(store, session);
     try {
       const tab = {browserId: 'browser', targetId: 'target'};
@@ -34,15 +35,9 @@ try {
         );
         process.send?.({event: mode === 'adopt' ? 'adopted' : 'accepted'});
       } else {
-        const info =
-          mode === 'resume'
-            ? await session.resume(key)
-            : await session.info(true);
+        const {status, sessionId} = await session.bootstrap('omp', key);
         const next = once(process, 'message');
-        process.send?.({
-          event: mode === 'resume' ? 'resumed' : 'session',
-          ...info,
-        });
+        process.send?.({event: status, sessionId});
         const [command] = await next;
         if (command === 'crash') {
           process.exit(0);

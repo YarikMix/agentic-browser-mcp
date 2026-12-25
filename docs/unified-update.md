@@ -257,6 +257,9 @@ Apply повторяет preflight под private update lock, проверяе�
 проверенного immutable candidate с эффективными флагами профиля и публикует индекс
 **до** смены `current`. Это публичные данные регистрации, не исполняемый код:
 у `tab_session` только info, без приватной схемы, env, путей и credentials.
+Перед проекцией проверяется приватная схема сервера: только info/bootstrap,
+client=omp и conversationId; прежние resume и поля выдачи токена блокируют
+установку до активации. Каждый actor повторяет проверку на живом tools/list.
 
 Индекс — приватный обычный `omp-tools-<hash>.json` рядом с профилем, привязанный
 к releaseId и отпечатку args/env/timeout, включая `CDM_EXTRA_ARGS`. Он не меняет
@@ -302,7 +305,10 @@ alias может перестать разрешаться. Не восстан�
 Запуск отдельного probe не имитирует перезапуск OMP.
 
 Host снимает ID invoking SessionManager до await, сам сохраняет/восстанавливает
-identity и не выдаёт token модели. Main/task/tan и fork разделены, resume сохраняет
+identity и не выдаёт token модели. Ручные action=resume, resumeToken и
+includeResumeToken (даже false) сервер не принимает; публичный tab_session
+допускает только info. Передача offer/accept с transferToken не меняется.
+Main/task/tan и fork разделены, resume сохраняет
 ключ; старые manual records не мигрируются. При пустом mine — явный `new_page`.
 После reconnect нужны свежие pageId и исходный targetId, не URL/title.
 Неоднозначные mutations не replay-ятся; `SESSION_IN_USE` не разрешает takeover.

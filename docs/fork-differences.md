@@ -260,10 +260,18 @@ CrUX «не запрошен» отличается от «нет данных»
   ожидания второй вкладки должна дать `TAB_OWNED_BY_OTHER` до вызова действия,
   а не истечение срока захвата. Проверки: [порядок и освобождение](../tests/ownership/TabOwnershipContext.test.ts),
   [конкуренция за вторую вкладку](../omp/tests/session-pool.test.ts).
-- Resume не перехватывает занятую identity; OMP bootstrap атомарно связывает
-  client + host ID через существующий guarded helper. Ошибки/гонка publication
-  не допускают alias второй пары и не раскрывают credentials. Рестарт Chrome
-  с новым UUID не восстанавливает прежний namespace.
+- Восстановление доступно только OMP host: внутренний tab_session принимает
+  info без токена или bootstrap(client=omp,conversationId) с sessionId/status.
+  Ручные action=resume, resumeToken и includeResumeToken, включая false,
+  отвергаются до смены identity. Приватные форматы, проверки credentials,
+  atomic save и leases сохраняются; SESSION_IN_USE не разрешает takeover.
+  Ошибки/гонка publication не допускают alias второй пары и не раскрывают
+  credentials. Рестарт Chrome с новым UUID не восстанавливает прежний namespace.
+  offer/accept и срок transferToken остаются отдельным механизмом передачи.
+  Проверки: [прямые параметры](../tests/tools/pages.test.ts),
+  [восстановление stdio и target](../tests/session-tabs.test.ts),
+  [pending transfer после рестарта](../tests/fork-network-overrides.test.ts),
+  [приватная persistence](../tests/ownership/TabSession.test.ts).
 - Обязательный pageEffect в [ToolHandler](../src/ToolHandler.ts) охраняет
   init/focus, handler и settlement mutation; plain page evaluate использует
   тот же guard. Read не включает focus; worker evaluate не трогает selected dialog.
@@ -291,6 +299,11 @@ CrUX «не запрошен» отличается от «нет данных»
   Factory регистрирует defaultInactive определения из private release/profile-bound
   [catalog](../omp/catalog.mjs) без запуска MCP. Apply заранее probe-ит candidate
   с эффективными флагами и публикует только публичные данные до activate.
+  До проекции info проверяется точная приватная схема info/bootstrap без
+  снятых полей; прежняя manual схема не допускается ни установкой, ни actor.
+  Проверки: [pool](../omp/tests/session-pool.test.ts),
+  [probe](../tests/marketplace/probe.test.ts),
+  [состав пакета](../tests/marketplace/check-server.test.ts).
   Missing/invalid индекс требует повторного явного apply; symlink не читается.
   Первый вызов создаёт одно рабочее `live:true` соединение на диалог и сверяет
   версию и свежий tools/list с индексом до пользовательских аргументов.
@@ -300,6 +313,10 @@ CrUX «не запрошен» отличается от «нет данных»
   Singleflight actor/lease, fail-closed release identity, lazy bootstrap,
   no uncertain replay; close/switch не затрагивают чужие factories. Strict/explicit
   grants и нормальный MCPTool approval не расширяются.
+  legacyName сохраняется как текущий fail-closed ключ SDK 19.5.0 для deny/prompt
+  у opt-in list_3p_developer_tools/execute_3p_developer_tool: это не регистрация
+  alias и не дополнительный grant; allow со старого ключа не наследуется.
+  Проверка — реальные registration/grants/approval в [extension tests](../omp/tests/extension.test.ts).
   Проверки: [реальные SDK/grants/transport тесты](../omp/tests/).
   Перед выпуском один production-пакет проверяется на standalone **19.5.0**
   с выделенным Chrome; неизвестные хосты не объявляются проверенными.

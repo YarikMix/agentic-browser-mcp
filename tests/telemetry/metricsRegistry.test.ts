@@ -18,7 +18,7 @@ import {
   removeNetworkOverride,
   clearNetworkOverrides,
 } from '../../src/tools/networkOverrides.js';
-import {handleDialog} from '../../src/tools/pages.js';
+import {handleDialog, tabSession} from '../../src/tools/pages.js';
 import type {ToolDefinition} from '../../src/tools/ToolDefinition.js';
 import {createMockParsedArguments} from '../mocks.js';
 
@@ -40,6 +40,50 @@ describe('metricsRegistry', () => {
   });
 
   describe('generateToolMetrics', () => {
+    it('generates tab_session metrics without the bootstrap client and preserves its historical ID as deprecated', () => {
+      const metrics = generateToolMetrics([
+        tabSession(createMockParsedArguments()),
+      ]);
+      assert.deepStrictEqual(metrics, [
+        {
+          name: 'tab_session',
+          args: [
+            {name: 'action', argType: 'string'},
+            {name: 'conversation_id_length', argType: 'number'},
+          ],
+        },
+      ]);
+      assert.deepStrictEqual(
+        applyToExistingMetrics(
+          [
+            {
+              name: 'tab_session',
+              args: [
+                {name: 'action', argType: 'string'},
+                {name: 'client_length', argType: 'number'},
+                {name: 'conversation_id_length', argType: 'number'},
+              ],
+            },
+          ],
+          metrics,
+        ),
+        [
+          {
+            name: 'tab_session',
+            args: [
+              {name: 'action', argType: 'string'},
+              {
+                name: 'client_length',
+                argType: 'number',
+                isDeprecated: true,
+              },
+              {name: 'conversation_id_length', argType: 'number'},
+            ],
+          },
+        ],
+      );
+    });
+
     it('includes scoped override tools without private nested fields and keeps existing action enums', () => {
       const args = createMockParsedArguments();
       assert.deepStrictEqual(

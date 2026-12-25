@@ -1590,11 +1590,13 @@
       },
       {
         "name": "include_resume_token",
-        "argType": "boolean"
+        "argType": "boolean",
+        "isDeprecated": true
       },
       {
         "name": "client_length",
-        "argType": "number"
+        "argType": "number",
+        "isDeprecated": true
       },
       {
         "name": "conversation_id_length",

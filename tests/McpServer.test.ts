@@ -2340,6 +2340,7 @@ describe('server ownership lifecycle', () => {
   ): void {
     it(name, options, async () => {
       using dir = createTempDir('server-ownership-');
+      sinon.stub(os, 'homedir').returns(dir.path);
       try {
         await run(dir);
       } finally {
@@ -2454,9 +2455,7 @@ describe('server ownership lifecycle', () => {
         });
         assert.ok(record);
         assert.strictEqual(record.transfer, undefined);
-        const info = await f.adapter.sessionInfo(true);
-        assert.ok(info.resumeToken);
-        await assert.rejects(f.adapter.resume(info.resumeToken), {
+        await assert.rejects(f.adapter.bootstrap('omp', 'fixture-server'), {
           code: 'OWNERSHIP_BUSY',
         });
       } finally {
@@ -2509,7 +2508,7 @@ describe('server ownership lifecycle', () => {
       });
       assert.strictEqual(
         record?.ownerSessionId,
-        (await f.adapter.sessionInfo(false)).sessionId,
+        (await f.adapter.sessionInfo()).sessionId,
       );
       const restrictedCalls: Array<[string, Record<string, unknown>]> = [
         ['add_network_override', input],
@@ -2683,8 +2682,7 @@ describe('server ownership lifecycle', () => {
         match: {url: 'https://fixture.test/items'},
         action: {type: 'continue'},
       });
-      const info = await f.adapter.sessionInfo(true);
-      assert.ok(info.resumeToken);
+      await f.adapter.bootstrap('omp', 'fixture-server');
       f.session.send
         .withArgs('Fetch.disable')
         .rejects(new Error('disable unconfirmed'));
@@ -2693,7 +2691,7 @@ describe('server ownership lifecycle', () => {
       await assert.rejects(f.server.close(), /cleanup/i);
       const contender = new TabSession(f.store);
       try {
-        await assert.rejects(contender.resume(info.resumeToken), {
+        await assert.rejects(contender.bootstrap('omp', 'fixture-server'), {
           code: 'SESSION_IN_USE',
         });
       } finally {
@@ -2729,8 +2727,7 @@ describe('server ownership lifecycle', () => {
         } else {
           page.setIsRunningPerformanceTrace(true);
         }
-        const info = await f.adapter.sessionInfo(true);
-        assert.ok(info.resumeToken);
+        await f.adapter.bootstrap('omp', 'fixture-server');
         const releaseLease = sinon.spy(TabSession.prototype, 'close');
         f.browserManager.close.callsFake(async () => {
           sinon.stub(f.browser, 'connected').get(() => false);
@@ -2748,7 +2745,7 @@ describe('server ownership lifecycle', () => {
         sinon.assert.notCalled(releaseLease);
         const contender = new TabSession(new OwnershipStore(f.directory.path));
         try {
-          await assert.rejects(contender.resume(info.resumeToken), {
+          await assert.rejects(contender.bootstrap('omp', 'fixture-server'), {
             code: 'SESSION_IN_USE',
           });
         } finally {
@@ -2766,8 +2763,7 @@ describe('server ownership lifecycle', () => {
         match: {url: 'https://fixture.test/items'},
         action: {type: 'continue'},
       });
-      const info = await f.adapter.sessionInfo(true);
-      assert.ok(info.resumeToken);
+      const info = await f.adapter.bootstrap('omp', 'fixture-server');
       f.session.send
         .withArgs('Fetch.disable')
         .rejects(new Error('disable unconfirmed'));
@@ -2779,7 +2775,7 @@ describe('server ownership lifecycle', () => {
       const contender = new TabSession(f.store);
       try {
         assert.strictEqual(
-          (await contender.resume(info.resumeToken)).sessionId,
+          (await contender.bootstrap('omp', 'fixture-server')).sessionId,
           info.sessionId,
         );
       } finally {
@@ -2792,7 +2788,7 @@ describe('server ownership lifecycle', () => {
     'preserves one server session when its context reconnects',
     async dir => {
       const {server, browserManager, context, adapter} = await fixture(dir);
-      const before = await adapter.sessionInfo(false);
+      const before = await adapter.sessionInfo();
       await server.callTool('list_pages');
       const replacement = createMockPuppeteerBrowser();
       replacement.targets.returns([]);
@@ -2800,7 +2796,7 @@ describe('server ownership lifecycle', () => {
       await server.callTool('list_pages');
       assert.strictEqual(context.browser, replacement);
       assert.strictEqual(
-        (await adapter.sessionInfo(false)).sessionId,
+        (await adapter.sessionInfo()).sessionId,
         before.sessionId,
       );
     },
@@ -2811,8 +2807,7 @@ describe('server ownership lifecycle', () => {
     async dir => {
       const {server, browserManager, context, adapter, directory} =
         await fixture(dir);
-      const info = await adapter.sessionInfo(true);
-      assert.ok(info.resumeToken);
+      const info = await adapter.bootstrap('omp', 'fixture-server');
       sinon
         .stub(context, 'dispose')
         .throws(new Error('context teardown failed'));
@@ -2821,7 +2816,7 @@ describe('server ownership lifecycle', () => {
       const contender = new TabSession(new OwnershipStore(directory.path));
       try {
         assert.strictEqual(
-          (await contender.resume(info.resumeToken)).sessionId,
+          (await contender.bootstrap('omp', 'fixture-server')).sessionId,
           info.sessionId,
         );
       } finally {
@@ -2834,8 +2829,7 @@ describe('server ownership lifecycle', () => {
     'holds the lease until an admitted guarded effect settles after browser teardown',
     async dir => {
       const {server, browserManager, adapter, directory} = await fixture(dir);
-      const info = await adapter.sessionInfo(true);
-      assert.ok(info.resumeToken);
+      const info = await adapter.bootstrap('omp', 'fixture-server');
       const started = Promise.withResolvers<void>();
       const finish = Promise.withResolvers<void>();
       const rollback = sinon.stub().resolves();
@@ -2848,10 +2842,10 @@ describe('server ownership lifecycle', () => {
       const closed = server.close();
       const contender = new TabSession(new OwnershipStore(directory.path));
       try {
-        await assert.rejects(adapter.resume(info.resumeToken), {
+        await assert.rejects(adapter.bootstrap('omp', 'fixture-server'), {
           code: 'OWNERSHIP_BUSY',
         });
-        await assert.rejects(contender.resume(info.resumeToken), {
+        await assert.rejects(contender.bootstrap('omp', 'fixture-server'), {
           code: 'SESSION_IN_USE',
         });
         await settle();
@@ -2861,7 +2855,7 @@ describe('server ownership lifecycle', () => {
         await closed;
         sinon.assert.notCalled(rollback);
         assert.strictEqual(
-          (await contender.resume(info.resumeToken)).sessionId,
+          (await contender.bootstrap('omp', 'fixture-server')).sessionId,
           info.sessionId,
         );
       } finally {
@@ -2970,7 +2964,7 @@ describe('server ownership lifecycle', () => {
         toFake: ['setTimeout', 'clearTimeout'],
       });
       const f = await fixture(dir, {idleTimeout: '1s'});
-      const info = await f.adapter.sessionInfo(false);
+      const info = await f.adapter.sessionInfo();
       const cleanup = Promise.withResolvers<void>();
       const release = sinon
         .stub(f.context, 'disposeNetworkOverrides')
@@ -2997,7 +2991,7 @@ describe('server ownership lifecycle', () => {
       );
       assert.strictEqual(f.context.browser, replacement);
       assert.strictEqual(
-        (await f.adapter.sessionInfo(false)).sessionId,
+        (await f.adapter.sessionInfo()).sessionId,
         info.sessionId,
       );
       sinon.assert.notCalled(releaseLease);
@@ -3011,7 +3005,7 @@ describe('server ownership lifecycle', () => {
         toFake: ['setTimeout', 'clearTimeout'],
       });
       const f = await fixture(dir, {idleTimeout: '1s'});
-      const info = await f.adapter.sessionInfo(false);
+      const info = await f.adapter.sessionInfo();
       const release = sinon
         .stub(f.context, 'disposeNetworkOverrides')
         .rejects(new Error('cleanup unconfirmed'));
@@ -3023,7 +3017,7 @@ describe('server ownership lifecycle', () => {
         sinon.assert.notCalled(releaseLease);
         assert.strictEqual(f.context.browser, f.browser);
         assert.strictEqual(
-          (await f.adapter.sessionInfo(false)).sessionId,
+          (await f.adapter.sessionInfo()).sessionId,
           info.sessionId,
         );
       } finally {

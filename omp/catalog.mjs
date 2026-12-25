@@ -103,13 +103,17 @@ export function publicTools(tools) {
   return sortedTools(tools, tool => {
     const data = toolData(tool);
     if (tool.name === 'tab_session') {
-      const properties = tool.inputSchema.properties;
+      const schema = tool.inputSchema;
+      const properties = schema.properties;
       if (
-        !Array.isArray(properties.action?.enum) ||
-        !['info', 'bootstrap'].every(action =>
-          properties.action.enum.includes(action),
-        ) ||
+        schema.additionalProperties !== false ||
+        !isDeepStrictEqual(schema.required, ['action']) ||
+        Object.keys(properties).sort().join(',') !==
+          'action,client,conversationId' ||
+        properties.action?.type !== 'string' ||
+        !isDeepStrictEqual(properties.action.enum, ['info', 'bootstrap']) ||
         properties.client?.type !== 'string' ||
+        properties.client.const !== 'omp' ||
         properties.conversationId?.type !== 'string'
       ) {
         fail();

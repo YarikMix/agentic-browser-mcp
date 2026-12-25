@@ -14,9 +14,10 @@ import {setImmediate} from 'node:timers/promises';
 
 import {ensureAgentChrome} from '../../src/agentChrome/startup.mjs';
 import {FileLocks, OwnershipFiles} from '../../src/ownership/FileLocks.ts';
-import {saveState} from '../../src/ownership/session-state.mjs';
+import {loadState, saveState} from '../../src/ownership/session-state.mjs';
 import type {CallToolResult} from '../../src/third_party/index.js';
 import {assertOpposingPairLockOrder} from '../../tests/ownership/pair-lock-scenario.js';
+import {publicTools} from '../catalog.mjs';
 
 import {
   callContext,
@@ -32,6 +33,146 @@ import {
 } from './fixtures/server-diagnostics.js';
 
 const text = (value: unknown) => JSON.stringify(value);
+
+test('source tab_session rejects manual requests including false before session access without echoing credentials', async () => {
+  const runtime = sourceResponseRuntime();
+  let calls = 0;
+  const context = {
+    captureTabListAdmission() {},
+    taskQueue: new runtime.TaskRunner().createQueue(),
+    getTabSessionInfo: async () => {
+      calls++;
+      return {sessionId: 'unchanged'};
+    },
+    bootstrapTabSession: async () => {
+      calls++;
+      return {sessionId: 'changed', status: 'created'};
+    },
+  };
+  const args = {categoryNavigation: true, experimentalStructuredContent: true};
+  const handler = new runtime.ToolHandler(
+    runtime.tabSession(args),
+    {resolved: args},
+    async () => context,
+    () => {},
+  );
+  for (const params of [
+    {action: 'info', includeResumeToken: false},
+    {action: 'info', includeResumeToken: true},
+    {action: 'resume', resumeToken: 'REJECTED_MANUAL_SECRET'},
+    {action: 'info', resumeToken: 'REJECTED_MANUAL_SECRET'},
+    {
+      action: 'bootstrap',
+      client: 'omp',
+      conversationId: 'fixture',
+      includeResumeToken: false,
+    },
+    {action: 'bootstrap', client: 'other', conversationId: 'fixture'},
+  ]) {
+    const result = await handler.handle(params);
+    assert.equal(result.isError, true);
+    assert.doesNotMatch(text(result), /REJECTED_MANUAL_SECRET/);
+    assert.equal(calls, 0);
+  }
+  const info = await handler.handle({action: 'info'});
+  assert.equal(info.isError, undefined);
+  assert.equal(calls, 1);
+  assert.equal(info.structuredContent.message, '{"sessionId":"unchanged"}');
+});
+
+test('source OMP restart restores the exact owner while independent conversations and pending transfers remain protected', async () => {
+  const f = await fixture();
+  const {OwnershipStore, TabSession, TabRegistry} = sourceOwnershipRuntime();
+  const root = path.join(f.root, 'private-recovery');
+  const stateDir = path.join(f.root, 'client-sessions');
+  const store = new OwnershipStore(root);
+  const owner = new TabSession(store, stateDir);
+  const peer = new TabSession(new OwnershipStore(root), stateDir);
+  const restored = new TabSession(new OwnershipStore(root), stateDir);
+  const registry = new TabRegistry(store, owner);
+  const peerRegistry = new TabRegistry(new OwnershipStore(root), peer);
+  const restoredRegistry = new TabRegistry(new OwnershipStore(root), restored);
+  const tab = {browserId: 'browser', targetId: 'original-target'};
+  const peerTab = {browserId: 'browser', targetId: 'peer-target'};
+  try {
+    const original = await owner.bootstrap('omp', 'host-root');
+    const other = await peer.bootstrap('omp', 'host-task');
+    assert.notEqual(original.sessionId, other.sessionId);
+    await registry.registerCreated(tab);
+    await peerRegistry.registerCreated(peerTab);
+    const saved = await loadState({
+      client: 'omp',
+      conversationId: 'host-root',
+      stateDir,
+    });
+    assert.ok(saved.record);
+    const bytes = await readFile(saved.path);
+    const info = await owner.info();
+    assert.deepEqual(info, {sessionId: original.sessionId});
+    assert.equal(text(info).includes(saved.record.resumeToken), false);
+    const offered = await registry.manage(tab, {action: 'offer'});
+    assert.equal(typeof offered.transferToken, 'string');
+    await assert.rejects(restored.bootstrap('omp', 'host-root'), {
+      code: 'SESSION_IN_USE',
+    });
+    let effects = 0;
+    await assert.rejects(
+      peerRegistry.withOwnedTab(tab, async () => {
+        effects++;
+      }),
+      {code: 'TAB_OWNED_BY_OTHER'},
+    );
+    assert.equal(effects, 0);
+    await registry.close();
+    await owner.close();
+    assert.deepEqual(await restored.bootstrap('omp', 'host-root'), {
+      status: 'resumed',
+      sessionId: original.sessionId,
+    });
+    assert.deepEqual(await restoredRegistry.getOwnership(tab), {
+      state: 'owned',
+      sessionId: original.sessionId,
+    });
+    assert.deepEqual(await peerRegistry.getOwnership(peerTab), {
+      state: 'owned',
+      sessionId: other.sessionId,
+    });
+    assert.deepEqual(await readFile(saved.path), bytes);
+    await assert.rejects(
+      restoredRegistry.withOwnedNetworkRequest(tab, async () => {
+        effects++;
+      }),
+      {code: 'OWNERSHIP_BUSY'},
+    );
+    assert.equal(effects, 0);
+    await peerRegistry.manage(tab, {
+      action: 'accept',
+      transferToken: offered.transferToken,
+    });
+    await assert.rejects(
+      restoredRegistry.withOwnedTab(tab, async () => {
+        effects++;
+      }),
+      {code: 'TAB_OWNED_BY_OTHER'},
+    );
+    await assert.rejects(
+      peerRegistry.manage(tab, {
+        action: 'accept',
+        transferToken: offered.transferToken,
+      }),
+      {code: 'TRANSFER_INVALID'},
+    );
+    assert.equal(effects, 0);
+  } finally {
+    await Promise.all([
+      registry.close(),
+      peerRegistry.close(),
+      restoredRegistry.close(),
+    ]);
+    await Promise.all([owner.close(), peer.close(), restored.close()]);
+    await f.close();
+  }
+});
 
 for (const structured of [false, true]) {
   test(`source pair commands validate before effects and return receipts structured=${structured}`, async () => {
@@ -3177,6 +3318,8 @@ test('public tab_session rejects setup/secret actions and returns info without a
         {action: 'resume', resumeToken: 'FIXTURE_RESUME_SECRET'},
         {action: 'bootstrap', client: 'omp', conversationId: 'attacker'},
         {action: 'info', includeResumeToken: true},
+        {action: 'info', includeResumeToken: false},
+        {action: 'info', resumeToken: 'FIXTURE_RESUME_SECRET'},
         {action: 'info', stateDir: '/foreign'},
       ]) {
         const result = await pool.execute(
@@ -3198,7 +3341,17 @@ test('public tab_session rejects setup/secret actions and returns info without a
         callContext(),
       );
       assert.equal(info.isError, undefined);
-      assert.doesNotMatch(text(info), /FIXTURE_RESUME_SECRET/);
+      assert.deepEqual(
+        (await f.trace())
+          .filter(
+            entry =>
+              entry.params?.name === 'tab_session' &&
+              entry.params.arguments?.action === 'info',
+          )
+          .map(entry => entry.params?.arguments),
+        [{action: 'info'}],
+      );
+      assert.doesNotMatch(text(info), /FIXTURE_RESUME_SECRET|resumeToken/);
       assert.equal(
         (await f.trace()).filter(
           entry =>
@@ -3209,6 +3362,73 @@ test('public tab_session rejects setup/secret actions and returns info without a
       );
     } finally {
       await pool.close();
+    }
+  } finally {
+    await f.close();
+  }
+});
+
+test('private session schemas reject retired manual capabilities before public projection and actor activation', async () => {
+  const f = await fixture();
+  const schema = {
+    type: 'object',
+    properties: {
+      action: {type: 'string', enum: ['info', 'bootstrap']},
+      client: {type: 'string', const: 'omp'},
+      conversationId: {type: 'string'},
+    },
+    required: ['action'],
+    additionalProperties: false,
+  };
+  try {
+    for (const obsolete of [
+      {
+        ...schema,
+        properties: {
+          ...schema.properties,
+          action: {type: 'string', enum: ['info', 'resume', 'bootstrap']},
+        },
+      },
+      {
+        ...schema,
+        properties: {...schema.properties, resumeToken: {type: 'string'}},
+      },
+      {
+        ...schema,
+        properties: {
+          ...schema.properties,
+          includeResumeToken: {type: 'boolean'},
+        },
+      },
+      {...schema, properties: {...schema.properties, client: {type: 'string'}}},
+      {...schema, additionalProperties: true},
+      {...schema, required: []},
+    ]) {
+      const tools = f.wireTools.map(tool =>
+        tool.name === 'tab_session' ? {...tool, inputSchema: obsolete} : tool,
+      );
+      assert.throws(() => publicTools(tools), {
+        code: 'BROWSER_CATALOG_INVALID',
+      });
+      const pool = await f.pool();
+      const listing = spyOn(f.bridge, 'listTools').mockResolvedValue(tools);
+      try {
+        const rejected = await pool.execute(
+          'schema-caller',
+          'list_pages',
+          {},
+          callContext('schema-caller'),
+        );
+        assert.equal(rejected.isError, true);
+        assert.match(text(rejected), /BROWSER_CATALOG_MISMATCH/);
+        assert.equal(
+          (await f.trace()).some(entry => entry.params?.name === 'tab_session'),
+          false,
+        );
+      } finally {
+        listing.mockRestore();
+        await pool.close();
+      }
     }
   } finally {
     await f.close();

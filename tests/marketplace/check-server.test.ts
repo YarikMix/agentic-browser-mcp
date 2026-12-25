@@ -68,10 +68,9 @@ async function checker(
       recursive: true,
     });
     await mkdir(path.join(f.root, 'omp'));
-    await cp(
-      'omp/launch-options.mjs',
-      path.join(f.root, 'omp/launch-options.mjs'),
-    );
+    for (const name of ['launch-options.mjs', 'catalog.mjs']) {
+      await cp(`omp/${name}`, path.join(f.root, `omp/${name}`));
+    }
     await mkdir(path.join(f.root, 'plugins'));
     await cp(f.plugin, path.join(f.root, 'plugins/chrome-devtools'), {
       recursive: true,
@@ -1269,6 +1268,23 @@ describe('packaged checker CLI', () => {
       );
       assert.equal(result.code, 1, result.output);
       assert.match(result.output, /FAIL packaged tab switch extension/);
+    });
+  }
+
+  for (const mode of [
+    'session-resume',
+    'session-token',
+    'session-token-flag',
+    'session-client',
+  ]) {
+    it(`rejects obsolete private session schema ${mode}`, async () => {
+      const result = await checker(mode, true, 'out/Default/gen/src');
+      assert.notEqual(result.code, 0);
+      assert.doesNotMatch(result.output, /FIXTURE_RESUME_SECRET/);
+      assert.equal(
+        result.trace.some(entry => entry.params?.name === 'tab_session'),
+        false,
+      );
     });
   }
 

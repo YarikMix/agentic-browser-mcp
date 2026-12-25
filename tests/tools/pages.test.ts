@@ -195,7 +195,7 @@ describe('pages', () => {
         await assert.rejects(
           tool('tab_session').handler({params}, response, context),
         );
-        sinon.assert.notCalled(context.resumeTabSession);
+        sinon.assert.notCalled(context.bootstrapTabSession);
         sinon.assert.notCalled(context.getTabSessionInfo);
         sinon.assert.notCalled(response.appendResponseLine);
       });
@@ -237,7 +237,7 @@ describe('pages', () => {
         response,
         context,
       );
-      sinon.assert.calledOnceWithExactly(context.getTabSessionInfo, false);
+      sinon.assert.calledOnceWithExactly(context.getTabSessionInfo);
       sinon.assert.calledOnceWithExactly(
         response.appendResponseLine,
         '{"sessionId":"session-a"}',
@@ -245,52 +245,17 @@ describe('pages', () => {
       sinon.assert.notCalled(response.setIncludePages);
     });
 
-    it('exposes the resume token only when requested explicitly', async () => {
-      const {context, response} = createHandlerMocks();
-      context.getTabSessionInfo.resolves({
-        sessionId: 'session-a',
-        resumeToken: 'resume-secret',
-      });
-      await tool('tab_session').handler(
-        {params: {action: 'info', includeResumeToken: true}},
-        response,
-        context,
-      );
-      sinon.assert.calledOnceWithExactly(context.getTabSessionInfo, true);
-      sinon.assert.calledOnceWithExactly(
-        response.appendResponseLine,
-        '{"sessionId":"session-a","resumeToken":"resume-secret"}',
-      );
-    });
-
-    it('passes the unmodified resume token to the context', async () => {
-      const {context, response} = createHandlerMocks();
-      context.resumeTabSession.resolves({sessionId: 'session-a'});
-      await tool('tab_session').handler(
-        {params: {action: 'resume', resumeToken: 'resume-secret'}},
-        response,
-        context,
-      );
-      sinon.assert.calledOnceWithExactly(
-        context.resumeTabSession,
-        'resume-secret',
-      );
-      sinon.assert.notCalled(context.getTabSessionInfo);
-    });
-
     for (const params of [
       {},
       {action: 'invalid'},
       {action: 'resume'},
-      {action: 'resume', resumeToken: ''},
+      {action: 'resume', resumeToken: 'resume-secret'},
       {action: 'info', resumeToken: 'resume-secret'},
-      {
-        action: 'resume',
-        resumeToken: 'resume-secret',
-        includeResumeToken: true,
-      },
+      {action: 'info', includeResumeToken: true},
+      {action: 'info', includeResumeToken: false},
+      {action: 'bootstrap', client: 'other', conversationId: 'fixture-root'},
     ]) {
-      it(`rejects invalid session arguments ${JSON.stringify(params)} before mutation`, async () => {
+      it(`rejects retired or invalid session arguments ${JSON.stringify(params)} before mutation`, async () => {
         const {context, response} = createHandlerMocks();
         await assert.rejects(
           tool('tab_session').handler({params}, response, context),
@@ -300,8 +265,9 @@ describe('pages', () => {
             return true;
           },
         );
-        sinon.assert.notCalled(context.resumeTabSession);
+        sinon.assert.notCalled(context.bootstrapTabSession);
         sinon.assert.notCalled(context.getTabSessionInfo);
+        sinon.assert.notCalled(response.appendResponseLine);
       });
     }
 

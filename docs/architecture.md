@@ -43,6 +43,10 @@ sequenceDiagram
   [Пул](../omp/session-pool.mjs) связывает его с MCP-соединением и поколением.
   `get_server_version` не требует Chrome. Затем нужен успешный
   `list_pages {"ownership":"mine"}`. Потеря соединения не разрешает повтор.
+  В публичном tab_session только info без секретов; приватный host bootstrap
+  восстанавливает identity из состояния OMP, без ручного resume и выдачи токена.
+  [Проверка каталога](../omp/catalog.mjs) отвергает прежнюю приватную схему до
+  регистрации/активации, а не просто скрывает её поля от модели.
 - [Сервер](../src/index.ts) создаёт контекст по требованию.
   [BrowserManager](../src/BrowserManager.ts) отвечает за подключение,
   [ToolHandler](../src/ToolHandler.ts) — за очередь и допуск. Очередь упорядочивает
@@ -124,6 +128,13 @@ sequenceDiagram
   [TabVisibility](../src/TabVisibility.ts) проверяет события. Тесты:
   [маркеры](../tests/TabPairs.test.ts), [мост](../tests/TabSwitchBridge.test.ts),
   [видимость](../tests/TabVisibility.test.ts), [эмуляция](../tests/McpPage.test.ts).
+- **Восстановление сессии.** [TabSession](../src/ownership/TabSession.ts) сохраняет
+  приватные credentials, атомарную публикацию и leases. Единственный внешний
+  способ восстановления — bootstrap вызывающего OMP host; SESSION_IN_USE
+  не разрешает захват. Проверки: [настоящий stdio](../tests/session-tabs.test.ts),
+  [приватные state/lease отказы](../tests/ownership/TabSession.test.ts),
+  [каталог и запрет ручных полей](../omp/tests/session-pool.test.ts) и
+  [установка](../omp/tests/install.test.ts). Передача offer/accept — другой механизм.
 - **Гонка владельцев.** [TabOwnershipContext](../src/TabOwnershipContext.ts)
   захватывает обе вкладки в порядке `targetId`, не в порядке перехода.
   Сверьте [встречные переходы](../tests/ownership/TabOwnershipContext.test.ts)

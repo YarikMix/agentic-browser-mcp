@@ -980,9 +980,7 @@ export class BrowserSessionPool {
       callStarted = true;
       const result = await definition.execute(
         callContext.toolCallId,
-        toolName === 'tab_session'
-          ? {action: 'info', includeResumeToken: false}
-          : params,
+        params,
         signal,
         callContext.onUpdate,
         callContext.ctx,

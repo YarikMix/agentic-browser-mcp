@@ -160,7 +160,7 @@ interface OwnershipBrowser {
 
 export async function withOwnershipBrowser(
   callback: (harness: OwnershipBrowser) => Promise<void>,
-  options: {ownershipDir?: string; port?: number} = {},
+  options: {ownershipDir?: string; stateDir?: string; port?: number} = {},
 ): Promise<void> {
   using directory = createTempDir('session-tabs-live-');
   await withBrowser(
@@ -170,7 +170,14 @@ export async function withOwnershipBrowser(
       assert.match(url.pathname, /^\/devtools\/browser\/[a-f0-9-]+$/i);
       assert.notEqual(url.port, '9333');
       const ownershipDir = options.ownershipDir ?? directory.path;
-      const home = path.join(directory.path, 'home');
+      const stateDir =
+        options.stateDir ??
+        path.join(
+          directory.path,
+          'home',
+          '.local/share/chrome-devtools-mcp/client-sessions',
+        );
+      const home = path.resolve(stateDir, '../../../..');
       const relay = await createRelay(endpoint);
       const resources = new OwnershipResources(
         () => relay.close(),
@@ -185,10 +192,7 @@ export async function withOwnershipBrowser(
           browser,
           humanTab,
           ownershipDir,
-          stateDir: path.join(
-            home,
-            '.local/share/chrome-devtools-mcp/client-sessions',
-          ),
+          stateDir,
           endpoint,
           relay,
           async startClient(throughRelay = false) {
