@@ -321,15 +321,13 @@
 
 ### `tab_session`
 
-**Description:** Inspect the current tab session, resume with its secret token, or bootstrap using an invoking host identity without returning credentials.
+**Description:** Inspect the current tab session or bootstrap it using the invoking OMP host identity without returning credentials.
 
 **Parameters:**
 
-- **action** (enum: "info", "resume", "bootstrap") **(required)**: Inspect, resume or bootstrap the logical tab session.
+- **action** (enum: "info", "bootstrap") **(required)**: Inspect the logical tab session or bootstrap it for the OMP host.
 - **client** (string) _(optional)_: Client namespace for host bootstrap.
 - **conversationId** (string) _(optional)_: Invoking host conversation ID for bootstrap.
-- **includeResumeToken** (boolean) _(optional)_: Include the secret resume token in an info response.
-- **resumeToken** (string) _(optional)_: Secret token required for resume.
 
 ---
 
