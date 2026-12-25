@@ -31,23 +31,46 @@ export async function assertOpposingPairLockOrder(
         return lease;
       }
       if (position === 2) {
-        if (key === firstKey) {
-          const waiting = locks.acquire(key);
-          secondAttempted.resolve();
-          return await waiting;
+        assert.equal(
+          key,
+          firstKey,
+          'Opposing pairs must request the same first key',
+        );
+        const lease = await locks.tryAcquire(key);
+        try {
+          assert.equal(
+            lease,
+            undefined,
+            'The first pair must hold the real lease',
+          );
+        } finally {
+          await lease?.release();
         }
-        // При инверсии встречная пара уже держит другой первый lease.
-        const lease = await locks.acquire(key);
         secondAttempted.resolve();
-        return lease;
+        assert.ok(first);
+        await first;
+        return await locks.acquire(key);
       }
       return await locks.acquire(key);
     };
     first = adapter.withOwnedPair('b', 'a', async () => 'first');
-    await firstLocked.promise;
+    await Promise.race([
+      firstLocked.promise,
+      first.then(() =>
+        assert.fail('The first pair completed before its pause'),
+      ),
+    ]);
     second = adapter.withOwnedPair('a', 'b', async () => 'second');
     const completed = Promise.allSettled([first, second]);
-    await secondAttempted.promise;
+    await Promise.race([
+      secondAttempted.promise,
+      first.then(() =>
+        assert.fail('The first pair completed before contention'),
+      ),
+      second.then(() =>
+        assert.fail('The second pair completed without contention'),
+      ),
+    ]);
     releaseFirst.resolve();
     assert.deepEqual(await completed, [
       {status: 'fulfilled', value: 'first'},

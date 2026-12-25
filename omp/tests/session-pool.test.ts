@@ -279,7 +279,7 @@ test('source opposing pairs paused after the first real lease complete without l
   const session = new TabSession(store);
   const registry = new TabRegistry(store, session);
   const adapter = new TabOwnershipContext(session, registry, 'browser');
-  const locks = new FileLocks(root, {waitTimeoutMs: 100, pollIntervalMs: 1});
+  const locks = new FileLocks(root);
   try {
     await adapter.registerCreated('a', async () => {});
     await adapter.registerCreated('b', async () => {});

@@ -102,10 +102,7 @@ describe('TabOwnershipContext', () => {
       await using f = await fixture();
       await f.adapter.registerCreated('a', async () => {});
       await f.adapter.registerCreated('b', async () => {});
-      const locks = new FileLocks(f.path, {
-        waitTimeoutMs: 100,
-        pollIntervalMs: 1,
-      });
+      const locks = new FileLocks(f.path);
       await assertOpposingPairLockOrder(f.adapter, f.store.locks, locks);
     },
   );
