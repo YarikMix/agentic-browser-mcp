@@ -1529,6 +1529,11 @@ for (const delayed of ['write', 'release']) {
     const finish = Promise.withResolvers<void>();
     const atLock = Promise.withResolvers<void>();
     const acquire = Promise.withResolvers<void>();
+    const failed = Promise.withResolvers<never>();
+    const calls: Array<Promise<string>> = [];
+    const deadline = performance.now() + 10000;
+    let published: unknown;
+    let observed = false;
     const files = {
       directory: f.files.directory.bind(f.files),
       read: f.files.read.bind(f.files),
@@ -1538,6 +1543,7 @@ for (const delayed of ['write', 'release']) {
           await finish.promise;
         }
         await f.files.write(location, value);
+        published = value;
       },
     };
     const locks = {
@@ -1556,34 +1562,66 @@ for (const delayed of ['write', 'release']) {
       },
     };
     try {
-      const first = assert.rejects(
-        f.run({files, locks, clock}),
-        /AGENT_CHROME_KICKSTART_FAILED/,
+      const first = f.run({
+        files,
+        locks,
+        clock,
+        deadline,
+        readinessMs: 10000,
+      });
+      calls.push(first);
+      first.then(
+        () =>
+          failed.reject(new Error('Owner completed before synchronization')),
+        failed.reject,
       );
       f.release.resolve();
-      await finalizing.promise;
-      const second = assert.rejects(
-        f.run({
-          clock,
-          locks: {
-            async tryAcquire(key: string) {
-              atLock.resolve();
-              await acquire.promise;
-              return await new FileLocks(f.root).tryAcquire(key);
-            },
+      await Promise.race([finalizing.promise, failed.promise]);
+      const second = f.run({
+        clock,
+        deadline,
+        readinessMs: 25,
+        files: {
+          directory: f.files.directory.bind(f.files),
+          async read(location: string) {
+            const value = await f.files.read(location);
+            assert.notEqual(published, undefined);
+            assert.deepEqual(value, published);
+            observed = true;
+            return value;
           },
-        }),
-        /AGENT_CHROME_TIMEOUT/,
+          write: f.files.write.bind(f.files),
+        },
+        locks: {
+          async tryAcquire(key: string) {
+            atLock.resolve();
+            await acquire.promise;
+            const lease = await new FileLocks(f.root).tryAcquire(key);
+            assert.ok(lease);
+            return lease;
+          },
+        },
+      });
+      calls.push(second);
+      second.then(
+        () =>
+          failed.reject(new Error('Waiter completed before synchronization')),
+        failed.reject,
       );
-      await atLock.promise;
+      await Promise.race([atLock.promise, failed.promise]);
       finish.resolve();
-      await first;
+      await Promise.allSettled([first]);
       acquire.resolve();
-      await second;
+      await Promise.allSettled(calls);
+      await assert.rejects(first, /AGENT_CHROME_KICKSTART_FAILED/);
+      await assert.rejects(second, /AGENT_CHROME_TIMEOUT/);
+      assert.equal(observed, true);
       assert.equal(f.kicks, 1);
     } finally {
+      f.release.resolve();
       finish.resolve();
       acquire.resolve();
+      await Promise.allSettled(calls);
       await f.close();
     }
   });
