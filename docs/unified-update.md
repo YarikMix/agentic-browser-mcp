@@ -164,32 +164,54 @@ minimized, лишняя вкладка или другой origin — отказ
 
 Сначала выполните получение артефакта, проверку checksum, полного source SHA,
 run provenance и выбор checkout того же SHA по
-[README](../README.md#получить-и-проверить-пакет-actions). Затем из этого checkout,
-с Bun в PATH и доступным нативным OMP:
+[README](../README.md#получить-и-проверить-пакет-actions). Команды выполняются из этого
+checkout, с Bun в PATH и доступным нативным OMP. `--plugin-dir` указывает на пакет
+из распакованного архива, не `plugins/chrome-devtools` в исходниках.
+
+**Первая установка.** До первого preview подготовьте отдельный приватный файл
+`/absolute/native-omp.json` режима 0600 по [примеру JSON](#профиль-первой-установки).
+Укажите точный `bin/run.sh` выбранного нового кандидата и все нужные ограничения;
+не импортируйте прежний маршрут и не включайте generic route. Выполните preview:
 
 ```sh
-npm run omp:install -- --plugin-dir /absolute/path/to/candidate/chrome-devtools
+npm run omp:install -- \
+  --plugin-dir /absolute/path/to/candidate/chrome-devtools \
+  --profile /absolute/native-omp.json
 ```
 
 При неуспешном preview остановитесь. Только после exit status 0, проверки
 результата и явного принятия предлагаемых изменений выполните отдельно:
 
 ```sh
+npm run omp:install -- \
+  --plugin-dir /absolute/path/to/candidate/chrome-devtools \
+  --profile /absolute/native-omp.json --apply
+```
+
+**Обновление новой установки.** Используется уже валидированный managed
+`omp-browser.json`, без `--profile`. Начните с preview:
+
+```sh
+npm run omp:install -- --plugin-dir /absolute/path/to/candidate/chrome-devtools
+```
+
+При отказе остановитесь. Только после успешного preview, проверки exit status 0
+и явного принятия изменений выполните отдельно:
+
+```sh
 npm run omp:install -- --plugin-dir /absolute/path/to/candidate/chrome-devtools --apply
 ```
 
-Это путь распакованного архива, не `plugins/chrome-devtools` в исходниках.
-
-Preview не пишет файлы, не берёт lock, не запускает CLI/MCP/Chrome. Для обновления
-используется уже валидированный managed `omp-browser.json`; отсутствие generic
-route после предыдущего cutover не требует его восстановления. Сохраняются
-launcher, loopback endpoint, pageIdRouting, FS/URL/focus restrictions, env и timeout.
+Preview не пишет файлы, не берёт lock, не запускает CLI/MCP/Chrome. Отсутствие generic
+route после предыдущего cutover не требует его восстановления. Сохраняются launcher,
+loopback endpoint, pageIdRouting, FS/URL/focus restrictions, env и timeout.
 Не заменяйте профиль параметрами неизвестного пакета или безопасными на вид defaults.
 
-Первая установка **всегда** требует `--profile /absolute/native-omp.json` в обеих
-командах. В нём явно задают `mcpServers.chrome-devtools`, `command: "sh"` и первым
-аргументом точный `bin/run.sh` выбранного нового кандидата, затем текущие аргументы
-и буквальный env. Не подставляйте старый или произвольный launcher. Пример формы:
+#### Профиль первой установки
+
+Явно задайте `mcpServers.chrome-devtools`, `command: "sh"` и первым аргументом точный
+`bin/run.sh` нового кандидата, затем текущие аргументы и буквальный env.
+Не подставляйте старый или произвольный launcher. Пример формы:
 
 ```json
 {
@@ -210,9 +232,9 @@ launcher, loopback endpoint, pageIdRouting, FS/URL/focus restrictions, env и ti
 }
 ```
 
-Это отдельный приватный файл 0600, а не инструкция включить generic route.
-Установщик ничего не импортирует из прежних маршрутов. В пользовательском native
-конфиге generic `chrome-devtools` должен отсутствовать или быть явно отключён
+Этот профиль не включает generic route. Установщик ничего не импортирует из прежних
+маршрутов. В пользовательском native конфиге generic `chrome-devtools` должен
+отсутствовать или быть явно отключён
 владельцем; отсутствие самого файла допустимо, повреждение — нет. Активный route,
 force-enable и чужая либо отключённая native регистрация блокируют preview/apply.
 Их нельзя автоматически отключать, включать, заменять или перенаправлять.

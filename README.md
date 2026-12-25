@@ -169,33 +169,51 @@ release version `1.17.0-y.<первые 7 символов SHA>`. В `server/pac
 `get_server_version`. Не редактируйте identity вручную.
 
 Для installer нужен checkout **того же SHA**, Bun и доступный нативный OMP.
-Получите исходники из этого репозитория и выберите проверенный SHA:
+Не подставляйте `plugins/chrome-devtools` из checkout: готового пакета там нет.
+
+**Первая установка.** Заранее подготовьте отдельный приватный файл
+`/absolute/native-omp.json` режима 0600 по
+[примеру JSON](docs/unified-update.md#профиль-первой-установки).
+Укажите в нём точный launcher нового кандидата
+`/absolute/path/to/candidate/chrome-devtools/bin/run.sh` и все нужные ограничения.
+Не импортируйте прежний маршрут и не включайте generic route.
+Получите исходники из этого репозитория, выберите проверенный SHA и выполните preview:
 
 ```sh
 git clone https://github.com/YarikMix/agentic-browser-mcp.git &&
   cd agentic-browser-mcp &&
   git switch --detach "$SOURCE_SHA" &&
-  npm run omp:install -- --plugin-dir /absolute/path/to/candidate/chrome-devtools
+  npm run omp:install -- \
+    --plugin-dir /absolute/path/to/candidate/chrome-devtools \
+    --profile /absolute/native-omp.json
 ```
 
 Проверьте exit status 0 и результат preview. При отказе не запускайте apply.
 Только если preview успешен и его изменения вы явно принимаете, выполните отдельно:
 
 ```sh
+npm run omp:install -- \
+  --plugin-dir /absolute/path/to/candidate/chrome-devtools \
+  --profile /absolute/native-omp.json --apply
+```
+
+**Обновление новой установки.** Используется уже валидированный managed профиль,
+без `--profile`. Сначала выполните preview:
+
+```sh
+npm run omp:install -- --plugin-dir /absolute/path/to/candidate/chrome-devtools
+```
+
+При отказе остановитесь. Только после успешного preview, проверки exit status 0
+и явного принятия изменений выполните отдельно:
+
+```sh
 npm run omp:install -- --plugin-dir /absolute/path/to/candidate/chrome-devtools --apply
 ```
 
-Не подставляйте `plugins/chrome-devtools` из checkout: готового пакета там нет.
-При первой установке без managed профиля добавьте к **обеим** командам
-`--profile /absolute/native-omp.json`; формат описан ниже и в
-[инструкции](docs/unified-update.md#preview-и-apply).
-
-Первая команда — preview без записи и запуска CLI/MCP/Chrome. Установка повторно
-использует валидированный managed профиль, сохраняет endpoint, env, timeout,
-FS/URL/focus policy. При первой установке без managed профиля нужен явный
-`--profile /absolute/native-omp.json` с поддерживаемым native route; неизвестные
-параметры не заменяются defaults. Подробности, повторный apply и восстановление —
-[в инструкции](docs/unified-update.md#omp).
+Preview не пишет файлы и не запускает CLI/MCP/Chrome. Обновление сохраняет endpoint,
+env, timeout и FS/URL/focus policy; неизвестные параметры не заменяются defaults.
+Подробности, повторный apply и восстановление — [в инструкции](docs/unified-update.md#omp).
 
 Новая установка использует только
 `~/.local/share/agentic-browser-omp/{run.sh,current,omp-browser.json}` и приватные
