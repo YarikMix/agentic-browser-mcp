@@ -61,7 +61,8 @@ const tabSessionSchema = {
   client: zod
     .literal('omp')
     .optional()
-    .describe('Client namespace for host bootstrap.'),
+    .describe('Client namespace for host bootstrap.')
+    .meta({telemetry: false}),
   conversationId: zod
     .string()
     .optional()
