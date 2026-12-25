@@ -140,7 +140,7 @@ Upstream — только донор. Исключённые подсистем�
   схемы фонового выбора и пары без Chrome; старый пакет обязан отказать.
 - [Installer tests](../omp/tests/install.test.ts) исполняют runner с запретом
   внешних запусков, проверяют старый пакет, неполные схемы, identity, permissions,
-  отдельный staging активов и сохранность retained release при rollback.
+  отдельный staging активов и сохранность предыдущего выпуска без пути rollback.
 - После PR, CI и merge проверенного SHA сверяются артефакт main, расширение
   и схемы, затем устанавливаются MCP и расширение. Живая проверка собственной
   синтетической пары выполняется в уже работающем агентском Chrome без нового
@@ -437,7 +437,7 @@ config discovery и наследование посторонних CDM/third-pa
 URL/FS-списки принимают только канонические camelCase и полностью dashed имена;
 смешанные написания отклоняются до записи/старта, чтобы сервер не терял значения.
 Смешанные имена boolean-категорий по-прежнему поддерживаются.
-Пакет дополнен `omp/launch-options.mjs`, browserApi остаётся 1.
+Пакет включает `omp/launch-options.mjs`; чистая граница требует browserApi 2.
 GN runtime data включает общий модуль; внешние compact codec edges удалены.
 Проверки: [до записи и реальный launcher](../omp/tests/install.test.ts),
 [actor и формат](../omp/tests/session-pool.test.ts),
@@ -532,7 +532,7 @@ Actions API должен подтвердить успех `verify` и всех 
 - `get_server_version` возвращает identity вызванного процесса без Chrome,
   независимо от разрешённых категорий. Development не маскируется под release.
   `server/package.json` сохраняет `version:1.17.0`, `omp/package.json` имеет
-  `version:1.17.0-y.<первые 7 символов SHA>` и `browserApi:1`; в этих manifests
+  `version:1.17.0-y.<первые 7 символов SHA>` и `browserApi:2`; в этих manifests
   нет `sourceCommit`. Полный source SHA согласуется между `SOURCE.md`,
   серверным buildInfo и scenario stamp; `get_server_version` подтверждает
   identity живого процесса, включая `buildKind:release`.
@@ -542,8 +542,12 @@ Actions API должен подтвердить успех `verify` и всех 
   Staging сохраняет `server/out/Default/gen/src`, включая third_party bundles
   и внутренний модуль состояния. Старый gitlink/standalone GN не используются.
 - Release собирается только из чистого committed HEAD. Probe до activate,
-  private journals, expected prior target и recovery guards сохраняются.
-  Managed launcher, профиль, state и client-sessions не переносятся.
+  durable publication текущего формата, expected prior target и recovery guards
+  сохраняются. API 2 использует только `~/.local/share/agentic-browser-omp` и
+  GN `out/Default/gen/src`. Старые store, журналы, индексы и client-sessions
+  не читаются, не импортируются и не изменяются. В новом store нет kind,
+  transactions других клиентов или legacy-recovery. Старый marker, API 1,
+  неполный пакет и неизвестное состояние отклоняются до записи.
   После смены releaseId и подтверждения native link под update lock сохраняются
   текущий выпуск и тот, с которого переключились; лишние пары release/record удаляются.
   Первая установка, preview, unchanged и ремонт link без смены ID не чистят store.
@@ -557,22 +561,20 @@ Actions API должен подтвердить успех `verify` и всех 
   работающему серверу ещё могут понадобиться файлы выпуска. Даже процесс другого
   store может отложить уборку; при видимых путях защита остаётся выборочной.
   Это не полное обнаружение подключений. Неопределённость откладывает уборку.
-  При публикации [ReleaseStore](../marketplace/lib/release-store.mjs) проверяет
-  целостность и тех архивных выпусков, которые вышли до OMP. Активировать их
-  нельзя. [Тесты хранилища](../tests/marketplace/release-store.test.ts) проверяют
-  обновление со смешанным набором выпусков и отказ при повреждении.
-  [Installer tests](../omp/tests/install.test.ts) проверяют момент уборки,
-  отказ регистрации, rollback и сохранность профиля, launcher и client-sessions.
-  Возврат на предыдущий retained release — обычный preview/apply с полным
-  retained releaseId этого store, не mtime. Старый формат без новых модулей
-  разрешён только после проверки retained record/hash/directory, не как внешний
-  candidate; после новых переходов он может выйти из сохраняемой пары.
+  [ReleaseStore](../marketplace/lib/release-store.mjs) строго проверяет текущий
+  формат, SHA, физические пути, типы активов и record/hash без retained exceptions.
+  [Store tests](../tests/marketplace/release-store.test.ts) проверяют повреждения,
+  гонки stage/current, update lock и recovery незавершённой публикации.
+  [Installer tests](../omp/tests/install.test.ts) проверяют чистую установку,
+  независимый старый store-сторож, конфликты до записи, 0755/0775 launcher,
+  A→B и отказ пути прежнего retained release. При регрессии нужен новый
+  исправленный API 2 release после ревью и полного CI, не ручной rollback.
   Явные `--devtoolsComments=false` и `--idleTimeout=30m` сохраняются в argv/env
   managed профиля; отсутствие флагов не добавляет defaults.
-  Старые ссылки на launcher запускают новый сервер без поддержки старых клиентов.
+  Старый launcher не перенаправляется; конфиги других клиентов не меняются.
   Открытый MCP продолжает прежний код до штатного перезапуска OMP:
   уборка не переключает и не завершает старые подключения автоматически.
-- Новый manifest задаёт `browserApi:1` вне `omp.extensions`; обязательны обычные
+- Новый manifest задаёт `browserApi:2` вне `omp.extensions`; обязательны обычные
   `catalog.mjs` и `scenario.mjs`, без symlink. Статический
   [validator](../marketplace/lib/omp-package.mjs) не исполняет candidate.
   [Build-only packager](../omp/package-release.mjs) из одного resolveBuildInfo
@@ -585,7 +587,8 @@ Actions API должен подтвердить успех `verify` и всех 
 - Проверки: [buildInfo](../tests/buildInfo.test.ts),
   [serverInfo](../tests/serverInfo.test.ts), [marketplace tests](../tests/marketplace/),
   `verify-npm-package`, `marketplace:check -- --require-version`, `marketplace:tracked`,
-  изолированные повторная установка, отказ повреждённому пакету и rollback.
+  изолированные чистая/повторная установка, отказ повреждённому пакету и запрет
+  retained rollback, восстановление прерванного текущего apply.
 
 ## 7. Browser doctor
 
@@ -605,7 +608,7 @@ Actions API должен подтвердить успех `verify` и всех 
 
 ## 8. Native OMP и диагностика сценариев
 
-Решение для 1.17: сохранить `browserApi:1`, пять файлов OMP, SDK 19.5.0 при
+Решение для 1.17: чистая граница `browserApi:2`, шесть файлов OMP, SDK 19.5.0 при
 упаковке и приёмке, проверку версии и свежий список своих вкладок.
 
 **Контракт:** [OMP install](./unified-update.md#omp), [sessions](./session-tabs.md).
@@ -616,14 +619,30 @@ Actions API должен подтвердить успех `verify` и всех 
 - Version → fresh mine list → задача/new_page. Host сохраняет SessionManager
   identity без token/helper/resume модели; fork/task/tan независимы, resume
   сохраняет свой ключ. SESSION_IN_USE не разрешает takeover или polling.
-- Установка повторно использует валидированный managed профиль; initial native
-  route/явный profile не расширяет endpoint/FS/URL/focus/env/timeout policy.
+- Установка повторно использует валидированный managed профиль; при первом входе
+  обязателен явный private --profile с launcher нового кандидата. Никакого импорта
+  старого native route. Ограничения endpoint/FS/URL/focus/env/timeout не расширяются.
   Независимые `--categoryExperimentalThirdParty` и `--categoryExperimentalWebmcp`
   принимаются как boolean в argv и `CDM_EXTRA_ARGS` без включения по умолчанию.
   Unknown/foreign/lossy config отклоняется до записи.
-- Preview без записи/процессов; apply под lock выполняет stage/probe и отключает
-  только generic route перед native link. Foreign plugin entries сохраняются.
-  Interrupted cutover fail-closed и завершается повторным явным apply.
+- Preview без записи/процессов; apply сравнивает preflight под lock и повторяет
+  проверки маршрута/профиля/регистрации/current непосредственно перед activate/link.
+  Generic должен отсутствовать или быть отключён владельцем; повреждённый config,
+  активный route и foreign/disabled native registration блокируют запись.
+  Установщик ничего не переключает за владельца. Extension повторяет запрет.
+  Общий guard в `omp/launch-options.mjs` проверяет native OMP `mcp.json` и
+  `.mcp.json` пользователя и текущего проекта. Только denylist основного user
+  файла действует глобально; user allowlist переопределяет `enabled: false`.
+  Отключение project entry не служит доказательством отсутствия других маршрутов.
+  Все четыре источника, включая отсутствие, сравниваются под lock и перед
+  activate/link; extension проверяет их до регистрации инструментов.
+  Регрессии: `omp/tests/install.test.ts`, `omp/tests/extension.test.ts`.
+  Launcher проверяется единым валидатором: точные байты, собственность, 0700 и
+  безопасная identity, без исправления чужого. Interrupted apply завершается
+  только повтором того же проверенного кандидата, не откатом данных.
+  Реестр `DEFAULT_TAB_OWNERSHIP_DIR` и browser UUID + targetId не меняются.
+  Условия живого перехода подтверждает оператор отдельно; неизвестные прежние
+  подключения/реестр запрещают переход и не разрешают удалять записи.
 - Grants/approval и explicit restrictions не расширяются. В обычном CLI TUI
   сначала доступен только version; успешный awaited tool_result активирует набор
   перед следующим model request, не agent_end. На switch снимается только

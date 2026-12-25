@@ -5,4 +5,6 @@
  */
 
 import type {ServerRuntimeInfo} from '../../src/serverInfo.js';
-export function probePlugin(pluginDir: string, kind: string, timeoutMs?: number): Promise<{runtime: ServerRuntimeInfo; checks: string[]}>;
+import type {ReleaseRecord} from './release-store.mjs';
+export function probeRelease(record: ReleaseRecord): Promise<{runtime: ServerRuntimeInfo}>;
+export function probePlugin(pluginDir: string, timeoutMs?: number): Promise<{runtime: ServerRuntimeInfo}>;

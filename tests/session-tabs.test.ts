@@ -154,7 +154,6 @@ describe('session tab ownership across independent MCP clients', () => {
           ...process.env,
           HOME: directory.path,
           CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS: 'true',
-          CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: 'true',
           CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY: 'true',
         },
         stderr: 'pipe',

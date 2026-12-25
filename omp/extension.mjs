@@ -17,6 +17,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 import {readCatalog} from './catalog.mjs';
+import {readGenericConfig} from './launch-options.mjs';
 import {
   BrowserSessionPool,
   managedPaths,
@@ -225,6 +226,7 @@ async function releaseVersion() {
     if (
       manifest.name !== '@yarikmix/omp-agent-browser' ||
       manifest.version !== pluginVersion ||
+      manifest.browserApi !== 2 ||
       !match ||
       !sourceCommit?.startsWith(match[2])
     ) {
@@ -250,21 +252,12 @@ async function agentBrowser(api) {
     expectedVersion.releaseId,
     serverConfig,
   );
-  // Установка закрывает generic-маршрут до подключения native writer.
+  // Чужой маршрут не отключаем; отсутствие generic-конфига допустимо.
   try {
-    const configPath = getMCPConfigPath('user');
-    const info = await fs.lstat(configPath);
-    if (
-      !info.isFile() ||
-      info.isSymbolicLink() ||
-      (process.getuid && info.uid !== process.getuid())
-    ) {
-      throw new Error();
-    }
-    const config = JSON.parse(await fs.readFile(configPath, 'utf8'));
-    if (!config.disabledServers?.includes('chrome-devtools')) {
-      throw new Error();
-    }
+    await readGenericConfig(
+      getMCPConfigPath('user', process.cwd()),
+      getMCPConfigPath('project', process.cwd()),
+    );
   } catch {
     throw new Error('BROWSER_GENERIC_ROUTE_NOT_DISABLED');
   }

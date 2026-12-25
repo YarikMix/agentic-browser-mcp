@@ -7,6 +7,7 @@ import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {StringDecoder} from 'node:string_decoder';
 
+import {inspectPlugin as inspectRelease} from '../lib/release-store.mjs';
 import {resolveServerEntrypoint} from '../lib/server-entry.mjs';
 
 export const MCP_DEFAULTS = Object.freeze({
@@ -56,7 +57,7 @@ export async function inspectPlugin(pluginRoot) {
   }
   if (!record(manifest) || manifest.name !== '@yarikmix/omp-agent-browser' ||
       typeof manifest.version !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(manifest.version) ||
-      manifest.type !== 'module' || !record(manifest.omp) ||
+      manifest.type !== 'module' || manifest.browserApi !== 2 || !record(manifest.omp) ||
       !Array.isArray(manifest.omp.extensions) || manifest.omp.extensions.length !== 1 ||
       manifest.omp.extensions[0] !== './extension.mjs') {
     return failure('contract_unsupported', 'Контракт запуска плагина не поддерживается.');
@@ -83,6 +84,11 @@ export async function inspectPlugin(pluginRoot) {
     await resolveServerEntrypoint(pluginRoot);
   } catch {
     return failure('server_missing', 'Локальный MCP server плагина отсутствует или его entrypoint недопустим.');
+  }
+  try {
+    await inspectRelease(root);
+  } catch {
+    return failure('contract_unsupported', 'Нужен полный проверенный пакет OMP API 2 с согласованной identity и обычными GN-модулями.');
   }
   return {checks: [check('plugin', 'ready', 'ok', 'Локальные файлы и контракт запуска плагина доступны.')], target, runnable: true};
 }
@@ -327,7 +333,6 @@ export async function probeMcp(pluginRoot, cdpAvailable, options = {}) {
         CDM_EXTRA_ARGS: '', CDM_FILESYSTEM_ROOT: directory,
         CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS: '1',
         CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY: '1',
-        CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: '1',
       },
     });
     closed = new Promise(resolve => child.once('close', resolve));

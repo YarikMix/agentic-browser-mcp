@@ -144,12 +144,12 @@ npm run marketplace:tracked
 
 Builder не коммитит, не публикует и не устанавливает пакет.
 В `server/package.json` остаётся `version:1.17.0`; в `omp/package.json` —
-`version:1.17.0-y.<первые 7 символов SHA>` и `browserApi:1`.
+`version:1.17.0-y.<первые 7 символов SHA>` и `browserApi:2`.
 Оба manifests не содержат `sourceCommit`: полный source SHA сверяется между
 `SOURCE.md`, серверным buildInfo и scenario stamp, а живая release identity и
 `buildKind:release` подтверждаются через `get_server_version`.
-`browserApi:1` и пять OMP assets (extension, session-pool, catalog, scenario,
-package.json) обязательны. SDK **19.5.0** нужен только packager/тестам; missing
+`browserApi:2` и шесть OMP assets (extension, session-pool, catalog, launch-options,
+scenario, package.json) обязательны. SDK **19.5.0** нужен только packager/тестам; missing
 SDK или несовпадение identity останавливают упаковку до замены staging package.
 
 Готовые `plugins/chrome-devtools/{server,omp,SOURCE.md}` не коммитятся.
@@ -183,7 +183,8 @@ Chrome; занятый общим Chrome порт нельзя освобожд�
 [проверка перед выпуском](unified-update.md#проверка-перед-выпуском): native
 link, grants/approval, cold discovery, версия → fresh mine, два владельца/resume,
 отказ чужой mutation, selector/comments, focus/right click, реальный MP4,
-network baseline/clear и cookie scope/consent, сценарии и install/rollback.
+network baseline/clear и cookie scope/consent, сценарии, чистый install, обновление
+A→B, отказ retained rollback и повтор оборванного текущего apply.
 Отказ `browserWindow`, WebM и старых recorder-флагов проверяется без браузера:
 никакого файла, записи или молчаливой замены окна страницей.
 Наличие схем не доказывает живой мост комментариев или корректное видео.
@@ -196,7 +197,7 @@ focus emulation. `select_page`, new_page и scenario не расширяются
 --plugin-dir <absolute-package>` → установка MCP и расширения → собственная
 синтетическая пара в уже работающем агентском Chrome без нового браузера.
 Старый пакет обязан отказать без запуска Chrome. Install проверки сохраняют
-отдельный staging и rollback без потери retained release. Standalone
+отдельный staging и сохранность предыдущего выпуска без пути rollback. Standalone
 [изолированная приёмка](unified-update.md#пара-вкладок-opt-in-и-приёмка) —
 необязательная дополнительная проверка только с отдельным явным разрешением.
 Нельзя тестировать focus/minimized принудительной активацией; используйте
@@ -214,6 +215,10 @@ focus emulation. `select_page`, new_page и scenario не расширяются
 [preview/apply](unified-update.md#preview-и-apply). Сохраняются managed профиль,
 launcher, state, client-sessions, grants и конфиги других клиентов. После штатного
 restart OMP, не Chrome, проверьте живую версию, свежий mine list и targetId.
-Откат — только на проверенный retained release своего store по
-[инструкции](unified-update.md#восстановление-и-откат), не ручной заменой `current`.
+API 2 не читает прежний store и не перенаправляет чужие маршруты. Перед живым
+переходом оператор отдельно подтверждает завершение старых подключений,
+отключение их автозапуска и штатный неизменный реестр прав; при неизвестности
+переход запрещён. Регрессию исправляет новый проверенный release текущего формата
+[по инструкции](unified-update.md#восстановление-и-исправленный-выпуск),
+не retained rollback или ручная замена `current`.
 Уборка ограничена своими процессами, вкладками и fixture; общий Chrome нетронут.

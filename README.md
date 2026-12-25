@@ -95,7 +95,7 @@ pageIdRouting, JavaScript evaluation, `bringPagesToFront=false`, владени�
 проверка артефакта main, расширения и схем → установка MCP и расширения →
 собственная синтетическая пара в уже работающем агентском Chrome, без нового
 браузера. Изолированная standalone проверка необязательна и требует отдельного
-разрешения. Установка, ограничения и откат —
+разрешения. Установка, ограничения и исправленный выпуск —
 [в инструкции](docs/unified-update.md#пара-вкладок-opt-in-и-приёмка).
 
 `idleTimeout` по умолчанию выключен. Явный таймаут отключает это подключение после
@@ -162,53 +162,74 @@ mkdir candidate &&
 При ошибке остановитесь. `SOURCE.md` должен содержать тот же полный SHA и
 release version `1.17.0-y.<первые 7 символов SHA>`. В `server/package.json`
 поле `version` — **`1.17.0`**, в `omp/package.json` — эта release version,
-а `browserApi` — `1`. Ни один из двух manifests не содержит `sourceCommit`.
+а `browserApi` — `2`. Ни один из двух manifests не содержит `sourceCommit`.
 Полный source SHA находится в `SOURCE.md`, серверном `buildInfo.js` и stamp
 сценария `omp/scenario.mjs`; installer проверяет их согласованность до активации.
 После установки подтвердите полный SHA и release identity живым
 `get_server_version`. Не редактируйте identity вручную.
 
 Для installer нужен checkout **того же SHA**, Bun и доступный нативный OMP.
-Получите исходники из этого репозитория и выберите проверенный SHA:
+Не подставляйте `plugins/chrome-devtools` из checkout: готового пакета там нет.
+
+**Первая установка.** Заранее подготовьте отдельный приватный файл
+`/absolute/native-omp.json` режима 0600 по
+[примеру JSON](docs/unified-update.md#профиль-первой-установки).
+Укажите в нём точный launcher нового кандидата
+`/absolute/path/to/candidate/chrome-devtools/bin/run.sh` и все нужные ограничения.
+Не импортируйте прежний маршрут и не включайте generic route.
+Получите исходники из этого репозитория, выберите проверенный SHA и выполните preview:
 
 ```sh
 git clone https://github.com/YarikMix/agentic-browser-mcp.git &&
   cd agentic-browser-mcp &&
   git switch --detach "$SOURCE_SHA" &&
-  npm run omp:install -- --plugin-dir /absolute/path/to/candidate/chrome-devtools
+  npm run omp:install -- \
+    --plugin-dir /absolute/path/to/candidate/chrome-devtools \
+    --profile /absolute/native-omp.json
 ```
 
 Проверьте exit status 0 и результат preview. При отказе не запускайте apply.
 Только если preview успешен и его изменения вы явно принимаете, выполните отдельно:
 
 ```sh
+npm run omp:install -- \
+  --plugin-dir /absolute/path/to/candidate/chrome-devtools \
+  --profile /absolute/native-omp.json --apply
+```
+
+**Обновление новой установки.** Используется уже валидированный managed профиль,
+без `--profile`. Сначала выполните preview:
+
+```sh
+npm run omp:install -- --plugin-dir /absolute/path/to/candidate/chrome-devtools
+```
+
+При отказе остановитесь. Только после успешного preview, проверки exit status 0
+и явного принятия изменений выполните отдельно:
+
+```sh
 npm run omp:install -- --plugin-dir /absolute/path/to/candidate/chrome-devtools --apply
 ```
 
-Не подставляйте `plugins/chrome-devtools` из checkout: готового пакета там нет.
-При первой установке без managed профиля добавьте к **обеим** командам
-`--profile /absolute/native-omp.json`; формат описан ниже и в
-[инструкции](docs/unified-update.md#preview-и-apply).
+Preview не пишет файлы и не запускает CLI/MCP/Chrome. Обновление сохраняет endpoint,
+env, timeout и FS/URL/focus policy; неизвестные параметры не заменяются defaults.
+Подробности, повторный apply и восстановление — [в инструкции](docs/unified-update.md#omp).
 
-Первая команда — preview без записи и запуска CLI/MCP/Chrome. Установка повторно
-использует валидированный managed профиль, сохраняет endpoint, env, timeout,
-FS/URL/focus policy. При первой установке без managed профиля нужен явный
-`--profile /absolute/native-omp.json` с поддерживаемым native route; неизвестные
-параметры не заменяются defaults. Подробности, повторный apply и восстановление —
-[в инструкции](docs/unified-update.md#omp).
+Новая установка использует только
+`~/.local/share/agentic-browser-omp/{run.sh,current,omp-browser.json}` и приватные
+новые client-sessions. Старый store, журналы, credentials и launcher не читаются,
+не импортируются и не меняются. Generic route должен отсутствовать либо быть
+заранее отключён владельцем; чужая/отключённая native регистрация, активный route,
+повреждённый config, API 1, legacy layout и неизвестное состояние нового корня
+означают отказ до записи. Никакого автоматического переключения чужих маршрутов.
 
-Сохраняются `~/.local/share/chrome-devtools-mcp/{run.sh,current,omp-browser.json}`,
-client-sessions, права и ключи: профиль и state не переносятся. После подтверждённого
-переключения обычно остаются текущий и предыдущий выпуски; занятые и небезопасные
-для уборки пары сохраняются сверх них. Если имя процесса `chrome-devtools-mcp`
-скрыло путь выпуска, уборка всех кандидатов откладывается, даже если процесс
-принадлежит другому store. Первая установка, preview, unchanged и
-ремонт link без смены ID не чистят store. Подробности и ограничения —
-[в инструкции](docs/unified-update.md#preview-и-apply).
-Старые ссылки на этот launcher после установки запускают **новый сервер**;
-это не поддержка прежних клиентов. Их конфиги, алиасы и данные не меняются.
-Удалённый legacy skill больше не поставляется; прежняя ссылка на него может
-перестать разрешаться. Не восстанавливайте её как fallback OMP.
+После обновления новой схемы сохраняются профиль, launcher 0700 и новые сессии;
+обычно остаются текущий и предыдущий выпуски. Живые/неопределённые процессы
+защищают файлы от уборки. Retained release не служит rollback. Перед отдельным
+живым переходом оператор подтверждает завершение прежних подключений, отключение
+их автозапуска и прежний штатный `DEFAULT_TAB_OWNERSHIP_DIR`; при неизвестности
+переход запрещён. Единый реестр вкладок не меняется. Полные условия —
+[в инструкции](docs/unified-update.md#чистый-старт-и-условия-живого-перехода).
 
 После штатного перезапуска OMP (не Chrome) в настоящем соединении вызовите
 `get_server_version`, затем свежий `list_pages {"ownership":"mine"}`. При пустом
@@ -227,7 +248,8 @@ Factory читает его без MCP-процессов; отсутствую�
 следующим запросом модели. `--tools`, `--no-tools`, strict/task/tan, grants и
 approval не расширяются. Явно выданный одиночный tool не требует version grant.
 
-Проверенный пакет с `browserApi:1` содержит `catalog.mjs` и `scenario.mjs`.
+Проверенный пакет с `browserApi:2` содержит шесть runtime-файлов, включая
+`catalog.mjs`, `launch-options.mjs` и `scenario.mjs`, и единственный GN server layout.
 `runScenario(tool, plan)` из установленного модуля выполняет в одном JS Eval
 1–20 шагов wait/click/fill с последним явным wait. Это один последовательный
 проход на своей вкладке и одном origin, без replay, adoption и автоочистки.
@@ -240,16 +262,14 @@ Expanded показывает исходные аргументы/вывод и 
 Для Tern/nonterminal и stock-карточек subagents такой гарантии нет; plugin не
 включает отключённые transcript presenters и не меняет настройки хоста.
 
-## Откат и неполадки
+## Исправленный выпуск и неполадки
 
-При ошибке preflight/probe не переключайте `current` вручную. Interrupted cutover
-остаётся fail-closed; повторный явный apply завершает установку. Для возврата
-используйте только проверенный retained-пакет из managed `releases/<полный-ID>`
-и штатный preview/apply, не меняя профиль, launcher, state или client-sessions.
-Полный ID предыдущего выпуска берут из своего store,
-не угадывают по версии или mtime. Старый пакет без новых модулей не принимается
-как внешний candidate. Порядок —
-[recovery/rollback](docs/unified-update.md#восстановление-и-откат).
+При отказе проверки не переключайте `current` вручную. Оборванный apply текущего
+формата завершается явным повтором того же проверенного кандидата. Другой кандидат
+при незавершённой публикации запрещён. Сохраняйте профиль, launcher и client-sessions.
+Старую сборку и retained-путь как rollback не применяют: нужен новый исправленный
+API 2 release из проверенного main после ревью и полного CI. Порядок —
+[в инструкции](docs/unified-update.md#восстановление-и-исправленный-выпуск).
 
 ```sh
 npm run doctor -- --plugin-root /absolute/path/to/candidate/chrome-devtools

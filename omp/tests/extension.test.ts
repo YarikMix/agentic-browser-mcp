@@ -38,9 +38,9 @@ const source = fileURLToPath(new URL('../', import.meta.url));
 async function nativePluginFixture() {
   const f = await fixture();
   const releaseId = `${version.pluginVersion}-${'a'.repeat(64)}`;
-  const plugin = path.join(f.root, releaseId);
+  const state = path.join(process.env.HOME, '.local/share/agentic-browser-omp');
+  const plugin = path.join(state, 'releases', releaseId);
   const omp = path.join(plugin, 'omp');
-  const state = path.join(process.env.HOME, '.local/share/chrome-devtools-mcp');
   await mkdir(omp, {recursive: true, mode: 0o700});
   await mkdir(state, {recursive: true, mode: 0o700});
   await symlink(
@@ -73,7 +73,7 @@ async function nativePluginFixture() {
       name: '@yarikmix/omp-agent-browser',
       version: version.pluginVersion,
       type: 'module',
-      browserApi: 1,
+      browserApi: 2,
       omp: {extensions: ['./extension.mjs']},
     }),
   );
@@ -81,9 +81,25 @@ async function nativePluginFixture() {
     path.join(plugin, 'SOURCE.md'),
     `- Коммит: ${version.sourceCommit}\n- Версия плагина: ${version.pluginVersion}\n`,
   );
+  await mkdir(path.join(plugin, 'bin'));
+  await writeFile(
+    path.join(plugin, 'bin/run.sh'),
+    `#!/bin/sh\nexec '${process.execPath}' '${serverPath}' '${f.root}' "$@"\n`,
+    {mode: 0o700},
+  );
+  await mkdir(path.join(state, '.records'));
+  await writeFile(path.join(state, '.records', `${releaseId}.json`), '{}', {
+    mode: 0o600,
+  });
+  await writeFile(
+    path.join(state, '.release-store.json'),
+    '{"format":"agentic-browser-omp-release-store","version":1}\n',
+    {mode: 0o600},
+  );
+  await symlink(`releases/${releaseId}`, path.join(state, 'current'));
   await writeFile(
     path.join(state, 'run.sh'),
-    `#!/bin/sh\nexec '${process.execPath}' '${serverPath}' '${f.root}' "$@"\n`,
+    await readFile(path.join(source, '../marketplace/stable-run.sh')),
     {mode: 0o700},
   );
   await writeFile(
@@ -122,6 +138,125 @@ async function nativePluginFixture() {
       await f.close();
     },
   };
+}
+
+test('managed profile rejects a private launcher whose content no longer matches the release contract', async () => {
+  const f = await nativePluginFixture();
+  try {
+    await writeFile(managedPaths().launcher, '#!/bin/sh\nexit 0\n');
+    await assert.rejects(readManagedProfile(), {
+      code: 'BROWSER_PROFILE_UNSUPPORTED',
+    });
+    assert.deepEqual(await f.trace(), []);
+  } finally {
+    await f.close();
+  }
+});
+
+for (const source of ['user-hidden', 'project', 'project-hidden']) {
+  for (const denied of [false, true]) {
+    test(`extension checks native ${source} with user denylist ${denied}`, async () => {
+      const f = await nativePluginFixture();
+      const cwd = process.cwd();
+      process.chdir(f.root);
+      const primary = utils.getMCPConfigPath('user');
+      const project = utils.getMCPConfigPath('project', f.root);
+      let config = project;
+      if (source === 'user-hidden') {
+        config = path.join(path.dirname(primary), '.mcp.json');
+      } else if (source === 'project-hidden') {
+        config = path.join(path.dirname(project), '.mcp.json');
+      }
+      const tools: object[] = [];
+      try {
+        if (!denied) {
+          await rm(primary);
+        }
+        await mkdir(path.dirname(config), {recursive: true});
+        await writeFile(
+          config,
+          JSON.stringify({
+            mcpServers: {'chrome-devtools': {command: 'untrusted'}},
+            disabledServers: ['chrome-devtools'],
+          }),
+        );
+        // Загружаем отдельную копию runtime-плагина, созданную fixture.
+        const specifier = `${f.entry}?source=${source}&denied=${denied}`;
+        const {default: extension} = await import(specifier);
+        const api = {
+          on() {},
+          registerTool(tool: object) {
+            tools.push(tool);
+          },
+          registerTranscriptPresenter() {},
+        };
+        if (denied) {
+          await extension(api);
+          assert.ok(tools.length > 0);
+        } else {
+          await assert.rejects(
+            extension(api),
+            /BROWSER_GENERIC_ROUTE_NOT_DISABLED/,
+          );
+          assert.deepEqual(tools, []);
+        }
+        assert.deepEqual(await f.trace(), []);
+      } finally {
+        process.chdir(cwd);
+        await rm(config, {force: true});
+        await f.close();
+      }
+    });
+  }
+}
+
+for (const generic of ['absent', 'disabled', 'active', 'corrupt']) {
+  test(`native extension accepts only absent or disabled generic routes (${generic}) without an actor`, async () => {
+    const f = await nativePluginFixture();
+    const config = utils.getMCPConfigPath('user');
+    const tools: object[] = [];
+    try {
+      if (generic === 'absent') {
+        await rm(config);
+      } else {
+        await writeFile(
+          config,
+          generic === 'corrupt'
+            ? '{'
+            : JSON.stringify({
+                mcpServers: {
+                  'chrome-devtools': {
+                    command: 'untrusted',
+                    enabled: generic !== 'disabled',
+                  },
+                },
+              }),
+        );
+      }
+      // Путь определяет изолированная копия плагина, которую загружает настоящий runtime.
+      const {default: extension} = await import(`${f.entry}?route=${generic}`);
+      const api = {
+        on() {},
+        registerTool(tool: object) {
+          tools.push(tool);
+        },
+        registerTranscriptPresenter() {},
+      };
+      if (generic === 'active' || generic === 'corrupt') {
+        await assert.rejects(
+          extension(api),
+          /BROWSER_GENERIC_ROUTE_NOT_DISABLED/,
+        );
+        assert.deepEqual(tools, []);
+      } else {
+        await extension(api);
+        assert.ok(tools.length > 0);
+      }
+      assert.deepEqual(await f.trace(), []);
+    } finally {
+      await f.close();
+    }
+  });
 }
 
 test('real module loader preserves actual strict/non-strict task, tan and programmatic root grants', async () => {

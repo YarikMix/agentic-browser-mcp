@@ -21,6 +21,17 @@ defaults. Browser content, screenshots, traces and expanded tool output can
 contain private information. Tab ownership is coordination, not a sandbox, and
 does not isolate cookies or browser-global actions.
 
+API 2 installs only into `~/.local/share/agentic-browser-omp`, without reading,
+importing or modifying the old private store. This separation is not a second tab
+ownership registry: `DEFAULT_TAB_OWNERSHIP_DIR` and browser UUID + targetId remain
+shared. Before reusing a Chrome instance, the operator must confirm old connections
+have ended, their autostart is disabled and they used the canonical ownership
+registry. Unknown or different prior registry paths prohibit that transition;
+absence of a registration does not prove a process stopped. Do not delete old
+ownership records or seize unavailable sessions. No automatic route changes or
+retained rollback are supported; current-format recovery preserves data and a
+regression requires a newly verified corrected release.
+
 ### Scope
 
 In general, it is the expectation that the AI agent or client using this MCP server validates any input (including tool calls and parameters) before sending it. The server provides powerful capabilities for browser automation and inspection, and it is the responsibility of the calling agent to ensure these are used safely and as intended.

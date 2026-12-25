@@ -43,6 +43,8 @@ if (requireVersion) {
     // Подмена активов даёт отказ без вывода содержимого candidate.
   }
   staticChecks.push(['packaged tab switch extension', switchAssetsValid]);
+}
+{
   try {
     const directory = path.join(PLUGIN, 'omp');
     const regular = file => {
@@ -204,15 +206,15 @@ for (const [name, ok] of staticChecks) {
   checks.push(ok);
   log(`${ok ? 'OK  ' : 'FAIL'} ${name}`);
 }
+const admitted = staticChecks.every(([, ok]) => ok);
 for (const [index, [title, env, verify]] of runs.entries()) {
   log(`— ${title}`);
+  if (!admitted) {continue;}
   try {
     const r = await probeStdio(PLUGIN, args, 30000, {
       env,
       requireVersion,
       bootstrap: requireVersion && index === 0,
-      command: 'sh',
-      launcher: path.join(PLUGIN, 'bin/run.sh'),
     });
     if (requireVersion) {verifyRuntime(r, version, upstreamVersion, sourceCommit);}
     if (requireVersion && index === 0) {

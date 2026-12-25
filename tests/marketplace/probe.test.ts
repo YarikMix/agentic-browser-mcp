@@ -22,7 +22,7 @@ describe('isolated plugin stdio probe', () => {
         path.join(f.plugin, 'bin/run.sh'),
       );
       assert.equal(
-        (await probePlugin(f.plugin, 'release', 5000)).runtime?.pluginVersion,
+        (await probePlugin(f.plugin, 5000)).runtime?.pluginVersion,
         version,
       );
     } finally {
@@ -39,7 +39,7 @@ describe('isolated plugin stdio probe', () => {
       process.env.CDM_EXTRA_ARGS =
         '--browserUrl http://real-browser.invalid --config private';
       process.env.CDM_FILESYSTEM_ROOT = '/private/unrelated-workspace';
-      const result = await probePlugin(f.plugin, 'release', 2000);
+      const result = await probePlugin(f.plugin, 2000);
       assert.equal(result.runtime?.pluginVersion, version);
       const trace = (await readFile(process.env.CDM_PROBE_TRACE, 'utf8'))
         .trim()
@@ -63,7 +63,6 @@ describe('isolated plugin stdio probe', () => {
         assert.equal(start.filesystemRoot, '');
         assert.equal(start.discovery, '1');
         assert.equal(start.statistics, '1');
-        assert.equal(start.updates, '1');
         assert.throws(() => process.kill(start.pid, 0));
       }
       for (const call of trace.filter(item => item.method === 'tools/call')) {
@@ -104,26 +103,29 @@ describe('isolated plugin stdio probe', () => {
         }),
       );
       assert.equal(
-        (await probePlugin(f.plugin, 'release', 2000)).runtime?.pluginVersion,
+        (await probePlugin(f.plugin, 2000)).runtime?.pluginVersion,
         version,
       );
     } finally {
       await f.cleanup();
     }
   });
-  for (const kind of ['release', 'legacy-recovery']) {
-    it(`rejects missing runtime identity even for ${kind}`, async () => {
-      const f = await installation('legacy');
-      try {
-        await assert.rejects(
-          probePlugin(f.plugin, kind, 2000),
-          /runtime identity API/,
-        );
-      } finally {
-        await f.cleanup();
-      }
-    });
-  }
+  it('rejects the former build/src layout before starting a process', async () => {
+    const f = await installation('release', version, 'build/src');
+    try {
+      await assert.rejects(probePlugin(f.plugin, 2000), /entrypoint/);
+    } finally {
+      await f.cleanup();
+    }
+  });
+  it('rejects missing runtime identity', async () => {
+    const f = await installation('legacy');
+    try {
+      await assert.rejects(probePlugin(f.plugin, 2000), /runtime identity API/);
+    } finally {
+      await f.cleanup();
+    }
+  });
   for (const mode of [
     'mismatch',
     'initialize-version',
@@ -152,7 +154,7 @@ describe('isolated plugin stdio probe', () => {
       try {
         process.env.CDM_PROBE_TRACE = path.join(f.root, 'trace');
         await assert.rejects(
-          probePlugin(f.plugin, 'release', mode === 'hang' ? 1000 : 5000),
+          probePlugin(f.plugin, mode === 'hang' ? 1000 : 5000),
           error => {
             assert.ok(error instanceof Error);
             assert.equal(error.message.includes('private sentinel'), false);
@@ -176,12 +178,4 @@ describe('isolated plugin stdio probe', () => {
       }
     });
   }
-  it('rejects mismatched modern recovery identity', async () => {
-    const f = await installation('mismatch');
-    try {
-      await assert.rejects(probePlugin(f.plugin, 'legacy-recovery', 2000));
-    } finally {
-      await f.cleanup();
-    }
-  });
 });

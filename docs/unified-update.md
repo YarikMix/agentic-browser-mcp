@@ -6,7 +6,7 @@
 runtime `@yarikmix/omp-agent-browser` находится в `omp/`, сервер — в `server/`,
 происхождение — в `SOURCE.md`. `server/package.json` сохраняет `version:1.17.0`;
 `omp/package.json` содержит `version:1.17.0-y.<первые 7 символов SHA>` и
-`browserApi:1`. В этих manifests нет `sourceCommit`: полный SHA сверяется между
+`browserApi:2`. В этих manifests нет `sourceCommit`: полный SHA сверяется между
 `SOURCE.md`, серверным buildInfo и scenario stamp, затем подтверждается вместе
 с release identity живым `get_server_version`.
 Development output не является production release.
@@ -127,41 +127,121 @@ snapshot/click/read штатными tools. Перед каждым switch св�
 При `uncertain`/обрыве не повторяйте: inspect известных выживших своих страниц,
 точечный `close_page`, без обещания rollback. Чужая/устаревшая пара, focus,
 minimized, лишняя вкладка или другой origin — отказ, не повод ослабить guards.
-Откат MCP — на retained проверенный release [по инструкции ниже](#восстановление-и-откат);
-стабильную прежнюю папку расширения сохраняйте, новую не подменяйте in-place.
+При регрессии MCP нужен новый исправленный выпуск текущего формата
+[по инструкции ниже](#восстановление-и-исправленный-выпуск); стабильную папку
+расширения сохраняйте, новую не подменяйте in-place.
+
+### Чистый старт и условия живого перехода
+
+Поддерживается только новая установка API 2 в
+`~/.local/share/agentic-browser-omp`. Старое хранилище, журналы, индексы,
+профили и client-sessions не ищутся, не читаются, не импортируются и не меняются.
+Ни наличие старого store рядом, ни отсутствие регистрации не доказывают,
+что прежние подключения остановлены. API 1, прежняя раскладка `build/src`,
+неизвестные записи и старый marker в новом корне запрещены до записи.
+
+Первую установку проверяют в отдельном синтетическом HOME. Перед отдельным
+согласованным переходом в уже работающий Chrome **оператор** обязан подтвердить:
+
+- прежние подключения завершены владельцами, их автозапуск отключён;
+- прежние процессы использовали штатный `DEFAULT_TAB_OWNERSHIP_DIR`:
+  `~/.cache/chrome-devtools-mcp/tab-ownership/v1/`;
+- нет конфликтующей native регистрации и второго активного generic route;
+- ограничения endpoint, FS, URL, фокуса, JS, статистики, CrUX и timeout явно
+  отражены в новом профиле, а не ожидаются из чужого config discovery.
+
+Неизвестный или иной прежний путь реестра, недоступная старая сессия либо
+неустранённый конфликт запрещают переход в этот Chrome. Не удаляйте записи,
+не захватывайте старые вкладки и не завершайте чужие процессы. Владельцы сами
+заканчивают работу или явно освобождают нужные вкладки. Установщик не читает
+старое состояние и не создаёт фиктивную межверсионную блокировку: старый код
+её не соблюдает. Эти машинно-зависимые условия — проверка оператора, **не**
+результат автоматического теста. Чистый старт не восстанавливает прежние диалоги.
+Новая identity восстанавливается обычным host bootstrap уже внутри новой установки;
+общий реестр прав, browser UUID + targetId и запрет чужой mutation не меняются.
 
 ### Preview и apply
 
 Сначала выполните получение артефакта, проверку checksum, полного source SHA,
 run provenance и выбор checkout того же SHA по
-[README](../README.md#получить-и-проверить-пакет-actions). Затем из этого checkout,
-с Bun в PATH и доступным нативным OMP:
+[README](../README.md#получить-и-проверить-пакет-actions). Команды выполняются из этого
+checkout, с Bun в PATH и доступным нативным OMP. `--plugin-dir` указывает на пакет
+из распакованного архива, не `plugins/chrome-devtools` в исходниках.
+
+**Первая установка.** До первого preview подготовьте отдельный приватный файл
+`/absolute/native-omp.json` режима 0600 по [примеру JSON](#профиль-первой-установки).
+Укажите точный `bin/run.sh` выбранного нового кандидата и все нужные ограничения;
+не импортируйте прежний маршрут и не включайте generic route. Выполните preview:
 
 ```sh
-npm run omp:install -- --plugin-dir /absolute/path/to/candidate/chrome-devtools
+npm run omp:install -- \
+  --plugin-dir /absolute/path/to/candidate/chrome-devtools \
+  --profile /absolute/native-omp.json
 ```
 
 При неуспешном preview остановитесь. Только после exit status 0, проверки
 результата и явного принятия предлагаемых изменений выполните отдельно:
 
 ```sh
+npm run omp:install -- \
+  --plugin-dir /absolute/path/to/candidate/chrome-devtools \
+  --profile /absolute/native-omp.json --apply
+```
+
+**Обновление новой установки.** Используется уже валидированный managed
+`omp-browser.json`, без `--profile`. Начните с preview:
+
+```sh
+npm run omp:install -- --plugin-dir /absolute/path/to/candidate/chrome-devtools
+```
+
+При отказе остановитесь. Только после успешного preview, проверки exit status 0
+и явного принятия изменений выполните отдельно:
+
+```sh
 npm run omp:install -- --plugin-dir /absolute/path/to/candidate/chrome-devtools --apply
 ```
 
-Это путь распакованного архива, не `plugins/chrome-devtools` в исходниках.
-
-Preview не пишет файлы, не берёт lock, не запускает CLI/MCP/Chrome. Для обновления
-используется уже валидированный managed `omp-browser.json`; отсутствие generic
-route после предыдущего cutover не требует его восстановления. Сохраняются
-launcher, loopback endpoint, pageIdRouting, FS/URL/focus restrictions, env и timeout.
+Preview не пишет файлы, не берёт lock, не запускает CLI/MCP/Chrome. Отсутствие generic
+route после предыдущего cutover не требует его восстановления. Сохраняются launcher,
+loopback endpoint, pageIdRouting, FS/URL/focus restrictions, env и timeout.
 Не заменяйте профиль параметрами неизвестного пакета или безопасными на вид defaults.
 
-При первой установке без managed профиля источник — проверенный native OMP route.
-Если его нет, оператор явно задаёт `--profile /absolute/native-omp.json` с
-`mcpServers.chrome-devtools` поддерживаемого stdio-контракта. Явный профиль не
-переопределяет конфликтующий существующий route. Unknown/foreign/lossy command,
-env и аргументы отклоняются до записи. Поддерживаются штатный local sh launcher,
-loopback HTTP endpoint и известные текущие аргументы. `--config`,
+#### Профиль первой установки
+
+Явно задайте `mcpServers.chrome-devtools`, `command: "sh"` и первым аргументом точный
+`bin/run.sh` нового кандидата, затем текущие аргументы и буквальный env.
+Не подставляйте старый или произвольный launcher. Пример формы:
+
+```json
+{
+  "mcpServers": {
+    "chrome-devtools": {
+      "command": "sh",
+      "args": [
+        "/absolute/path/to/candidate/chrome-devtools/bin/run.sh",
+        "--browserUrl=http://127.0.0.1:9333",
+        "--pageIdRouting",
+        "--bringPagesToFront=false",
+        "--usageStatistics=false",
+        "--performanceCrux=false"
+      ],
+      "env": {"CDM_FILESYSTEM_ROOT": "/absolute/allowed/workspace"}
+    }
+  }
+}
+```
+
+Этот профиль не включает generic route. Установщик ничего не импортирует из прежних
+маршрутов. В пользовательском native конфиге generic `chrome-devtools` должен
+отсутствовать или быть явно отключён
+владельцем; отсутствие самого файла допустимо, повреждение — нет. Активный route,
+force-enable и чужая либо отключённая native регистрация блокируют preview/apply.
+Их нельзя автоматически отключать, включать, заменять или перенаправлять.
+Extension повторяет тот же запрет без запуска actor. После установки источник —
+только валидированный managed профиль; явный другой профиль его не заменяет.
+Unknown/foreign/lossy command, env и аргументы отклоняются до записи. Поддерживаются
+local sh launcher кандидата, loopback HTTP endpoint и известные текущие аргументы. `--config`,
 `--tabOwnershipDir`, `--workspace`, `--allowUnrestrictedPaths`,
 `--experimentalToonFormat`, `--experimentalDataFormat`, `--experimentalMemory`,
 `--slim`, старые video-флаги и alias fps, короткие `-u/-w/-e`, динамические
@@ -205,29 +285,40 @@ boolean-категорий остаются допустимыми; исходн
 `--enable-features=WebMCP`, а не дополнительный аргумент MCP. Чтобы добавить
 категорию в существующий профиль, передайте `--enable-webmcp` при preview и apply.
 Установщик не переопределяет явное `false`. При наличии флага несовместимый
-пакет без `webMcpProfile: true` отклоняется до активации, в том числе при откате.
+пакет без `webMcpProfile: true` отклоняется до активации.
 Явные `--devtoolsComments=false` и `--idleTimeout=30m`
 принимаются как в argv, так и в `CDM_EXTRA_ARGS`, без добавления defaults.
 `devtoolsComments` принимает boolean; `idleTimeout` — положительное целое с
 суффиксом `s`, `m` или `h`, не более 2147483647 мс. Полный argv/env/profile
 в диагностику не выводится.
 
-Apply повторяет preflight под private update lock, проверяет candidate и SOURCE,
-выполняет stage/publish/probe перед activate с expected prior target. Новый пакет
-обязан иметь `browserApi:1` вне `omp.extensions`, обычные `catalog.mjs`,
-`launch-options.mjs` и `scenario.mjs` без symlink. Вшитая identity сценария и точные SDK-имена должны
-соответствовать серверу и SOURCE; development/null stamp не допускается.
-Сохраняются:
+Apply сравнивает preflight до и после private update lock, проверяет candidate и
+SOURCE, выполняет stage/publish/probe перед activate с expected prior target.
+Состояние маршрута, регистрации, профиля и current повторно сверяется под lock
+непосредственно перед активацией и native link. Новый пакет обязан иметь
+`browserApi:2` вне `omp.extensions` и ровно шесть обычных файлов OMP:
+`package.json`, `extension.mjs`, `session-pool.mjs`, `catalog.mjs`,
+`launch-options.mjs`, `scenario.mjs`. Серверный bin manifest указывает только
+`server/out/Default/gen/src/bin/chrome-devtools-mcp.js`; приватный модуль состояния
+и четыре модуля agentChrome обязательны. Вшитая identity сценария, полный SHA и
+точные SDK-имена соответствуют серверу и SOURCE; development/null stamp запрещён.
 
-- `~/.local/share/chrome-devtools-mcp/run.sh` и `current`;
-- private `omp-browser.json`, его формат и права;
-- расположение client-sessions, ключ SessionManager и старые записи;
-- recovery-данные и пару выпусков: новый текущий и тот, с которого переключились.
+Внутри новой установки сохраняются:
+
+- `~/.local/share/agentic-browser-omp/{run.sh,current,omp-browser.json}`;
+- приватные `client-sessions`, ключ SessionManager и новые credentials;
+- durable publication текущего формата и обе стороны обновления A→B.
+
+Managed launcher проверяется до публикации, перед активацией и при чтении
+профиля: обычный собственный файл 0700, точные байты и безопасная identity.
+Существующие 0755/0775, symlink или чужой launcher не исправляются. Новый отсутствующий
+launcher создаётся приватно; оборванная собственная публикация не становится
+разрешением принять чужую ссылку. Каталоги и профиль не переносят между stores.
 
 После смены releaseId уборка выполняется под тем же lock, только после
 подтверждённой native регистрации и ссылки `current/omp`. Обычно остаются две
-пары `releases/<id>` и `.records/<id>.json`; откат также сохраняет обе стороны
-перехода. Первая установка, preview, unchanged, ошибка link и ремонт link без
+пары `releases/<id>` и `.records/<id>.json`. Первая установка, preview, unchanged,
+ошибка link и ремонт link без
 смены releaseId ничего не чистят. Профиль, launcher и client-sessions не меняются.
 
 Занятые выпуски остаются сверх пары с предупреждением `OMP_BROWSER_CLEANUP_BUSY`.
@@ -243,15 +334,15 @@ Apply повторяет preflight под private update lock, проверяе�
 Успешная установка остаётся `installed`, исходные ошибки и argv не печатаются.
 Старые открытые подключения автоматически не переключаются и не завершаются.
 
-Если сохранены выпуски без `omp/`, удалять их перед обновлением не нужно.
-При публикации установщик сверяет идентификатор, версию, коммит и хеш содержимого
-архивного выпуска. При несовпадении он останавливается до смены `current`.
-Для установки и отката по-прежнему нужен полноценный пакет OMP.
+Старые записи с `kind`, API 1, выпуски без OMP-модулей, journals других клиентов
+или неизвестное состояние в новом корне означают отказ, не пустую установку.
+Идентификатор, версия, полный коммит, физические пути и content hash проверяются
+для текущего формата. Нельзя переносить старые данные в новый корень ради обхода.
 
-Не переносите store, state, профиль или launcher. После подготовки установка
-отключает только generic route `chrome-devtools` через native OMP API, затем
-выполняет native link managed `current/omp`. Чужой native plugin entry не
-перезаписывается. Skill alias не читается и не участвует в `unchanged`.
+После проверок используется только штатный native link managed `current/omp`.
+Установщик не пишет generic config и не меняет чужую регистрацию. Повтор после
+оборванной публикации допускает только тот же проверенный кандидат; данные не
+откатываются. Сбой link не разрешает уборку или запуск прежнего retained release.
 Повтор завершённого apply того же пакета с валидным индексом — `unchanged`:
 никаких процессов, bootstrap или Chrome. Apply получает живой `tools/list`
 проверенного immutable candidate с эффективными флагами профиля и публикует индекс
@@ -273,10 +364,9 @@ client=omp и conversationId; прежние resume и поля выдачи т�
 symlink/hardlink/публичные права требуют отдельного разбора, а не обхода проверки.
 Профиль, launcher и client-sessions остаются на месте.
 
-Старые ссылки других клиентов на сохранённый `run.sh` запускают новый сервер.
-Это не поддержка этих клиентов: их конфиги, установки, алиасы, история и данные
-не меняются. Legacy skill и ручной state CLI больше не поставляются; прежний
-alias может перестать разрешаться. Не восстанавливайте его как OMP fallback.
+Старый store и его launcher независимы: новая установка не перенаправляет их
+ссылки и не читает конфиги других клиентов. Существующие подключения не
+переключаются и не завершаются автоматически.
 
 ### Активация и восстановление диалога
 
@@ -338,7 +428,7 @@ MCP-ответа, cwd или сохранённой записи сессии. �
 ```js
 const os = await import('node:os');
 const {runScenario} = await import(
-  os.homedir() + '/.local/share/chrome-devtools-mcp/current/omp/scenario.mjs'
+  os.homedir() + '/.local/share/agentic-browser-omp/current/omp/scenario.mjs'
 );
 const result = await runScenario(tool, {
   url: 'https://example.test/settings',
@@ -463,34 +553,30 @@ collab guests и overlays со stock cards не заявляется. Это г�
 
 Общий профиль не изолирует cookies и browser-global операции.
 
-## Восстановление и откат
+## Восстановление и исправленный выпуск
 
-Ошибка проверки кандидата не разрешает смену прежнего target. Не исправляйте
-release metadata или `current` вручную. Если сбой произошёл после отключения generic
-route, cutover остаётся fail-closed: исправьте причину и повторите явный apply.
-Не включайте одновременно generic и native маршруты ради восстановления.
+При отказе preflight/probe не меняйте `current` или metadata вручную. Коды
+`OMP_BROWSER_PROFILE_UNSUPPORTED`, `OMP_BROWSER_PLUGIN_CONFLICT` и
+`OMP_BROWSER_GENERIC_ROUTE_CONFLICT` требуют соответственно проверить явный профиль,
+освободить конфликтующую регистрацию владельцем либо устранить активный/повреждённый
+native generic config. Не включайте второй маршрут для диагностики.
 
-Для rollback укажите только проверенный retained production-пакет предыдущего
-release из **этого managed store** тем же `omp:install -- --plugin-dir <пакет>`:
-сначала preview, затем `--apply`. Предыдущий выпуск зависит от вашей установки;
-используйте полный путь
-`~/.local/share/chrome-devtools-mcp/releases/<полный-releaseId>` из данных
-установки, не mtime или один version prefix. Проверяются directory, record,
-content hash и исходная identity; старый формат без `browserApi`/новых модулей
-допускается только на этом retained пути, не из checkout, копии или архива.
-После следующих переходов пакет может выйти из сохраняемой пары; проверьте его
-наличие заранее. Повторный apply нового пакета после отката использует обычные
-новые проверки, а не legacy exception.
-Пакет должен проходить текущие identity/host-assets проверки; неподдерживаемый или
-повреждённый пакет не обходите ручной заменой ссылки. Сохраните действующий профиль,
-launcher и client-sessions, не копируйте приватные данные между stores. Если прежний
-пакет не проходит проверку, остановитесь с конкретным отказом и подготовьте
-согласованный release-revert штатным release workflow.
+После сбоя текущего формата сохраните store и исправьте подтверждённую причину.
+Повторите preview и явный apply **того же** проверенного кандидата. Durable
+publication завершается без уничтожения данных; повтор завершённой установки —
+`unchanged`. Чужой updater не входит под занятый lock. При осиротевшем update.lock
+оператор сначала подтверждает завершение прежнего updater и проверяет незавершённую
+публикацию; лишь затем отдельно разбирает lock. Живые и неопределённые процессы
+не завершаются и их выпуски не удаляются.
 
-После rollback штатно перезапустите OMP и проверьте живую версию, свежий mine list
-и восстановление прежнего targetId. Не запускайте удалённые клиентские updater
-или ручной helper. Общий Chrome, чужие вкладки и aliases остаются нетронутыми.
-Проверка файлов не доказывает успешное восстановление диалога.
+Путь прежнего `releases/<id>` не принимается как rollback, даже если он сохранён.
+Не применяйте старую сборку или API 1. При регрессии подготовьте исправление либо
+source-revert в текущих исходниках, пройдите независимое ревью и полный CI,
+получите новый проверенный архив main с новым SHA и текущим API 2. Установите его
+обычными preview/apply с существующим managed профилем. Это новый выпуск текущего
+формата, не обход проверок через retained. Общий Chrome и чужие данные нетронуты.
+После штатного restart OMP проверьте живую identity, fresh mine и восстановление
+своего нового targetId. Файловая проверка не доказывает живое восстановление.
 
 ## Проверка перед выпуском
 
@@ -513,13 +599,17 @@ native link, grants/approval, холодную выдачу version и раск�
   второго bridge/диагностики; missing/deny/cancel и generation switch;
 - structured default/explicit on/off, opt-in sensitivity, неизвестный frame,
   сохранение approval на каждом шаге и безопасные terminal TUI labels/артефакт;
-- install → unchanged → retained rollback → reapply с сохранением профиля,
-  launcher, identity и обоих нужных индексов.
+- чистый install → unchanged → обновление A→B → unchanged, сохранность профиля,
+  launcher, новых client-sessions и grants; отказ API 1 и retained rollback;
+- сбой публикации/link → отказ другому кандидату → повтор того же apply без
+  потери данных и повторной отправки пользовательских действий;
+- независимый старый store остаётся нетронутым; условия живого перехода отдельно
+  подтверждены оператором, а не объявлены результатом fixtures.
 
 Недоступный мост комментариев или иной сценарий отмечайте непроверенным.
 Удаляйте только свои ресурсы. Матрица — требования к проверке, не отчёт об успехе.
 Release workflow и команды — в [upstream-upgrade](upstream-upgrade.md).
-Уборку, откат и сохранность данных проверяют
+Уборку, безопасный повтор apply и сохранность данных проверяют
 [installer tests](../omp/tests/install.test.ts), защиту пар и отложенные выпуски —
 [store tests](../tests/marketplace/release-store.test.ts). Это описание покрытия,
 не подтверждение выполненной локальной проверки.

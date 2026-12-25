@@ -19,6 +19,16 @@ and [contribution guide](https://chromium.googlesource.com/devtools/devtools-fro
 are public provenance, not this fork's issue or delivery routes.
 Existing copyright, licenses and upstream changelog entries must be preserved.
 
+The installation boundary is API 2 and GN `out/Default/gen/src` only. The new
+managed root is `~/.local/share/agentic-browser-omp`; never inspect, import or
+change old stores, journals or client sessions. Initial installation requires
+an explicit candidate profile. Generic routes must already be absent or disabled
+by their owner; never enable, disable or remap another route automatically.
+Keep the shared tab-ownership registry unchanged. Live transition prerequisites
+are operator verification, not fixture evidence. Recover interrupted current-format
+apply with the same verified candidate; regressions require a new reviewed release,
+not a retained rollback.
+
 Start with the [architecture and test index](docs/architecture.md).
 Read the [fork contract map](docs/fork-differences.md) before changing tools,
 page ownership, cancellation, network interception, OMP integration or packaging.

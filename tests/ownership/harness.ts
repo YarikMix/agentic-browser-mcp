@@ -175,7 +175,7 @@ export async function withOwnershipBrowser(
         path.join(
           directory.path,
           'home',
-          '.local/share/chrome-devtools-mcp/client-sessions',
+          '.local/share/agentic-browser-omp/client-sessions',
         );
       const home = path.resolve(stateDir, '../../../..');
       const relay = await createRelay(endpoint);
@@ -218,7 +218,6 @@ export async function withOwnershipBrowser(
                 HOME: home,
                 PI_SESSION_ID: 'stale-fixture-parent',
                 CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS: 'true',
-                CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: 'true',
                 CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY: 'true',
                 NODE_DEBUG: 'mcp:log',
               },

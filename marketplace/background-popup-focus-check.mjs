@@ -650,8 +650,7 @@ async function inspectSwitchPackage(root) {
 async function connectSwitchCandidate(entry, identity, home, endpoint) {
   const env = {...process.env, HOME: home, TMPDIR: directory,
     CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY: '1',
-    CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS: '1',
-    CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: '1'};
+    CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS: '1'};
   for (const key of ['CDM_EXTRA_ARGS', 'CDM_FILESYSTEM_ROOT', 'PI_SESSION_ID', 'NODE_DEBUG', 'DEBUG', 'NODE_OPTIONS']) {delete env[key];}
   const channel = new StdioClientTransport({command: process.execPath,
     args: [entry, '--wsEndpoint', endpoint, '--tabOwnershipDir', path.join(directory, 'ownership'),
@@ -1073,8 +1072,7 @@ async function runPrivateProbe() {
     assert.equal(stopRequested, false, 'Fixture interrupted');
     const env = {...process.env, HOME: home,
       CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY: '1',
-      CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS: '1',
-      CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: '1'};
+      CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS: '1'};
     for (const key of ['CDM_EXTRA_ARGS', 'CDM_FILESYSTEM_ROOT', 'PI_SESSION_ID']) {delete env[key];}
     transport = new StdioClientTransport({command: process.execPath,
       args: [entry, '--wsEndpoint', endpoint, '--tabOwnershipDir', path.join(directory, 'ownership'),

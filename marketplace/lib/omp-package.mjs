@@ -29,9 +29,9 @@ export const SCENARIO_OPERATIONS = [
   'take_screenshot',
 ];
 
-/** Проверяет только данные пакета; retained разрешён после проверки record/hash. */
+/** Проверяет только текущий формат пакета, не исполняя его модули. */
 export async function inspectOmpPackage(directory, {
-  version, upstreamVersion, sourceCommit, retained = false,
+  version, upstreamVersion, sourceCommit,
 }) {
   const info = await fs.lstat(directory);
   if (!info.isDirectory() || info.isSymbolicLink()) {
@@ -45,26 +45,23 @@ export async function inspectOmpPackage(directory, {
       throw new Error('Invalid OMP package asset');
     }
   };
-  for (const name of ['package.json', 'extension.mjs', 'session-pool.mjs']) {
+  if (!isDeepStrictEqual((await fs.readdir(root)).sort(), OMP_RUNTIME_FILES)) {
+    throw new Error('Unexpected OMP runtime assets');
+  }
+  for (const name of OMP_RUNTIME_FILES) {
     await regular(name);
   }
   const manifest = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8'));
   if (
     manifest.name !== '@yarikmix/omp-agent-browser' ||
     manifest.type !== 'module' || manifest.version !== version ||
-    !isDeepStrictEqual(manifest.omp?.extensions, ['./extension.mjs']) ||
+    !isDeepStrictEqual(manifest.omp, {extensions: ['./extension.mjs']}) ||
     manifest.dependencies || manifest.devDependencies
   ) {
     throw new Error('Invalid OMP release identity');
   }
-  if (retained && !Object.hasOwn(manifest, 'browserApi')) {
-    return manifest;
-  }
-  if (manifest.browserApi !== 1) {
+  if (manifest.browserApi !== 2) {
     throw new Error('Unsupported OMP browser API');
-  }
-  for (const name of ['catalog.mjs', 'launch-options.mjs', 'scenario.mjs']) {
-    await regular(name);
   }
   const source = await fs.readFile(path.join(root, 'scenario.mjs'), 'utf8');
   const declarations = [...source.matchAll(/^const RELEASE = (.+);$/gm)];

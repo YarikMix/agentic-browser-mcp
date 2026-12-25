@@ -86,7 +86,7 @@ for (const repair of [false, true]) {
     const plugin = await stdioPlugin(t);
     const report = await runDoctor({pluginRoot: plugin.root, repair}, options(cdp.browserUrl));
     assert.equal(report.exitCode, 0);
-    assert.equal(report.target.version, '1.2.3-test');
+    assert.equal(report.target.version, plugin.manifest.version);
     assert.equal(report.schemaVersion, 1);
     assert.deepEqual(report.repair, {requested: repair, attempted: false, outcome: repair ? 'not-needed' : 'not-requested'});
     assert.ok(system.run.mock.calls.every(call => call.arguments[0] === '/usr/sbin/lsof'));

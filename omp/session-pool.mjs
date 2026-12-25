@@ -25,6 +25,7 @@ import {publicTools} from './catalog.mjs';
 import {
   launchEnvironment,
   parseLaunchOptions,
+  readManagedLauncher,
   validateLaunchOptions,
 } from './launch-options.mjs';
 import {formatThrownError, selectDiagnostic} from './scenario.mjs';
@@ -273,7 +274,7 @@ function setupValue(result, bootstrap = false) {
 }
 
 export function managedPaths(home = os.homedir()) {
-  const stateDir = path.join(home, '.local/share/chrome-devtools-mcp');
+  const stateDir = path.join(home, '.local/share/agentic-browser-omp');
   return {
     stateDir,
     launcher: path.join(stateDir, 'run.sh'),
@@ -356,13 +357,7 @@ export async function readManagedProfile(home) {
       profile.env,
       profile.timeout,
     );
-    const launcher = await fs.lstat(files.launcher);
-    if (
-      !launcher.isFile() ||
-      launcher.isSymbolicLink() ||
-      launcher.mode & 0o077 ||
-      (process.getuid && launcher.uid !== process.getuid())
-    ) {
+    if (!(await readManagedLauncher(files.launcher))) {
       fail('BROWSER_PROFILE_UNSUPPORTED');
     }
     return {

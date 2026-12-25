@@ -2,7 +2,7 @@
   "name": "@yarikmix/omp-agent-browser",
   "version": "1.13.0",
   "type": "module",
-  "browserApi": 1,
+  "browserApi": 2,
   "webMcpProfile": true,
   "omp": {
     "extensions": [

@@ -175,7 +175,7 @@ for (const broken of [false, true]) {
     assert.equal(code, broken ? 1 : 0);
     assert.equal(result.exitCode, code);
     assert.equal(result.target.pluginRoot, plugin.root);
-    assert.equal(result.target.version, '1.2.3-test');
+    assert.equal(result.target.version, plugin.manifest.version);
     assert.ok(result.attempts[0].checks.some(check => check.code === (broken ? 'mcp_stderr_limit' : 'mcp_call_ok')));
     assert.ok(result.recommendations.includes('Проверен новый диагностический MCP; подключение текущей сессии не проверено.'));
     assert.doesNotMatch(io.stdout.join('') + io.stderr.join(''), /SECRET|private\.example/);

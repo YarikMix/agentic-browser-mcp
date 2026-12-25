@@ -4,19 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {createHash} from 'node:crypto';
-import fs, {
-  mkdtemp,
-  mkdir,
-  writeFile,
-  readFile,
-  rm,
-  cp,
-} from 'node:fs/promises';
+import {mkdtemp, mkdir, writeFile, readFile, rm, cp} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-
-import type {ReleaseRecord} from '../../marketplace/lib/release-store.mjs';
 
 export const commit = '1234567890abcdef1234567890abcdef12345678';
 export const version = '1.11.0-y.1234567';
@@ -31,7 +21,7 @@ export interface Installation {
 export async function installation(
   mode = 'release',
   pluginVersion: string = version,
-  layout = 'build/src',
+  layout = 'out/Default/gen/src',
   sourceCommit: string = commit,
 ): Promise<Installation> {
   const upstreamVersion = pluginVersion.split('-y.')[0];
@@ -80,6 +70,21 @@ export async function installation(
       }),
     ),
   );
+  for (const relative of [
+    'ownership/session-state.mjs',
+    'agentChrome/startup.mjs',
+    'agentChrome/cdp.mjs',
+    'agentChrome/recovery.mjs',
+    'agentChrome/system.mjs',
+  ]) {
+    const destination = path.join(
+      plugin,
+      'server/out/Default/gen/src',
+      relative,
+    );
+    await mkdir(path.dirname(destination), {recursive: true});
+    await cp(path.join('src', relative), destination);
+  }
   const entry = `${layout}/bin/chrome-devtools-mcp.js`;
   await mkdir(path.dirname(path.join(plugin, 'server', entry)), {
     recursive: true,
@@ -90,7 +95,7 @@ export async function installation(
       name: '@yarikmix/omp-agent-browser',
       version: pluginVersion,
       type: 'module',
-      browserApi: 1,
+      browserApi: 2,
       webMcpProfile: true,
       omp: {extensions: ['./extension.mjs']},
     }),
@@ -125,60 +130,4 @@ export async function installation(
     state: path.join(root, 'state'),
     cleanup: () => rm(root, {recursive: true, force: true}),
   };
-}
-
-/** Воспроизводит уже проверенный старым установщиком immutable OMP-пакет. */
-export async function retainLegacyOmp(
-  plugin: string,
-  state: string,
-): Promise<ReleaseRecord> {
-  const manifestFile = path.join(plugin, 'omp/package.json');
-  const manifest = JSON.parse(await readFile(manifestFile, 'utf8'));
-  delete manifest.browserApi;
-  await writeFile(manifestFile, JSON.stringify(manifest));
-  for (const name of ['catalog.mjs', 'scenario.mjs']) {
-    await rm(path.join(plugin, 'omp', name));
-  }
-  const hash = createHash('sha256');
-  async function walk(relative: string) {
-    const file = path.join(plugin, relative);
-    const info = await fs.lstat(file);
-    if (info.isDirectory()) {
-      hash.update(JSON.stringify([relative, 'directory', info.mode & 0o111]));
-      for (const name of (await fs.readdir(file)).sort()) {
-        await walk(path.join(relative, name));
-      }
-    } else if (info.isSymbolicLink()) {
-      hash.update(JSON.stringify([relative, 'link', await fs.readlink(file)]));
-    } else {
-      hash.update(
-        JSON.stringify([relative, 'file', info.mode & 0o111, info.size]),
-      );
-      hash.update(await readFile(file));
-    }
-  }
-  await walk('');
-  const source = await readFile(path.join(plugin, 'SOURCE.md'), 'utf8');
-  const sourceCommit = source.match(/^- Коммит: (.+)$/m)?.[1];
-  if (!sourceCommit) {
-    throw new Error('Missing fixture source commit');
-  }
-  const contentHash = hash.digest('hex');
-  const releaseId = `${manifest.version}-${contentHash}`;
-  const directory = path.join(state, 'releases', releaseId);
-  await cp(plugin, directory, {recursive: true, verbatimSymlinks: true});
-  const record: ReleaseRecord = {
-    releaseId,
-    pluginVersion: manifest.version,
-    sourceCommit,
-    contentHash,
-    directory,
-    kind: 'release',
-  };
-  await writeFile(
-    path.join(state, '.records', `${releaseId}.json`),
-    JSON.stringify(record) + '\n',
-    {mode: 0o600},
-  );
-  return record;
 }
