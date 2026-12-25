@@ -33,6 +33,7 @@ copy_to_gen("fork_test_modules") {
     "marketplace/lib/server-entry.mjs",
     "marketplace/lib/transaction.mjs",
     "marketplace/lib/transaction.d.mts",
+    "omp/launch-options.mjs",
     "tests/marketplace/fixtures/mcp-server.mjs",
     "scripts/build-info.mjs",
     "scripts/build-info.d.mts",
