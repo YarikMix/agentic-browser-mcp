@@ -1,11 +1,11 @@
 #!/bin/sh
-# chrome-devtools managed launcher v1; stdout belongs to MCP.
+# Управляемый launcher OMP; stdout принадлежит MCP.
 set -eu
 fail() { printf '%s\n' 'chrome-devtools: invalid managed current release' >&2; exit 1; }
 STATE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P) || fail
 [ -f "$STATE/.release-store.json" ] && [ ! -L "$STATE/.release-store.json" ] || fail
 IFS= read -r MARKER < "$STATE/.release-store.json" || fail
-[ "$MARKER" = '{"format":"chrome-devtools-release-store","version":1}' ] || fail
+[ "$MARKER" = '{"format":"agentic-browser-omp-release-store","version":1}' ] || fail
 [ -L "$STATE/current" ] || fail
 TARGET=$(readlink "$STATE/current") || fail
 case "$TARGET" in
@@ -39,7 +39,7 @@ while [ -n "$REMAIN" ]; do
   if [ -L "$CANDIDATE" ]; then
     LINKS=$((LINKS + 1))
     [ "$LINKS" -le 40 ] || fail
-    # Preserve target newlines, then remove readlink's newline and the sentinel.
+    # Сохраняем переводы строк пути, затем удаляем перевод readlink и маркер.
     LINK=$(readlink "$CANDIDATE" && printf '.') || fail
     LINK=${LINK%??}
     case "$LINK" in ''|/*) fail ;; esac
@@ -50,5 +50,5 @@ while [ -n "$REMAIN" ]; do
   fi
 done
 [ -f "$RESOLVED" ] || fail
-# Keep the original entrypoint's $0 semantics after validating its physical target.
+# После проверки физического пути сохраняем семантику $0 исходного входа.
 exec sh "$RELEASE/bin/run.sh" "$@"

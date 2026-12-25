@@ -378,6 +378,6 @@ export async function saveState(location, credentials) {
 export function defaultStateDirectory() {
   return path.join(
     os.homedir(),
-    '.local/share/chrome-devtools-mcp/client-sessions',
+    '.local/share/agentic-browser-omp/client-sessions',
   );
 }

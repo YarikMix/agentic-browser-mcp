@@ -6,14 +6,16 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {isDeepStrictEqual} from 'node:util';
 
+import {readManagedLauncher} from '../../omp/launch-options.mjs';
+
 import {inspectOmpPackage} from './omp-package.mjs';
-import {probePlugin} from './probe.mjs';
+import {probeRelease} from './probe.mjs';
 import {resolveServerEntrypoint} from './server-entry.mjs';
 import {checkPrivateState} from './transaction.mjs';
 
-/** @typedef {{releaseId:string, pluginVersion:string, sourceCommit:string|null, contentHash:string, directory:string, kind:'release'|'legacy-recovery'}} ReleaseRecord */
+/** @typedef {{releaseId:string, pluginVersion:string, sourceCommit:string, contentHash:string, directory:string}} ReleaseRecord */
 
-const marker = '{"format":"chrome-devtools-release-store","version":1}\n';
+const marker = '{"format":"agentic-browser-omp-release-store","version":1}\n';
 const safeId = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
 const uuid =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -64,6 +66,22 @@ async function privateFile(file) {
     {throw new Error('Unsafe publication metadata');}
 }
 
+async function publicationSibling(stateDir, file, info) {
+  if (info.nlink === 1) {return null;}
+  if (info.nlink !== 2) {throw new Error('Unsafe publication hard link');}
+  const root = path.join(stateDir, '.publications');
+  const matches = [];
+  for (const name of await fs.readdir(root)) {
+    if (!name.startsWith('.') || !name.endsWith('.tmp') || !uuid.test(name.slice(1, -4))) {continue;}
+    const candidate = path.join(root, name);
+    if (candidate === file) {continue;}
+    const sibling = await fs.lstat(candidate);
+    if (sibling.dev === info.dev && sibling.ino === info.ino) {matches.push(candidate);}
+  }
+  if (matches.length !== 1) {throw new Error('Unsafe publication hard link');}
+  return matches[0];
+}
+
 /** Проверяет пакет OMP без выполнения его кода и без чтения клиентских манифестов. */
 export async function inspectPlugin(pluginDir) {
   const {sourceCommit: commit, ...plugin} = await inspectIdentity(pluginDir);
@@ -90,7 +108,7 @@ async function inspectIdentity(pluginDir) {
   return {version, sourceCommit: commit, directory: root, contentHash: hash};
 }
 
-async function executable(root, version, commit, retained = false) {
+async function executable(root, version, commit) {
   root = await fs.realpath(root);
   for (const file of ['bin/run.sh', 'server/package.json']) {
     const resolved = await fs.realpath(path.join(root, file));
@@ -98,6 +116,19 @@ async function executable(root, version, commit, retained = false) {
       {throw new Error('Invalid plugin asset');}
   }
   await resolveServerEntrypoint(root);
+  for (const relative of [
+    'ownership/session-state.mjs',
+    'agentChrome/startup.mjs',
+    'agentChrome/cdp.mjs',
+    'agentChrome/recovery.mjs',
+    'agentChrome/system.mjs',
+  ]) {
+    const file = path.join(root, 'server/out/Default/gen/src', relative);
+    const info = await fs.lstat(file);
+    if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || await fs.realpath(file) !== file) {
+      throw new Error('Invalid OMP server module');
+    }
+  }
   const server = JSON.parse(
     await fs.readFile(path.join(root, 'server/package.json'), 'utf8'),
   );
@@ -108,7 +139,7 @@ async function executable(root, version, commit, retained = false) {
   )
     {throw new Error('Invalid OMP release identity');}
   await inspectOmpPackage(path.join(root, 'omp'), {
-    version, upstreamVersion: server.version, sourceCommit: commit, retained,
+    version, upstreamVersion: server.version, sourceCommit: commit,
   });
 }
 
@@ -129,8 +160,8 @@ async function contentHash(root) {
   async function walk(relative) {
     const file = path.join(root, relative);
     const info = await fs.lstat(file);
-    if (process.getuid && info.uid !== process.getuid())
-      {throw new Error('Foreign plugin asset');}
+    if ((process.getuid && info.uid !== process.getuid()) || (!info.isSymbolicLink() && info.mode & 0o022))
+      {throw new Error('Foreign or writable plugin asset');}
     if (info.isSymbolicLink()) {
       const target = await fs.readlink(file);
       if (
@@ -145,6 +176,7 @@ async function contentHash(root) {
       for (const name of (await fs.readdir(file)).sort())
         {await walk(path.join(relative, name));}
     } else if (info.isFile()) {
+      if (info.nlink !== 1) {throw new Error('Unsafe plugin hard link');}
       hash.update(
         JSON.stringify([relative, 'file', info.mode & 0o111, info.size]),
       );
@@ -260,13 +292,17 @@ export class ReleaseStore {
     const info = await stat(this.stateDir);
     if (!info) {return false;}
     await directory(this.stateDir);
+    if ((info.mode & 0o7777) !== 0o700 || (process.getuid && info.uid !== process.getuid())) {
+      throw new Error('Unsafe managed state directory');
+    }
     const markerPath = path.join(this.stateDir, '.release-store.json');
     const markerStat = await stat(markerPath);
     if (!markerStat && (await fs.readdir(this.stateDir)).length === 0)
       {return false;}
     if (
       !markerStat?.isFile() ||
-      markerStat.isSymbolicLink() ||
+      markerStat.isSymbolicLink() || markerStat.nlink !== 1 || markerStat.mode & 0o077 ||
+      (process.getuid && markerStat.uid !== process.getuid()) ||
       (await fs.readFile(markerPath, 'utf8')) !== marker
     )
       {throw new Error('Foreign state directory');}
@@ -276,22 +312,21 @@ export class ReleaseStore {
       '.records',
       '.staging',
       '.publications',
-      'transactions',
       'current',
       'run.sh',
       'update.lock',
       'client-sessions',
       'omp-browser.json',
     ]);
-    for (const name of ['releases', '.records', '.staging', 'transactions'])
+    for (const name of ['releases', '.records', '.staging'])
       {await directory(path.join(this.stateDir, name));}
     const publications = path.join(this.stateDir, '.publications');
-    if (await stat(publications)) {
-      await directory(publications);
-      const info = await fs.lstat(publications);
-      if (info.mode & 0o077 || (process.getuid && info.uid !== process.getuid()))
-        {throw new Error('Unsafe publication directory');}
+    await directory(publications);
+    const publicationInfo = await fs.lstat(publications);
+    if (publicationInfo.mode & 0o077 || (process.getuid && publicationInfo.uid !== process.getuid())) {
+      throw new Error('Unsafe publication directory');
     }
+    await readManagedLauncher(path.join(this.stateDir, 'run.sh'), await fs.readFile(launcherTemplate));
     const sessions = await stat(path.join(this.stateDir, 'client-sessions'));
     if (sessions && (
       !sessions.isDirectory() || sessions.isSymbolicLink() ||
@@ -387,9 +422,8 @@ export class ReleaseStore {
     await directory(this.stateDir);
     if ((await fs.readdir(this.stateDir)).length)
       {throw new Error('Foreign state directory');}
-    await fs.chmod(this.stateDir, 0o700);
     for (const name of [
-      'releases', '.records', '.staging', '.publications', 'transactions',
+      'releases', '.records', '.staging', '.publications',
     ])
       {await directory(path.join(this.stateDir, name), true);}
     await fs.writeFile(
@@ -405,7 +439,7 @@ export class ReleaseStore {
     const file = path.join(this.stateDir, '.records', `${releaseId}.json`);
     await privateFile(file);
     const info = await fs.lstat(file);
-    if (info.nlink !== 1) {throw new Error('Unsafe release record hard link');}
+    await publicationSibling(this.stateDir, file, info);
     const record = JSON.parse(await fs.readFile(file, 'utf8'));
     const root = path.join(this.stateDir, 'releases', releaseId);
     await directory(root);
@@ -417,7 +451,8 @@ export class ReleaseStore {
       record.releaseId !== releaseId ||
       record.pluginVersion !== plugin.version ||
       record.sourceCommit !== plugin.sourceCommit ||
-      !['release', 'legacy-recovery'].includes(record.kind) ||
+      Object.keys(record).sort().join(',') !== 'contentHash,directory,pluginVersion,releaseId,sourceCommit' ||
+      record.directory !== root ||
       record.contentHash !== plugin.contentHash ||
       releaseId !== `${record.pluginVersion}-${record.contentHash}` ||
       !unchanged(info, await stat(file)) ||
@@ -430,13 +465,12 @@ export class ReleaseStore {
       sourceCommit: record.sourceCommit,
       contentHash: record.contentHash,
       directory: root,
-      kind: record.kind,
     };
   }
 
   async #executable(releaseId) {
     const record = await this.#record(releaseId);
-    await executable(record.directory, record.pluginVersion, record.sourceCommit, record.kind === 'release');
+    await executable(record.directory, record.pluginVersion, record.sourceCommit);
     return record;
   }
 
@@ -462,9 +496,7 @@ export class ReleaseStore {
     return this.#executable(match[1]);
   }
 
-  async stage(pluginDir, kind) {
-    if (!['release', 'legacy-recovery'].includes(kind))
-      {throw new Error('Invalid release kind');}
+  async stage(pluginDir) {
     const plugin = await inspectPlugin(pluginDir);
     const destination = await physical(this.stateDir);
     if (
@@ -472,6 +504,7 @@ export class ReleaseStore {
       inside(destination, plugin.directory)
     )
       {throw new Error('Plugin and state directories overlap');}
+    await this.checkPendingRelease(`${plugin.version}-${plugin.contentHash}`);
     await this.ensureState();
     const staged = path.join(this.stateDir, '.staging', randomUUID());
     try {
@@ -497,7 +530,6 @@ export class ReleaseStore {
         sourceCommit: await sourceCommit(staged),
         contentHash: content,
         directory: staged,
-        kind,
       };
       this.#stages.set(staged, JSON.stringify(record));
       return record;
@@ -511,15 +543,9 @@ export class ReleaseStore {
     await this.#validateState();
     if (this.#stages.get(record.directory) !== JSON.stringify(record))
       {throw new Error('Unknown stage');}
+    await this.checkPendingRelease(record.releaseId);
     await directory(record.directory);
-    const staged = await inspectPlugin(record.directory);
-    if (
-      staged.contentHash !== record.contentHash ||
-      staged.version !== record.pluginVersion ||
-      (await sourceCommit(record.directory)) !== record.sourceCommit
-    )
-      {throw new Error('Stage changed before probe');}
-    const result = await probePlugin(record.directory, record.kind);
+    const result = await probeRelease(record);
     if (
       result.runtime.pluginVersion !== record.pluginVersion ||
       result.runtime.sourceCommit !== record.sourceCommit
@@ -527,7 +553,6 @@ export class ReleaseStore {
       {throw new Error('Probe and staged identity disagree');}
     if ((await contentHash(record.directory)) !== record.contentHash)
       {throw new Error('Stage changed during probe');}
-    const kind = 'release';
     await this.#validateState();
     await this.#recoverPublications();
     const current = await this.#readCurrent();
@@ -536,7 +561,7 @@ export class ReleaseStore {
       const releaseId = name.slice(0, -5);
       const previous = releaseId === current?.releaseId
         ? current
-        : await this.#record(releaseId);
+        : await this.#executable(releaseId);
       if (
         previous.pluginVersion === record.pluginVersion &&
         previous.contentHash !== record.contentHash
@@ -545,12 +570,10 @@ export class ReleaseStore {
     }
     const final = {
       ...record,
-      kind,
       directory: path.join(this.stateDir, 'releases', record.releaseId),
     };
     if (await stat(final.directory)) {
       const existing = await this.#executable(record.releaseId);
-      if (existing.kind !== kind) {throw new Error('Release kind conflict');}
       await this.discardStage(record);
       return existing;
     }
@@ -568,7 +591,6 @@ export class ReleaseStore {
       pluginVersion: record.pluginVersion,
       sourceCommit: record.sourceCommit,
       contentHash: record.contentHash,
-      kind,
       stage: path.basename(record.directory),
       dev: identity.dev,
       ino: identity.ino,
@@ -608,19 +630,18 @@ export class ReleaseStore {
       this.stateDir, '.publications', `${releaseId}.json`,
     );
     await privateFile(file);
+    await publicationSibling(this.stateDir, file, await fs.lstat(file));
     const intent = JSON.parse(await fs.readFile(file, 'utf8'));
     if (
       Object.keys(intent).sort().join(',') !==
-        'contentHash,dev,format,ino,kind,pluginVersion,releaseId,sourceCommit,stage,version' ||
+        'contentHash,dev,format,ino,pluginVersion,releaseId,sourceCommit,stage,version' ||
       intent.format !== 'chrome-devtools-publication' ||
       intent.version !== 1 ||
       intent.releaseId !== releaseId ||
       !safeId.test(intent.pluginVersion) ||
       !/^[a-f0-9]{64}$/.test(intent.contentHash) ||
       releaseId !== `${intent.pluginVersion}-${intent.contentHash}` ||
-      (intent.sourceCommit !== null &&
-        !/^[a-f0-9]{40}$/.test(intent.sourceCommit)) ||
-      !['release', 'legacy-recovery'].includes(intent.kind) ||
+      !/^[a-f0-9]{40}$/.test(intent.sourceCommit) ||
       !uuid.test(intent.stage) ||
       !Number.isSafeInteger(intent.dev) || intent.dev < 0 ||
       !Number.isSafeInteger(intent.ino) || intent.ino <= 0
@@ -652,7 +673,7 @@ export class ReleaseStore {
     };
     if (!(await stat(final))) {
       await verify(stage);
-      // Cooperating writers hold update.lock; refuse existing destinations at the rename boundary.
+      // Писатели держат update.lock; существующее назначение нельзя заменять.
       if ((await stat(recordFile)) || (await stat(final)))
         {throw new Error('Publication destination exists');}
       await fs.rename(stage, final);
@@ -668,7 +689,6 @@ export class ReleaseStore {
       sourceCommit: intent.sourceCommit,
       contentHash: intent.contentHash,
       directory: final,
-      kind: intent.kind,
     };
     if (!(await stat(recordFile))) {
       try {
@@ -682,10 +702,52 @@ export class ReleaseStore {
       JSON.stringify(record)
     )
       {throw new Error('Publication record conflict');}
-    await fs.unlink(
-      path.join(this.stateDir, '.publications', `${intent.releaseId}.json`),
-    );
-    await syncDirectory(path.join(this.stateDir, '.publications'));
+    for (const file of [recordFile, path.join(this.stateDir, '.publications', `${intent.releaseId}.json`)]) {
+      const info = await fs.lstat(file);
+      const sibling = await publicationSibling(this.stateDir, file, info);
+      if (sibling) {
+        if (!unchanged(info, await fs.lstat(file)) || !sameNode(info, await fs.lstat(sibling))) {
+          throw new Error('Publication metadata changed before completion');
+        }
+        await fs.unlink(sibling);
+        await syncDirectory(path.dirname(sibling));
+      }
+    }
+  }
+
+  async checkPendingRelease(releaseId) {
+    if (!(await this.#validateState())) {return {versions: [], pending: false};}
+    const current = await this.#readCurrent();
+    const known = new Set();
+    const versions = [];
+    for (const name of await fs.readdir(path.join(this.stateDir, '.records'))) {
+      if (!name.endsWith('.json')) {throw new Error('Unexpected release record');}
+      const id = name.slice(0, -5);
+      const record = id === current?.releaseId ? current : await this.#executable(id);
+      if (!current && record.releaseId !== releaseId) {throw new Error('Missing current release');}
+      known.add(record.releaseId);
+      versions.push(record.pluginVersion);
+    }
+    const root = path.join(this.stateDir, '.publications');
+    let pending = false;
+    for (const name of await fs.readdir(root)) {
+      if (name.startsWith('.') && name.endsWith('.tmp') && uuid.test(name.slice(1, -4))) {
+        await privateFile(path.join(root, name));
+        continue;
+      }
+      if (!name.endsWith('.json') || (await this.#publication(name.slice(0, -5))).releaseId !== releaseId) {
+        throw new Error('Another release publication is unfinished');
+      }
+      pending = true;
+    }
+    if (known.has(releaseId) && current?.releaseId !== releaseId && !pending) {
+      throw new Error('Retained release is not an update candidate');
+    }
+    if (pending) {known.add(releaseId);}
+    for (const name of await fs.readdir(path.join(this.stateDir, 'releases'))) {
+      if (!known.has(name)) {throw new Error('Unpaired release directory');}
+    }
+    return {versions, pending};
   }
 
   async #recoverPublications() {
@@ -707,19 +769,33 @@ export class ReleaseStore {
   async activate(record, expectedReleaseId) {
     await this.#validateState();
     const verified = await this.#executable(record.releaseId);
-    if (verified.contentHash !== record.contentHash)
-      {throw new Error('Invalid activation record');}
-    const temporary = path.join(this.stateDir, `.current-${randomUUID()}`);
-    await fs.symlink(`releases/${record.releaseId}`, temporary);
-    try {
-      if (
-        (await this.#readCurrent())?.releaseId !==
-        (expectedReleaseId ?? undefined)
-      )
-        {throw new Error('Current release changed');}
-      await fs.rename(temporary, path.join(this.stateDir, 'current'));
-    } finally {
-      await fs.rm(temporary, {force: true});
+    if (verified.contentHash !== record.contentHash) {throw new Error('Invalid activation record');}
+    const intentFile = path.join(this.stateDir, '.publications', `${record.releaseId}.json`);
+    const intent = await stat(intentFile) ? await this.#publication(record.releaseId) : null;
+    if (intent) {
+      const info = await fs.lstat(verified.directory);
+      if (intent.dev !== info.dev || intent.ino !== info.ino ||
+          intent.contentHash !== verified.contentHash || intent.pluginVersion !== verified.pluginVersion ||
+          intent.sourceCommit !== verified.sourceCommit) {throw new Error('Publication identity changed before activation');}
+    }
+    const current = await this.#readCurrent();
+    if ((current?.releaseId ?? null) !== (expectedReleaseId ?? null)) {throw new Error('Current release changed');}
+    if (current?.releaseId !== record.releaseId) {
+      if (!intent) {throw new Error('Retained release cannot be activated');}
+      const temporary = path.join(this.stateDir, `.current-${randomUUID()}`);
+      await fs.symlink(`releases/${record.releaseId}`, temporary);
+      try {
+        await this.#validateState();
+        if ((await this.#readCurrent())?.releaseId !== (expectedReleaseId ?? undefined)) {throw new Error('Current release changed');}
+        await fs.rename(temporary, path.join(this.stateDir, 'current'));
+        await syncDirectory(this.stateDir);
+      } finally {
+        await fs.rm(temporary, {force: true});
+      }
+    }
+    if (intent) {
+      await fs.unlink(intentFile);
+      await syncDirectory(path.dirname(intentFile));
     }
   }
 
@@ -780,7 +856,7 @@ export class ReleaseStore {
       const release = path.join(releases, id);
       const recordInfo = await stat(file);
       const releaseInfo = await stat(release);
-      const record = await this.#record(id);
+      const record = await this.#executable(id);
       if (versions.has(record.pluginVersion))
         {throw new Error('Version already published with different content');}
       versions.add(record.pluginVersion);
@@ -798,8 +874,6 @@ export class ReleaseStore {
       {throw new Error('Unpaired release directory');}
     const protectedPairs = pairs.filter(pair => [currentId, previousId].includes(pair.id));
     if (protectedPairs.length !== 2) {throw new Error('Missing retention pair');}
-    for (const {record} of protectedPairs)
-      {await executable(record.directory, record.pluginVersion, record.sourceCommit, record.kind === 'release');}
     const verifyPair = async pair => {
       if (
         !unchanged(pair.recordInfo, await stat(pair.file)) ||
@@ -936,19 +1010,7 @@ export class ReleaseStore {
     await this.ensureState();
     const target = path.join(this.stateDir, 'run.sh');
     const template = await fs.readFile(fileURLToPath(launcherTemplate));
-    const checkTarget = async () => {
-      const info = await stat(target);
-      if (!info) {return false;}
-      if (
-        !info.isFile() ||
-        info.isSymbolicLink() ||
-        info.mode & 0o022 ||
-        (process.getuid && info.uid !== process.getuid()) ||
-        !(await fs.readFile(target)).equals(template)
-      )
-        {throw new Error('Foreign launcher');}
-      return true;
-    };
+    const checkTarget = async () => Boolean(await readManagedLauncher(target, template));
     if (await checkTarget()) {return false;}
     const temporary = path.join(this.stateDir, `.launcher-${randomUUID()}`);
     try {
@@ -998,10 +1060,12 @@ export class ReleaseStore {
         this.stateDir, '.publications', `${record.releaseId}.json`,
       ))
     ) {
-      // A durable intent owns this copy until publication finishes, including after a restart.
-      await this.#publication(record.releaseId);
-      this.#stages.delete(record.directory);
-      return;
+      // Намерение владеет только своей исходной копией, не повторным stage того же кандидата.
+      const intent = await this.#publication(record.releaseId);
+      if (intent.stage === path.basename(record.directory)) {
+        this.#stages.delete(record.directory);
+        return;
+      }
     }
     await directory(record.directory);
     await fs.rm(record.directory, {recursive: true});

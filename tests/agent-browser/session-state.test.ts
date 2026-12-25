@@ -7,11 +7,13 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import {describe, it} from 'node:test';
 import sinon from 'sinon';
 
 import {
+  defaultStateDirectory,
   loadState,
   resolveClientKey,
   saveState,
@@ -104,44 +106,61 @@ describe('private client session state', () => {
   });
 
   it(
-    'reads an existing 1.14 OMP record without rewriting it',
+    'starts a new identity without reading or importing the old private root',
     posix,
     async () => {
       using home = createTempDir('omp-home-');
-      const stateDir = path.join(home.path, 'client-sessions');
-      const directory = path.join(
-        stateDir,
+      sinon.stub(os, 'homedir').returns(home.path);
+      const oldRoot = path.join(
+        home.path,
+        '.local/share/chrome-devtools-mcp/client-sessions',
+      );
+      const oldDirectory = path.join(
+        oldRoot,
         'omp',
         createHash('sha256').update('omp\0fixture-root').digest('hex'),
       );
-      await fs.mkdir(directory, {recursive: true, mode: 0o700});
-      const recordPath = path.join(directory, 'record.json');
-      const original = {
-        schemaVersion: 1,
-        client: 'omp',
-        conversationId: 'fixture-root',
-        ...credentials,
-        createdAt: '2026-01-14T00:00:00.000Z',
-      };
-      const bytes = Buffer.from(JSON.stringify(original) + '\n');
-      await fs.writeFile(recordPath, bytes, {mode: 0o600});
+      await fs.mkdir(oldDirectory, {recursive: true, mode: 0o700});
+      const oldFile = path.join(oldDirectory, 'record.json');
+      const bytes =
+        JSON.stringify({
+          schemaVersion: 1,
+          client: 'omp',
+          conversationId: 'fixture-root',
+          ...credentials,
+          createdAt: '2026-12-25T00:00:00.000Z',
+        }) + '\n';
+      await fs.writeFile(oldFile, bytes, {mode: 0o600});
       const location: StateLocation = {
         client: 'omp',
         conversationId: 'fixture-root',
-        stateDir,
+        stateDir: defaultStateDirectory(),
       };
-      const resumed = await loadState(location);
-      assert.equal(resumed.record?.sessionId, original.sessionId);
-      assert.equal(resumed.record?.resumeToken, original.resumeToken);
-      assert.equal(
-        (await saveState(location, credentials)).status,
-        'unchanged',
+      const reads = sinon.spy(fs, 'readFile');
+      assert.equal((await loadState(location)).status, 'missing');
+      const fresh = {
+        ...credentials,
+        sessionId: '22222222-2222-4222-8222-222222222222',
+      };
+      const saved = await saveState(location, fresh);
+      assert.ok(
+        saved.path.startsWith(
+          path.join(
+            home.path,
+            '.local/share/agentic-browser-omp/client-sessions',
+          ) + path.sep,
+        ),
       );
-      assert.deepEqual(await fs.readFile(recordPath), bytes);
-      for (const entry of [stateDir, path.join(stateDir, 'omp'), directory]) {
-        assert.equal((await fs.lstat(entry)).mode & 0o7777, 0o700);
-      }
-      assert.equal((await fs.lstat(recordPath)).mode & 0o7777, 0o600);
+      assert.equal(
+        (await loadState(location)).record?.sessionId,
+        fresh.sessionId,
+      );
+      assert.equal(
+        reads.getCalls().some(call => String(call.args[0]).startsWith(oldRoot)),
+        false,
+      );
+      reads.restore();
+      assert.equal(await fs.readFile(oldFile, 'utf8'), bytes);
     },
   );
 

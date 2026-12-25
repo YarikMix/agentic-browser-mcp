@@ -175,7 +175,7 @@ export async function withOwnershipBrowser(
         path.join(
           directory.path,
           'home',
-          '.local/share/chrome-devtools-mcp/client-sessions',
+          '.local/share/agentic-browser-omp/client-sessions',
         );
       const home = path.resolve(stateDir, '../../../..');
       const relay = await createRelay(endpoint);

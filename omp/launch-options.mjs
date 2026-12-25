@@ -4,6 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {createHash} from 'node:crypto';
+import {constants} from 'node:fs';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import {pathToFileURL} from 'node:url';
 
@@ -34,6 +37,128 @@ const fail = () => {
     code: 'BROWSER_PROFILE_UNSUPPORTED',
   });
 };
+
+// Точный отпечаток marketplace/stable-run.sh доступен и runtime-пакету без marketplace.
+const managedLauncherHash =
+  '9419ba98e73e1c86457d61b2aec7cb3b79fecfa1dc00876cd1c3de77fcab9fd2';
+
+const sameFile = (left, right) =>
+  left.dev === right.dev &&
+  left.ino === right.ino &&
+  left.mode === right.mode &&
+  left.uid === right.uid &&
+  left.nlink === right.nlink &&
+  left.size === right.size &&
+  left.mtimeMs === right.mtimeMs &&
+  left.ctimeMs === right.ctimeMs;
+
+async function readLaunchFile(file, launcher = false) {
+  let before;
+  try {
+    before = await fs.lstat(file);
+  } catch (error) {
+    if (error.code === 'ENOENT') {
+      return null;
+    }
+    throw error;
+  }
+  if (
+    !before.isFile() ||
+    before.isSymbolicLink() ||
+    (launcher && (before.mode & 0o7777) !== 0o700) ||
+    (process.getuid && before.uid !== process.getuid())
+  ) {
+    fail();
+  }
+  let sibling;
+  if (before.nlink !== 1) {
+    if (!launcher || before.nlink !== 2) {
+      fail();
+    }
+    const names = (await fs.readdir(path.dirname(file))).filter(name =>
+      /^\.launcher-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(
+        name,
+      ),
+    );
+    const matches = [];
+    for (const name of names) {
+      const candidate = path.join(path.dirname(file), name);
+      if (sameFile(before, await fs.lstat(candidate))) {
+        matches.push(candidate);
+      }
+    }
+    if (matches.length !== 1) {
+      fail();
+    }
+    [sibling] = matches;
+  }
+  const handle = await fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    if (!sameFile(before, await handle.stat())) {
+      fail();
+    }
+    const bytes = await handle.readFile();
+    if (
+      !sameFile(before, await handle.stat()) ||
+      !sameFile(before, await fs.lstat(file)) ||
+      (sibling && !sameFile(before, await fs.lstat(sibling)))
+    ) {
+      fail();
+    }
+    return bytes;
+  } finally {
+    await handle.close();
+  }
+}
+
+/** Не исправляет права и не принимает ссылки вместо приватного launcher. */
+export async function readManagedLauncher(file, expected) {
+  try {
+    const bytes = await readLaunchFile(file, true);
+    if (
+      bytes &&
+      (createHash('sha256').update(bytes).digest('hex') !==
+        managedLauncherHash ||
+        (expected && !bytes.equals(expected)))
+    ) {
+      fail();
+    }
+    return bytes;
+  } catch {
+    throw Object.assign(new Error('Unsafe managed launcher'), {
+      code: 'BROWSER_PROFILE_UNSUPPORTED',
+    });
+  }
+}
+
+/** Читает только явный native config; отсутствие не означает повреждение. */
+export async function readGenericConfig(file) {
+  const bytes = await readLaunchFile(file);
+  const config = bytes ? JSON.parse(bytes) : {};
+  if (
+    !object(config) ||
+    (config.mcpServers !== undefined && !object(config.mcpServers)) ||
+    ['disabledServers', 'enabledServers'].some(
+      key =>
+        config[key] !== undefined &&
+        (!Array.isArray(config[key]) ||
+          config[key].some(value => typeof value !== 'string')),
+    ) ||
+    (config.mcpServers?.['chrome-devtools'] !== undefined &&
+      !object(config.mcpServers['chrome-devtools']))
+  ) {
+    fail();
+  }
+  if (
+    !config.disabledServers?.includes('chrome-devtools') &&
+    (config.enabledServers?.includes('chrome-devtools') ||
+      (config.mcpServers?.['chrome-devtools'] &&
+        config.mcpServers['chrome-devtools'].enabled !== false))
+  ) {
+    fail();
+  }
+  return {bytes, config};
+}
 
 /** Один буквальный разбор argv и extra; исходные строки остаются для отпечатка. */
 export function parseLaunchOptions(args, env = {}, timeout) {

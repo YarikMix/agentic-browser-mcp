@@ -1,11 +1,13 @@
 // Copyright 2026 Google LLC
 // SPDX-License-Identifier: Apache-2.0
 
-import {mkdtemp, mkdir, readFile, rm, writeFile} from 'node:fs/promises';
+import {cp, mkdtemp, mkdir, readFile, rm, writeFile} from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
+
+import {SCENARIO_OPERATIONS} from '../../lib/omp-package.mjs';
 
 export function agentSystem(t, system, home) {
   const executable = '/Applications/Google Chrome Beta.app/Contents/MacOS/Google Chrome Beta';
@@ -85,31 +87,50 @@ export async function deferredService(t, handler, tcp = false) {
   };
 }
 
-export async function stdioPlugin(t, scenario = {}, layout = 'build/src') {
+export async function stdioPlugin(t, scenario = {}, layout = 'out/Default/gen/src') {
   const root = await mkdtemp(path.join(tmpdir(), 'doctor plugin '));
   t.after(() => rm(root, {recursive: true, force: true}));
   await mkdir(path.join(root, 'omp'));
   await mkdir(path.join(root, 'bin'));
   await mkdir(path.join(root, 'server', layout, 'bin'), {recursive: true});
   await writeFile(path.join(root, 'server/package.json'), JSON.stringify({
+    type: 'module', version: '1.2.3',
     bin: {'chrome-devtools-mcp': `./${layout}/bin/chrome-devtools-mcp.js`},
   }));
   const manifest = {
     name: '@yarikmix/omp-agent-browser',
-    version: '1.2.3-test',
+    version: '1.2.3-y.8c6159e',
     type: 'module',
+    browserApi: 2,
     omp: {extensions: ['./extension.mjs']},
   };
   const manifestPath = path.join(root, 'omp/package.json');
   await writeFile(manifestPath, JSON.stringify(manifest));
-  await writeFile(path.join(root, 'SOURCE.md'), '# Откуда собран server/\n- Коммит: 8c6159ed34145b0010343e89996c508dbfbdabec\n- Версия плагина: 1.2.3-test\n');
+  const sourceCommit = '8c6159ed34145b0010343e89996c508dbfbdabec';
+  await writeFile(path.join(root, 'SOURCE.md'), `# Откуда собран server/\n- Коммит: ${sourceCommit}\n- Версия плагина: ${manifest.version}\n`);
+  for (const name of ['extension.mjs', 'session-pool.mjs', 'catalog.mjs', 'launch-options.mjs']) {
+    await cp(new URL(`../../../omp/${name}`, import.meta.url), path.join(root, 'omp', name));
+  }
+  const release = {
+    version: {upstreamVersion: '1.2.3', pluginVersion: manifest.version, sourceCommit, buildKind: 'release'},
+    tools: Object.fromEntries(SCENARIO_OPERATIONS.map(name => [name, `mcp__chrome_devtools_${name}`])),
+    namespace: {name: 'chrome_devtools', methods: Object.fromEntries(SCENARIO_OPERATIONS.map(name => [name, name]))},
+  };
+  await writeFile(path.join(root, 'omp/scenario.mjs'),
+    (await readFile(new URL('../../../omp/scenario.mjs', import.meta.url), 'utf8'))
+      .replace('/* OMP_SCENARIO_RELEASE */ null', JSON.stringify(release)));
+  for (const relative of ['ownership/session-state.mjs', 'agentChrome/startup.mjs', 'agentChrome/cdp.mjs', 'agentChrome/recovery.mjs', 'agentChrome/system.mjs']) {
+    const destination = path.join(root, 'server/out/Default/gen/src', relative);
+    await mkdir(path.dirname(destination), {recursive: true});
+    await cp(new URL(`../../../src/${relative}`, import.meta.url), destination);
+  }
   const launcher = path.join(root, 'bin/run.sh');
   const server = path.join(root, 'server', layout, 'bin/chrome-devtools-mcp.js');
   const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
   await writeFile(launcher, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(server)} "$@"\n`);
   await writeFile(server, `
-const fs = require('node:fs');
-const readline = require('node:readline');
+import fs from 'node:fs';
+import readline from 'node:readline';
 const root = ${JSON.stringify(root)};
 const scenario = ${JSON.stringify(scenario)};
 const messages = [];

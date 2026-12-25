@@ -12,7 +12,7 @@ async function privateEntry(file, directory) {
   if (
     info.isSymbolicLink() ||
     (directory ? !info.isDirectory() : !info.isFile()) ||
-    info.mode & 0o077 ||
+    info.mode & 0o077 || (!directory && info.nlink !== 1) ||
     (process.getuid && info.uid !== process.getuid())
   )
     {throw new Error('Unsafe private transaction path');}
@@ -25,10 +25,10 @@ export async function checkPrivateState(stateDir) {
   await privateEntry(marker, false);
   if (
     (await fs.readFile(marker, 'utf8')) !==
-    '{"format":"chrome-devtools-release-store","version":1}\n'
+    '{"format":"agentic-browser-omp-release-store","version":1}\n'
   )
     {throw new Error('Foreign release state');}
-  for (const name of ['transactions', 'releases', '.records', '.staging'])
+  for (const name of ['releases', '.records', '.staging', '.publications'])
     {await privateEntry(path.join(stateDir, name), true);}
 }
 
@@ -52,7 +52,7 @@ export async function acquireUpdateLock(stateDir) {
     handle = await fs.open(file, 'wx', 0o600);
   } catch {
     throw new Error(
-      `Update lock занят или повреждён. Журналы: ${path.join(stateDir, 'transactions')}. После подтверждённого завершения прежнего updater проверьте журнал и вручную удалите только update.lock.`,
+      'Update lock занят или повреждён. После подтверждённого завершения прежнего updater проверьте незавершённую публикацию и вручную удалите только update.lock.',
     );
   }
   const identity = await handle.stat();

@@ -68,22 +68,45 @@ test('inspects version and files without running the launcher', async t => {
   const plugin = await stdioPlugin(t);
   const result = await inspectPlugin(plugin.root);
   assert.equal(result.runnable, true);
-  assert.deepEqual(result.target, {pluginRoot: plugin.root, version: '1.2.3-test'});
+  assert.deepEqual(result.target, {pluginRoot: plugin.root, version: '1.2.3-y.8c6159e'});
   await assert.rejects(access(path.join(plugin.root, 'startup.json')), {code: 'ENOENT'});
 });
 
-for (const layout of ['build/src', 'out/Default/gen/src']) {
-  test(`launches the declared ${layout} layout`, async t => {
-    const plugin = await stdioPlugin(t, {}, layout);
-    assert.equal((await probeMcp(plugin.root, true, options)).ready, true);
-    await assertClean(plugin);
+test('launches only the declared GN layout', async t => {
+  const plugin = await stdioPlugin(t);
+  assert.equal((await probeMcp(plugin.root, true, options)).ready, true);
+  await assertClean(plugin);
+});
+
+test('rejects the former build/src layout before launch', async t => {
+  const plugin = await stdioPlugin(t, {}, 'build/src');
+  assert.equal((await probeMcp(plugin.root, true, options)).ready, false);
+  await assert.rejects(access(path.join(plugin.root, 'startup.json')), {code: 'ENOENT'});
+});
+
+for (const browserApi of [undefined, 1, 3]) {
+  test(`rejects incompatible browser API ${browserApi} before launch`, async t => {
+    const plugin = await stdioPlugin(t);
+    await writeFile(plugin.manifestPath, JSON.stringify({...plugin.manifest, browserApi}));
+    assert.equal((await probeMcp(plugin.root, true, options)).ready, false);
+    await assert.rejects(access(path.join(plugin.root, 'startup.json')), {code: 'ENOENT'});
+  });
+}
+
+for (const relative of ['omp/catalog.mjs', 'omp/launch-options.mjs', 'omp/scenario.mjs', 'server/out/Default/gen/src/ownership/session-state.mjs', 'server/out/Default/gen/src/agentChrome/startup.mjs']) {
+  test(`refuses an incomplete API 2 package without ${relative} before launch`, async t => {
+    const plugin = await stdioPlugin(t);
+    await rm(path.join(plugin.root, relative));
+    assert.equal((await probeMcp(plugin.root, true, options)).ready, false);
+    await assert.rejects(access(path.join(plugin.root, 'startup.json')), {code: 'ENOENT'});
   });
 }
 
 for (const bin of [undefined, {}, {'chrome-devtools-mcp': 7},
   {'chrome-devtools-mcp': '/tmp/chrome-devtools-mcp.js'},
   {'chrome-devtools-mcp': '../outside.js'},
-  {'chrome-devtools-mcp': './other.js'}]) {
+  {'chrome-devtools-mcp': './other.js'},
+  {'chrome-devtools-mcp': './out/Default/gen/src/bin/chrome-devtools-mcp.js', 'old-client': './old.js'}]) {
   test(`rejects an unsupported server bin ${JSON.stringify(bin)} before launch`, async t => {
     const plugin = await stdioPlugin(t);
     await writeFile(path.join(plugin.root, 'server/package.json'), JSON.stringify({bin}));

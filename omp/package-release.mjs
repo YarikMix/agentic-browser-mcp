@@ -47,7 +47,7 @@ export async function packageRelease({
   ) {
     throw new Error('Release packaging requires exact SDK 19.5.0');
   }
-  if (packed.version !== source.version || manifest.browserApi !== 1) {
+  if (packed.version !== source.version || manifest.browserApi !== 2) {
     throw new Error('Packed version or browser API does not match source');
   }
   const info = resolveBuildInfo({

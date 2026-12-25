@@ -183,6 +183,14 @@ sequenceDiagram
   [упаковку](../omp/package-release.mjs) и [установщик](../marketplace/install-omp-browser.mjs).
   Проверки: [версия](../tests/serverInfo.test.ts), [установка](../omp/tests/install.test.ts),
   [условия публикации](../.github/scripts/ci-verification.test.mjs).
+  API 2 — единая чистая граница: только GN layout, новый корень
+  `~/.local/share/agentic-browser-omp` и явный профиль кандидата при первом входе.
+  Старое private state не ищется и не переносится. Generic config и native
+  регистрация проверяются до записи, под lock и перед активацией/link; чужие
+  маршруты не переключаются. Оборванный текущий apply повторяют тем же кандидатом,
+  retained не служит rollback. `DEFAULT_TAB_OWNERSHIP_DIR` и реестр вкладок общие
+  и неизменные; [условия живого перехода](unified-update.md#чистый-старт-и-условия-живого-перехода)
+  отдельно подтверждает оператор. Browserless tests этого не доказывают.
 
 ## От исходников до работающего сервера
 

@@ -1,24 +1,29 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-const entries = new Set([
-  './build/src/bin/chrome-devtools-mcp.js',
-  './out/Default/gen/src/bin/chrome-devtools-mcp.js',
-]);
-const inside = (parent, child) => child.startsWith(parent + path.sep);
-
-/** Resolve only known, physically contained release entrypoints before launch. */
+/** Принимает единственный физический GN-вход, объявленный manifest сервера. */
 export async function resolveServerEntrypoint(pluginRoot) {
   const root = await fs.realpath(pluginRoot);
-  const server = await fs.realpath(path.join(root, 'server'));
-  if (!inside(root, server)) {throw new Error('Invalid plugin server directory');}
-  const manifest = await fs.realpath(path.join(server, 'package.json'));
-  if (!inside(server, manifest)) {throw new Error('Invalid server package');}
+  const regular = async relative => {
+    const file = path.join(root, relative);
+    const info = await fs.lstat(file);
+    if (
+      !info.isFile() || info.isSymbolicLink() || info.nlink !== 1 ||
+      (process.getuid && info.uid !== process.getuid()) ||
+      await fs.realpath(file) !== file
+    ) {throw new Error('Invalid server asset');}
+    return file;
+  };
+  const server = path.join(root, 'server');
+  const info = await fs.lstat(server);
+  if (!info.isDirectory() || info.isSymbolicLink() || await fs.realpath(server) !== server) {
+    throw new Error('Invalid plugin server directory');
+  }
+  const manifest = await regular('server/package.json');
   const metadata = JSON.parse(await fs.readFile(manifest, 'utf8'));
-  const entry = metadata?.bin?.['chrome-devtools-mcp'];
-  if (!entries.has(entry)) {throw new Error('Unsupported server entrypoint');}
-  const resolved = await fs.realpath(path.join(server, entry));
-  if (!inside(server, resolved) || !(await fs.stat(resolved)).isFile())
-    {throw new Error('Invalid server entrypoint');}
-  return resolved;
+  const entry = './out/Default/gen/src/bin/chrome-devtools-mcp.js';
+  if (metadata?.bin?.['chrome-devtools-mcp'] !== entry || Object.keys(metadata.bin).length !== 1) {
+    throw new Error('Unsupported server entrypoint');
+  }
+  return regular(path.join('server', entry));
 }

@@ -35,15 +35,13 @@ import {
 } from '../../marketplace/lib/release-store.mjs';
 import {acquireUpdateLock} from '../../marketplace/lib/transaction.mjs';
 
-import {installation, retainLegacyOmp, version} from './installations.js';
+import {installation, version} from './installations.js';
 
 async function retainArchive(
   plugin: string,
   state: string,
-  kind: 'release' | 'legacy-recovery',
   mutate?: () => Promise<void>,
 ) {
-  await rm(path.join(plugin, 'omp'), {recursive: true});
   await mutate?.();
   const hash = createHash('sha256');
   async function walk(relative: string) {
@@ -82,7 +80,6 @@ async function retainArchive(
     sourceCommit,
     contentHash,
     directory,
-    kind,
   };
   const file = path.join(state, '.records', `${releaseId}.json`);
   await writeFile(file, JSON.stringify(record) + '\n', {mode: 0o600});
@@ -115,16 +112,14 @@ for await (const line of readline.createInterface({input:process.stdin})) {
           (await readFile(launcher, 'utf8')),
       );
     }
-    const a = await store.publish(await store.stage(f.plugin, 'release'));
+    const a = await store.publish(await store.stage(f.plugin));
     await store.activate(a, null);
     const rest: ReleaseRecord[] = [];
     let previous = a;
     for (const nextVersion of ['1.14.0-y.1234567', '1.16.0-y.1234567']) {
       const next = await installation('release', nextVersion);
       try {
-        const record = await store.publish(
-          await store.stage(next.plugin, 'release'),
-        );
+        const record = await store.publish(await store.stage(next.plugin));
         await store.activate(record, previous.releaseId);
         rest.push(record);
         previous = record;
@@ -192,40 +187,20 @@ async function deadline<T>(promise: Promise<T>) {
 }
 
 describe('managed release store', () => {
-  for (const kind of ['release', 'legacy-recovery'] as const) {
-    it(`removes an intact unlaunchable pair without executing it (${kind})`, async () => {
+  for (const kind of ['release', 'legacy-recovery']) {
+    it(`refuses old persisted kind ${kind} without removing its files`, async () => {
       const f = await retentionFixture();
-      const old = await installation('release', '1.10.0-y.1234567', 'unknown');
       try {
-        const executed = path.join(f.root, 'executed');
-        const {record: archive, file} = await retainArchive(
-          old.plugin,
-          f.state,
-          kind,
-          async () => {
-            await writeFile(
-              path.join(old.plugin, 'bin/run.sh'),
-              `touch '${executed}'\n`,
-            );
-            await writeFile(
-              path.join(old.plugin, 'server/package.json'),
-              'not a server manifest',
-            );
-            await mkdir(path.join(old.plugin, 'omp'));
-          },
-        );
-        await assert.rejects(f.store.readRelease(archive.releaseId));
-        await assert.rejects(f.store.activate(archive, f.c.releaseId));
-        await assert.rejects(f.store.stage(old.plugin, kind));
-        processSnapshot();
-        assert.deepEqual(await f.store.prune(f.c.releaseId, f.b.releaseId), []);
-        await assert.rejects(fs.lstat(archive.directory), {code: 'ENOENT'});
-        await assert.rejects(fs.lstat(file), {code: 'ENOENT'});
-        await assert.rejects(fs.lstat(executed), {code: 'ENOENT'});
+        const file = path.join(f.state, '.records', `${f.a.releaseId}.json`);
+        const bytes = JSON.stringify({...f.a, kind}) + '\n';
+        await writeFile(file, bytes);
+        await assert.rejects(f.store.readRelease(f.a.releaseId));
+        await assert.rejects(f.store.prune(f.c.releaseId, f.b.releaseId));
+        assert.equal(await readFile(file, 'utf8'), bytes);
+        await fs.lstat(f.a.directory);
         assert.equal((await f.store.readCurrent())?.releaseId, f.c.releaseId);
       } finally {
         await f.cleanup();
-        await old.cleanup();
       }
     });
   }
@@ -249,27 +224,24 @@ describe('managed release store', () => {
     'temporary-current',
     'same-version',
   ]) {
-    it(`rejects ${damage} in a pre-OMP archive and preserves current`, async () => {
+    it(`rejects ${damage} in a persisted API 2 release and preserves current`, async () => {
       const oldVersion =
         damage === 'same-version' ? '1.16.0-y.1234567' : '1.11.0-y.0bc02b4';
       const old = await installation(
         'release',
         oldVersion,
-        'build/src',
+        'out/Default/gen/src',
         oldVersion.slice(-7).padEnd(40, '0'),
       );
       const next = await installation('release', '1.16.0-y.1234567');
       try {
         const store = new ReleaseStore(old.state);
-        const current = await store.publish(
-          await store.stage(next.plugin, 'release'),
-        );
+        const current = await store.publish(await store.stage(next.plugin));
         await store.activate(current, null);
-        const staged = await store.stage(next.plugin, 'release');
+        const staged = await store.stage(next.plugin);
         let {record, file} = await retainArchive(
           old.plugin,
           old.state,
-          'release',
           async () => {
             if (damage.startsWith('source-')) {
               const sourceVersion =
@@ -289,7 +261,7 @@ describe('managed release store', () => {
                   : damage === 'external-entry'
                     ? path.join(
                         old.plugin,
-                        'server/build/src/bin/chrome-devtools-mcp.js',
+                        'server/out/Default/gen/src/bin/chrome-devtools-mcp.js',
                       )
                     : path.join(old.plugin, 'extra');
               const outside = path.join(old.root, 'outside');
@@ -387,24 +359,20 @@ describe('managed release store', () => {
           (await inspectPlugin(old.plugin)).version,
           prereleaseVersion,
         );
-        const a = await store.publish(await store.stage(old.plugin, 'release'));
+        const a = await store.publish(await store.stage(old.plugin));
         await store.activate(a, null);
         assert.equal(
           (await store.readCurrent())?.pluginVersion,
           prereleaseVersion,
         );
-        const b = await store.publish(
-          await store.stage(next.plugin, 'release'),
-        );
+        const b = await store.publish(await store.stage(next.plugin));
         await store.activate(b, a.releaseId);
         assert.deepEqual(await store.prune(b.releaseId, a.releaseId), []);
         assert.equal(
           (await store.readRelease(a.releaseId)).pluginVersion,
           prereleaseVersion,
         );
-        const c = await store.publish(
-          await store.stage(last.plugin, 'release'),
-        );
+        const c = await store.publish(await store.stage(last.plugin));
         await store.activate(c, b.releaseId);
         processSnapshot();
         assert.deepEqual(await store.prune(c.releaseId, b.releaseId), []);
@@ -425,119 +393,6 @@ describe('managed release store', () => {
       await old.cleanup();
       await next.cleanup();
       await last.cleanup();
-    }
-  });
-
-  it('upgrades a retained 1.14 OMP record to 1.16 and rolls back without rewriting its profile or old package', async () => {
-    const oldCommit = '3c5bc9707cb2909df467c20f3d140a67f8d4bbc8';
-    const oldVersion = '1.14.0-y.3c5bc97';
-    const old = await installation(
-      'release',
-      oldVersion,
-      'out/Default/gen/src',
-      oldCommit,
-    );
-    const next = await installation('release', '1.16.0-y.1234567');
-    try {
-      await mkdir(path.join(old.plugin, '.claude-plugin'));
-      const oldManifest = path.join(old.plugin, '.claude-plugin/plugin.json');
-      await writeFile(
-        oldManifest,
-        JSON.stringify({
-          name: 'chrome-devtools',
-          version: oldVersion,
-          mcpServers: {
-            'chrome-devtools': {
-              command: 'sh',
-              args: [
-                '${CLAUDE_PLUGIN_ROOT}/bin/run.sh',
-                '--browserUrl',
-                'http://127.0.0.1:9333',
-                '--pageIdRouting',
-                '--bringPagesToFront=false',
-                '--usageStatistics=false',
-                '--categoryExtensions=true',
-              ],
-            },
-          },
-        }),
-      );
-      const store = new ReleaseStore(old.state);
-      await store.ensureState();
-      const previous = await retainLegacyOmp(old.plugin, old.state);
-      const {releaseId, directory} = previous;
-      const recordFile = path.join(old.state, '.records', `${releaseId}.json`);
-      await assert.rejects(inspectPlugin(old.plugin));
-      await assert.rejects(store.stage(old.plugin, 'release'));
-      await symlink(`releases/${releaseId}`, path.join(old.state, 'current'));
-      await store.ensureLauncher();
-      const launcher = await readFile(path.join(old.state, 'run.sh'));
-      const profile = Buffer.from(
-        JSON.stringify({
-          format: 'omp-agent-browser-profile',
-          version: 1,
-          args: [
-            '--browserUrl',
-            'http://127.0.0.1:9333',
-            '--pageIdRouting',
-            '--bringPagesToFront=false',
-            '--usageStatistics=false',
-            '--categoryExtensions=true',
-            '--categoryExperimentalThirdParty=true',
-            '--blockedUrlPattern=private.example/*',
-          ],
-          env: {CDM_EXTRA_ARGS: '--javascriptEvaluation=false'},
-          timeout: 120000,
-        }) + '\n',
-      );
-      await writeFile(path.join(old.state, 'omp-browser.json'), profile, {
-        mode: 0o600,
-      });
-      const recordBytes = await readFile(recordFile);
-      assert.deepEqual(
-        await new ReleaseStore(old.state).readCurrent(),
-        previous,
-      );
-      const release = await store.publish(
-        await store.stage(next.plugin, 'release'),
-      );
-      await store.activate(release, releaseId);
-      const repeated = await store.publish(
-        await store.stage(next.plugin, 'release'),
-      );
-      assert.equal(repeated.releaseId, release.releaseId);
-      const oldLauncher = path.join(directory, 'bin/run.sh');
-      const bytes = await readFile(oldLauncher);
-      await writeFile(oldLauncher, 'changed old launcher');
-      await assert.rejects(store.activate(previous, release.releaseId));
-      assert.equal((await store.readCurrent())?.releaseId, release.releaseId);
-      await writeFile(oldLauncher, bytes);
-      await store.activate(
-        await store.readRelease(releaseId),
-        release.releaseId,
-      );
-      assert.deepEqual(await store.readCurrent(), previous);
-      assert.deepEqual(await readFile(recordFile), recordBytes);
-      assert.deepEqual(
-        await readFile(path.join(old.state, 'omp-browser.json')),
-        profile,
-      );
-      assert.deepEqual(
-        await readFile(path.join(old.state, 'run.sh')),
-        launcher,
-      );
-      assert.equal(
-        (await store.readRelease(releaseId)).contentHash,
-        previous.contentHash,
-      );
-      await assert.rejects(inspectPlugin(directory));
-      assert.deepEqual(
-        await readFile(path.join(directory, '.claude-plugin/plugin.json')),
-        await readFile(oldManifest),
-      );
-    } finally {
-      await old.cleanup();
-      await next.cleanup();
     }
   });
 
@@ -606,9 +461,7 @@ describe('managed release store', () => {
           path.join(f.plugin, 'bin/run.sh'),
           `touch '${executed}'\n`,
         );
-        await assert.rejects(
-          new ReleaseStore(f.state).stage(f.plugin, 'release'),
-        );
+        await assert.rejects(new ReleaseStore(f.state).stage(f.plugin));
         await assert.rejects(fs.lstat(f.state), {code: 'ENOENT'});
         await assert.rejects(fs.lstat(executed), {code: 'ENOENT'});
       } finally {
@@ -634,9 +487,7 @@ describe('managed release store', () => {
       const next = await installation('release', '1.16.0-y.1234567');
       try {
         const store = new ReleaseStore(f.state);
-        const prior = await store.publish(
-          await store.stage(f.plugin, 'release'),
-        );
+        const prior = await store.publish(await store.stage(f.plugin));
         await store.activate(prior, null);
         const manifestFile = path.join(next.plugin, 'omp/package.json');
         if (damage.includes('browser-api')) {
@@ -644,7 +495,7 @@ describe('managed release store', () => {
           if (damage === 'missing-browser-api') {
             delete manifest.browserApi;
           } else {
-            manifest.browserApi = 2;
+            manifest.browserApi = 1;
           }
           await writeFile(manifestFile, JSON.stringify(manifest));
         } else if (damage === 'scenario-version') {
@@ -686,7 +537,7 @@ describe('managed release store', () => {
             await symlink('linked.mjs', file);
           }
         }
-        await assert.rejects(store.stage(next.plugin, 'release'));
+        await assert.rejects(store.stage(next.plugin));
         assert.equal((await store.readCurrent())?.releaseId, prior.releaseId);
       } finally {
         await f.cleanup();
@@ -716,13 +567,9 @@ describe('managed release store', () => {
       const next = await installation('release', '1.16.0-y.1234567');
       try {
         const store = new ReleaseStore(f.state);
-        const previous = await store.publish(
-          await store.stage(f.plugin, 'release'),
-        );
+        const previous = await store.publish(await store.stage(f.plugin));
         await store.activate(previous, null);
-        const release = await store.publish(
-          await store.stage(next.plugin, 'release'),
-        );
+        const release = await store.publish(await store.stage(next.plugin));
         const target = await readlink(path.join(f.state, 'current'));
         if (damage === 'version') {
           const file = path.join(release.directory, 'omp/package.json');
@@ -732,13 +579,13 @@ describe('managed release store', () => {
         } else {
           const entry = path.join(
             release.directory,
-            'server/build/src/bin/chrome-devtools-mcp.js',
+            'server/out/Default/gen/src/bin/chrome-devtools-mcp.js',
           );
           await rm(entry);
           await symlink(
             path.join(
               next.plugin,
-              'server/build/src/bin/chrome-devtools-mcp.js',
+              'server/out/Default/gen/src/bin/chrome-devtools-mcp.js',
             ),
             entry,
           );
@@ -756,14 +603,12 @@ describe('managed release store', () => {
     });
   }
 
-  for (const layout of ['build/src', 'out/Default/gen/src']) {
+  for (const layout of ['out/Default/gen/src']) {
     it(`publishes and reopens the declared ${layout} layout`, async () => {
       const f = await installation('release', version, layout);
       try {
         const store = new ReleaseStore(f.state);
-        const record = await store.publish(
-          await store.stage(f.plugin, 'release'),
-        );
+        const record = await store.publish(await store.stage(f.plugin));
         await store.activate(record, null);
         assert.equal(
           (await new ReleaseStore(f.state).readCurrent())?.releaseId,
@@ -789,9 +634,7 @@ describe('managed release store', () => {
           path.join(f.plugin, 'server/package.json'),
           JSON.stringify({bin}),
         );
-        await assert.rejects(
-          new ReleaseStore(f.state).stage(f.plugin, 'release'),
-        );
+        await assert.rejects(new ReleaseStore(f.state).stage(f.plugin));
         await assert.rejects(fs.stat(f.state), {code: 'ENOENT'});
       } finally {
         await f.cleanup();
@@ -803,7 +646,7 @@ describe('managed release store', () => {
     try {
       const entry = path.join(
         f.plugin,
-        'server/build/src/bin/chrome-devtools-mcp.js',
+        'server/out/Default/gen/src/bin/chrome-devtools-mcp.js',
       );
       await rename(entry, path.join(f.plugin, 'outside.js'));
       await symlink('../../../../outside.js', entry);
@@ -895,8 +738,7 @@ describe('managed release store', () => {
           return await originalCopy(source, destination, options);
         });
         await assert.rejects(
-          async () =>
-            await store.publish(await store.stage(f.plugin, 'release')),
+          async () => await store.publish(await store.stage(f.plugin)),
         );
         assert.equal(replaced, true);
         assert.deepEqual(await fs.readdir(path.join(f.state, '.records')), []);
@@ -932,7 +774,7 @@ describe('managed release store', () => {
         .callThrough()
         .withArgs('/')
         .rejects(new Error('Root traversal sentinel'));
-      await assert.rejects(store.stage(f.plugin, 'release'));
+      await assert.rejects(store.stage(f.plugin));
       sinon.assert.notCalled(rootStat);
       sinon.assert.notCalled(rootList);
       assert.deepEqual(await fs.readdir(path.join(f.state, 'releases')), []);
@@ -948,7 +790,7 @@ describe('managed release store', () => {
       const trace = path.join(f.root, 'probe.jsonl');
       process.env['CDM_PROBE_TRACE'] = trace;
       const store = new ReleaseStore(f.state);
-      const staged = await store.stage(f.plugin, 'release');
+      const staged = await store.stage(f.plugin);
       const originalRename = fs.rename.bind(fs);
       const interrupted = sinon
         .stub(fs, 'rename')
@@ -965,9 +807,7 @@ describe('managed release store', () => {
       const reopened = new ReleaseStore(f.state);
       assert.equal(await reopened.readCurrent(), null);
       await assert.rejects(reopened.readRelease(staged.releaseId));
-      const published = await reopened.publish(
-        await reopened.stage(f.plugin, 'release'),
-      );
+      const published = await reopened.publish(await reopened.stage(f.plugin));
       assert.equal(
         (await reopened.readRelease(published.releaseId)).contentHash,
         staged.contentHash,
@@ -984,6 +824,10 @@ describe('managed release store', () => {
         requests.filter(request => request.method === 'initialize').length,
         4,
       );
+      assert.deepEqual(await fs.readdir(path.join(f.state, '.publications')), [
+        published.releaseId + '.json',
+      ]);
+      await reopened.activate(published, null);
       assert.deepEqual(
         await fs.readdir(path.join(f.state, '.publications')),
         [],
@@ -1008,7 +852,7 @@ describe('managed release store', () => {
       const f = await installation();
       try {
         const store = new ReleaseStore(f.state);
-        const staged = await store.stage(f.plugin, 'release');
+        const staged = await store.stage(f.plugin);
         const final = path.join(f.state, 'releases', staged.releaseId);
         const record = path.join(
           f.state,
@@ -1047,9 +891,7 @@ describe('managed release store', () => {
         const before = await fs.lstat(final);
         const source = await readFile(path.join(final, 'SOURCE.md'));
         const reopened = new ReleaseStore(f.state);
-        await assert.rejects(
-          reopened.publish(await reopened.stage(f.plugin, 'release')),
-        );
+        await assert.rejects(reopened.publish(await reopened.stage(f.plugin)));
         assert.equal((await fs.lstat(final)).ino, before.ino);
         assert.deepEqual(await readFile(path.join(final, 'SOURCE.md')), source);
         if (foreign === 'foreign-record') {
@@ -1063,61 +905,81 @@ describe('managed release store', () => {
     });
   }
 
-  it('keeps record publication atomic when its own writer is killed during a partial temp write', async () => {
-    const f = await installation();
-    try {
-      const module = new URL(
-        '../../marketplace/lib/release-store.mjs',
-        import.meta.url,
-      ).href;
-      const script = path.join(f.root, 'interrupt-record.mjs');
-      await writeFile(
-        script,
-        `import fs from 'node:fs/promises';\nimport {ReleaseStore} from ${JSON.stringify(module)};\nconst open=fs.open.bind(fs); let writes=0; fs.open=async(...args)=>{const h=await open(...args);if(String(args[0]).endsWith('.tmp') && args[1]==='wx' && ++writes===2)h.writeFile=async()=>{await h.write(Buffer.from('{'));process.kill(process.pid,'SIGKILL');};return h;};\nconst store=new ReleaseStore(${JSON.stringify(f.state)}); await store.publish(await store.stage(${JSON.stringify(f.plugin)},'release'));\n`,
-      );
-      const signal = await new Promise<NodeJS.Signals | null>(
-        (resolve, reject) => {
-          const child = spawn(process.execPath, [script]);
-          child.once('error', reject);
-          child.once('close', (_code, signal) => resolve(signal));
-        },
-      );
-      assert.equal(signal, 'SIGKILL');
-      assert.deepEqual(await fs.readdir(path.join(f.state, '.records')), []);
-      const intentNames = await fs.readdir(path.join(f.state, '.publications'));
-      assert.equal(
-        intentNames.filter(name => name.endsWith('.json')).length,
-        1,
-      );
-      assert.equal(intentNames.filter(name => name.endsWith('.tmp')).length, 1);
-      const store = new ReleaseStore(f.state);
-      const published = await store.publish(
-        await store.stage(f.plugin, 'release'),
-      );
-      assert.equal(
-        (await store.readRelease(published.releaseId)).pluginVersion,
-        version,
-      );
-      assert.equal(
-        (await fs.readdir(path.join(f.state, 'releases'))).length,
-        1,
-      );
-      assert.equal(
-        (await fs.readdir(path.join(f.state, '.records'))).length,
-        1,
-      );
-    } finally {
-      await f.cleanup();
-    }
-  });
+  for (const interruption of ['partial-record', 'intent-link', 'record-link']) {
+    it(`recovers its own publication after ${interruption} writer interruption`, async () => {
+      const f = await installation();
+      try {
+        const module = new URL(
+          '../../marketplace/lib/release-store.mjs',
+          import.meta.url,
+        ).href;
+        const script = path.join(f.root, 'interrupt-record.mjs');
+        const hook =
+          interruption === 'partial-record'
+            ? `const open=fs.open.bind(fs); let writes=0; fs.open=async(...args)=>{const h=await open(...args);if(String(args[0]).endsWith('.tmp') && args[1]==='wx' && ++writes===2)h.writeFile=async()=>{await h.write(Buffer.from('{'));process.kill(process.pid,'SIGKILL');};return h;};`
+            : `const link=fs.link.bind(fs);fs.link=async(source,destination)=>{await link(source,destination);if(String(destination).includes(${JSON.stringify(interruption === 'intent-link' ? '/.publications/' : '/.records/')}))process.kill(process.pid,'SIGKILL');};`;
+        await writeFile(
+          script,
+          `import fs from 'node:fs/promises';\nimport {ReleaseStore} from ${JSON.stringify(module)};\n${hook}\nconst store=new ReleaseStore(${JSON.stringify(f.state)}); await store.publish(await store.stage(${JSON.stringify(f.plugin)}));\n`,
+        );
+        const {promise, resolve, reject} =
+          Promise.withResolvers<NodeJS.Signals | null>();
+        const child = spawn(process.execPath, [script]);
+        child.once('error', reject);
+        child.once('close', (_code, signal) => resolve(signal));
+        assert.equal(await promise, 'SIGKILL');
+        const recordNames = await fs.readdir(path.join(f.state, '.records'));
+        assert.equal(
+          recordNames.length,
+          interruption === 'record-link' ? 1 : 0,
+        );
+        const intentNames = await fs.readdir(
+          path.join(f.state, '.publications'),
+        );
+        assert.equal(
+          intentNames.filter(name => name.endsWith('.json')).length,
+          1,
+        );
+        assert.equal(
+          intentNames.filter(name => name.endsWith('.tmp')).length,
+          1,
+        );
+        const store = new ReleaseStore(f.state);
+        const published = await store.publish(await store.stage(f.plugin));
+        assert.equal(
+          (await store.readRelease(published.releaseId)).pluginVersion,
+          version,
+        );
+        await store.activate(published, null);
+        assert.equal(
+          (await store.readCurrent())?.releaseId,
+          published.releaseId,
+        );
+        assert.equal(
+          (await fs.readdir(path.join(f.state, 'releases'))).length,
+          1,
+        );
+        assert.equal(
+          (await fs.readdir(path.join(f.state, '.records'))).length,
+          1,
+        );
+        if (interruption !== 'partial-record') {
+          assert.deepEqual(
+            await fs.readdir(path.join(f.state, '.publications')),
+            [],
+          );
+        }
+      } finally {
+        await f.cleanup();
+      }
+    });
+  }
 
   it('reads current during activation and reopens interrupted managed switches', async () => {
     const f = await installation();
     try {
       const store = new ReleaseStore(f.state);
-      const release = await store.publish(
-        await store.stage(f.plugin, 'release'),
-      );
+      const release = await store.publish(await store.stage(f.plugin));
       const entered = Promise.withResolvers<void>();
       const resume = Promise.withResolvers<void>();
       const originalRename = fs.rename;
@@ -1169,7 +1031,7 @@ describe('managed release store', () => {
       const store = new ReleaseStore(f.state);
       assert.equal(await store.readCurrent(), null);
       await assert.rejects(readFile(path.join(f.state, '.release-store.json')));
-      await mkdir(f.state);
+      await mkdir(f.state, {mode: 0o700});
       await store.ensureState();
       await store.ensureState();
       await assert.rejects(readFile(path.join(f.state, 'run.sh')));
@@ -1181,9 +1043,7 @@ describe('managed release store', () => {
     const f = await installation();
     try {
       const store = new ReleaseStore(f.state);
-      const release = await store.publish(
-        await store.stage(f.plugin, 'release'),
-      );
+      const release = await store.publish(await store.stage(f.plugin));
       await store.activate(release, null);
       const entered = Promise.withResolvers<string>();
       const resume = Promise.withResolvers<void>();
@@ -1302,9 +1162,7 @@ describe('managed release store', () => {
     const f = await installation();
     try {
       const store = new ReleaseStore(f.state);
-      const release = await store.publish(
-        await store.stage(f.plugin, 'release'),
-      );
+      const release = await store.publish(await store.stage(f.plugin));
       await store.activate(release, null);
       const module = new URL(
         '../../marketplace/lib/release-store.mjs',
@@ -1396,9 +1254,7 @@ describe('managed release store', () => {
     const f = await installation();
     try {
       const store = new ReleaseStore(f.state);
-      const release = await store.publish(
-        await store.stage(f.plugin, 'release'),
-      );
+      const release = await store.publish(await store.stage(f.plugin));
       await store.activate(release, null);
       const module = new URL(
         '../../marketplace/lib/release-store.mjs',
@@ -1438,25 +1294,20 @@ describe('managed release store', () => {
       await f.cleanup();
     }
   });
-  it('upgrades modern recovery identity and reuses the release content', async () => {
+  it('reuses the current-format release and rejects a substituted record directory', async () => {
     const f = await installation();
     try {
       const store = new ReleaseStore(f.state);
-      const recovery = await store.publish(
-        await store.stage(f.plugin, 'legacy-recovery'),
-      );
-      assert.equal(recovery.kind, 'release');
-      const release = await store.publish(
-        await store.stage(f.plugin, 'release'),
-      );
-      assert.equal(release.releaseId, recovery.releaseId);
-      await store.activate(release, null);
-      const file = path.join(f.state, '.records', `${release.releaseId}.json`);
+      const first = await store.publish(await store.stage(f.plugin));
+      const repeated = await store.publish(await store.stage(f.plugin));
+      assert.equal(repeated.releaseId, first.releaseId);
+      await store.activate(first, null);
+      const file = path.join(f.state, '.records', `${first.releaseId}.json`);
       await writeFile(
         file,
-        JSON.stringify({...release, directory: '/untrusted/path'}),
+        JSON.stringify({...first, directory: '/untrusted/path'}),
       );
-      assert.equal((await store.readCurrent())?.directory, release.directory);
+      await assert.rejects(store.readCurrent());
     } finally {
       await f.cleanup();
     }
@@ -1465,9 +1316,7 @@ describe('managed release store', () => {
     const f = await installation('schema');
     try {
       const store = new ReleaseStore(f.state);
-      await assert.rejects(
-        store.publish(await store.stage(f.plugin, 'release')),
-      );
+      await assert.rejects(store.publish(await store.stage(f.plugin)));
       assert.equal(await store.readCurrent(), null);
       await rm(path.join(f.state, 'releases'), {recursive: true});
       await symlink(f.root, path.join(f.state, 'releases'));
@@ -1480,7 +1329,7 @@ describe('managed release store', () => {
     const f = await installation();
     try {
       const store = new ReleaseStore(f.state);
-      const staged = await store.stage(f.plugin, 'release');
+      const staged = await store.stage(f.plugin);
       const touched = path.join(f.root, 'executed');
       await writeFile(
         path.join(staged.directory, 'bin/run.sh'),
@@ -1492,35 +1341,15 @@ describe('managed release store', () => {
       await f.cleanup();
     }
   });
-  it('accepts an old OMP engine field without depending on either client manifest', async () => {
-    const f = await installation();
-    try {
-      const file = path.join(f.plugin, 'omp/package.json');
-      const manifest = JSON.parse(await readFile(file, 'utf8'));
-      manifest.engines = {omp: '19.0.0'};
-      await writeFile(file, JSON.stringify(manifest));
-      assert.equal((await inspectPlugin(f.plugin)).version, version);
-      await assert.rejects(fs.lstat(path.join(f.plugin, '.claude-plugin')), {
-        code: 'ENOENT',
-      });
-      await assert.rejects(fs.lstat(path.join(f.plugin, '.codex-plugin')), {
-        code: 'ENOENT',
-      });
-    } finally {
-      await f.cleanup();
-    }
-  });
   it('stages an independent copy, publishes once and activates atomically', async () => {
     const f = await installation();
     try {
       const store = new ReleaseStore(f.state);
       assert.equal((await inspectPlugin(f.plugin)).version, version);
-      const staged = await store.stage(f.plugin, 'release');
+      const staged = await store.stage(f.plugin);
       assert.equal(await store.readCurrent(), null);
       const first = await store.publish(staged);
-      const second = await store.publish(
-        await store.stage(f.plugin, 'release'),
-      );
+      const second = await store.publish(await store.stage(f.plugin));
       assert.equal(second.releaseId, first.releaseId);
       await rm(f.plugin, {recursive: true});
       await store.activate(first, null);
@@ -1541,21 +1370,19 @@ describe('managed release store', () => {
     try {
       await symlink('../SOURCE.md', path.join(f.plugin, 'bin/source'));
       const store = new ReleaseStore(f.state);
-      const first = await store.publish(await store.stage(f.plugin, 'release'));
+      const first = await store.publish(await store.stage(f.plugin));
       assert.equal(
         await readlink(path.join(first.directory, 'bin/source')),
         '../SOURCE.md',
       );
       await chmod(path.join(f.plugin, 'bin/run.sh'), 0o600);
-      await assert.rejects(
-        store.publish(await store.stage(f.plugin, 'release')),
-      );
+      await assert.rejects(store.publish(await store.stage(f.plugin)));
       await symlink('/tmp', path.join(f.plugin, 'outside'));
-      await assert.rejects(store.stage(f.plugin, 'release'));
+      await assert.rejects(store.stage(f.plugin));
       await rm(path.join(f.plugin, 'outside'));
       await writeFile(path.join(f.root, 'external'), 'private');
       await symlink('../external', path.join(f.plugin, 'outside'));
-      await assert.rejects(store.stage(f.plugin, 'release'));
+      await assert.rejects(store.stage(f.plugin));
     } finally {
       await f.cleanup();
     }
@@ -1565,24 +1392,16 @@ describe('managed release store', () => {
     try {
       await mkdir(f.state);
       await writeFile(path.join(f.state, 'foreign'), 'keep');
+      await assert.rejects(new ReleaseStore(f.state).stage(f.plugin));
       await assert.rejects(
-        new ReleaseStore(f.state).stage(f.plugin, 'release'),
-      );
-      await assert.rejects(
-        new ReleaseStore(path.join(f.plugin, 'state')).stage(
-          f.plugin,
-          'release',
-        ),
+        new ReleaseStore(path.join(f.plugin, 'state')).stage(f.plugin),
       );
       await symlink(f.plugin, path.join(f.root, 'alias'));
       await assert.rejects(
-        new ReleaseStore(path.join(f.root, 'alias/new/state')).stage(
-          f.plugin,
-          'release',
-        ),
+        new ReleaseStore(path.join(f.root, 'alias/new/state')).stage(f.plugin),
       );
       await rm(f.state, {recursive: true});
-      await assert.rejects(new ReleaseStore(f.root).stage(f.plugin, 'release'));
+      await assert.rejects(new ReleaseStore(f.root).stage(f.plugin));
     } finally {
       await f.cleanup();
     }
@@ -1591,7 +1410,7 @@ describe('managed release store', () => {
     const f = await installation();
     try {
       const store = new ReleaseStore(f.state);
-      const staged = await store.stage(f.plugin, 'release');
+      const staged = await store.stage(f.plugin);
       await assert.rejects(
         store.discardStage({...staged, directory: f.plugin}),
       );
@@ -1675,9 +1494,7 @@ describe('managed release store', () => {
           await symlink('scripts', path.join(f.plugin, 'bin'));
         }
         const store = new ReleaseStore(f.state);
-        const record = await store.publish(
-          await store.stage(f.plugin, 'release'),
-        );
+        const record = await store.publish(await store.stage(f.plugin));
         await store.activate(record, null);
         await store.ensureLauncher();
         assert.equal(
@@ -1774,7 +1591,7 @@ describe('managed release store', () => {
       await f.cleanup();
     }
   });
-  it('removes only catalogs of a successfully retired release and preserves busy and rollback catalogs', async () => {
+  it('removes only catalogs of a successfully retired release and preserves busy and previous-release catalogs', async () => {
     const f = await retentionFixture();
     const index = async (releaseId: string, profileHash: string) => {
       const key = `${releaseId}:${profileHash.repeat(64)}`;
@@ -1811,8 +1628,8 @@ describe('managed release store', () => {
         assert.equal(await readFile(entry.file, 'utf8'), entry.bytes);
       }
       assert.deepEqual(await readFile(record), beforeRecord);
-      await f.store.activate(f.b, f.c.releaseId);
-      assert.deepEqual(await f.store.prune(f.b.releaseId, f.c.releaseId), []);
+      await assert.rejects(f.store.activate(f.b, f.c.releaseId));
+      assert.deepEqual(await f.store.prune(f.c.releaseId, f.b.releaseId), []);
       assert.equal(await readFile(b.file, 'utf8'), b.bytes);
       assert.equal(await readFile(c.file, 'utf8'), c.bytes);
     } finally {
@@ -1852,49 +1669,14 @@ describe('managed release store', () => {
     }
   });
 
-  it('keeps the actual prior release through downgrade and removes only surplus pairs', async () => {
+  it('retains the actual prior release independent of modification times', async () => {
     const f = await retentionFixture();
     try {
-      const {store, b, c} = f;
-      await store.activate(b, c.releaseId);
-      const releases = path.join(f.state, 'releases');
-      const records = path.join(f.state, '.records');
-      const before = await Promise.all(
-        [b, c].map(async record => ({
-          record: await readFile(
-            path.join(records, `${record.releaseId}.json`),
-          ),
-          content: await inspectPlugin(record.directory),
-        })),
-      );
-      await fs.utimes(b.directory, 1, 1);
+      await fs.utimes(f.b.directory, 1, 1);
       processSnapshot();
-      for (let attempt = 0; attempt < 2; attempt++) {
-        assert.deepEqual(await store.prune(b.releaseId, c.releaseId), []);
-        assert.deepEqual(
-          (await fs.readdir(releases)).sort(),
-          [b.releaseId, c.releaseId].sort(),
-        );
-        assert.deepEqual(
-          (await fs.readdir(records)).sort(),
-          [b.releaseId + '.json', c.releaseId + '.json'].sort(),
-        );
-        assert.deepEqual(
-          await Promise.all(
-            [b, c].map(async record => ({
-              record: await readFile(
-                path.join(records, `${record.releaseId}.json`),
-              ),
-              content: await inspectPlugin(record.directory),
-            })),
-          ),
-          before,
-        );
-        assert.equal((await store.readCurrent())?.releaseId, b.releaseId);
-      }
-      await store.activate(c, b.releaseId);
-      assert.equal((await store.readCurrent())?.releaseId, c.releaseId);
-      await store.activate(b, c.releaseId);
+      assert.deepEqual(await f.store.prune(f.c.releaseId, f.b.releaseId), []);
+      await f.store.readRelease(f.b.releaseId);
+      assert.equal((await f.store.readCurrent())?.releaseId, f.c.releaseId);
     } finally {
       await f.cleanup();
     }
@@ -1909,9 +1691,7 @@ describe('managed release store', () => {
       const f = await retentionFixture();
       const next = await installation('release', '1.17.0-y.1234567');
       try {
-        const d = await f.store.publish(
-          await f.store.stage(next.plugin, 'release'),
-        );
+        const d = await f.store.publish(await f.store.stage(next.plugin));
         const snapshot = processSnapshot(
           `${process.pid} node fixture\n42 ${command}\n`,
         );
@@ -1948,9 +1728,7 @@ describe('managed release store', () => {
       const f = await retentionFixture();
       const next = await installation('release', '1.17.0-y.1234567');
       try {
-        const d = await f.store.publish(
-          await f.store.stage(next.plugin, 'release'),
-        );
+        const d = await f.store.publish(await f.store.stage(next.plugin));
         const visible = command === 'visible-release';
         const snapshot = processSnapshot(
           `${process.pid} node fixture\n42 ${
@@ -1987,15 +1765,14 @@ describe('managed release store', () => {
     let done: Promise<unknown[]> | undefined;
     try {
       const {store, a, b, c} = f;
-      await store.activate(a, c.releaseId);
-      await store.ensureLauncher();
-      child = spawn('sh', [path.join(f.state, 'run.sh'), '--retention-live']);
+      child = spawn('sh', [
+        path.join(a.directory, 'bin/run.sh'),
+        '--retention-live',
+      ]);
       done = once(child, 'close');
       assert.ok(child.stdout && child.stdin);
       const [ready] = await deadline(once(child.stdout, 'data'));
       assert.equal(String(ready), 'ready\n');
-      await store.activate(b, a.releaseId);
-      await store.activate(c, b.releaseId);
       assert.deepEqual(await store.prune(c.releaseId, b.releaseId), [
         a.releaseId,
       ]);
@@ -2004,7 +1781,7 @@ describe('managed release store', () => {
       assert.equal(String((await resource)[0]), 'A\n');
       child.stdin.end();
       assert.equal((await deadline(done))[0], 0);
-      const d = await store.publish(await store.stage(next.plugin, 'release'));
+      const d = await store.publish(await store.stage(next.plugin));
       await store.activate(d, c.releaseId);
       // После выхода дочернего процесса исключаем влияние посторонних MCP.
       processSnapshot();
@@ -2186,7 +1963,12 @@ describe('managed release store', () => {
           const {record: archive, file} = await retainArchive(
             f.plugin,
             f.state,
-            'release',
+            async () => {
+              await writeFile(
+                path.join(f.plugin, 'different-content'),
+                'changed',
+              );
+            },
           );
           undo.push(async () => {
             await rm(file);
@@ -2200,8 +1982,13 @@ describe('managed release store', () => {
               false,
             );
           } else if (damage === 'changed-current') {
-            await store.activate(b, c.releaseId);
-            undo.push(() => store.activate(c, b.releaseId));
+            const current = path.join(f.state, 'current');
+            await rm(current);
+            await symlink(`releases/${b.releaseId}`, current);
+            undo.push(async () => {
+              await rm(current);
+              await symlink(`releases/${c.releaseId}`, current);
+            });
           } else if (damage === 'changed-lock') {
             await replace(path.join(f.state, 'update.lock'), false);
           }
@@ -2348,7 +2135,7 @@ describe('managed release store', () => {
     'record-remove',
     'quarantine-remove',
   ]) {
-    it(`interrupted retirement leaves current and rollback usable (${interruption})`, async () => {
+    it(`interrupted retirement leaves current and previous release usable (${interruption})`, async () => {
       const f = await retentionFixture();
       try {
         const foreign = path.join(

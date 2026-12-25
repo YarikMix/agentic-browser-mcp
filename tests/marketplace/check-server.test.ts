@@ -25,7 +25,7 @@ import {installation} from './installations.js';
 async function checker(
   mode: string,
   strict: boolean,
-  layout = 'build/src',
+  layout = 'out/Default/gen/src',
   damage?:
     | 'host'
     | 'helper'
@@ -48,7 +48,6 @@ async function checker(
     | 'bridge-extra'
     | 'bridge-version',
   checkNodePath = false,
-  legacyEngine = false,
   schemaDamage?: {
     tool: string;
     property?: string;
@@ -202,14 +201,8 @@ if (process.env.PATH.split(checkPath.delimiter)[0] === checkPath.join(checkPath.
       const manifest = JSON.parse(await readFile('omp/package.json', 'utf8'));
       manifest.version = '1.11.0-y.1234567';
       delete manifest.engines;
-      if (legacyEngine) {
-        manifest.engines = {omp: '19.0.0'};
-      }
       if (damage === 'version') {
         manifest.version = '1.11.0-y.7654321';
-      }
-      if (damage === 'browser-api') {
-        manifest.browserApi = 2;
       }
       delete manifest.devDependencies;
       await writeFile(path.join(omp, 'package.json'), JSON.stringify(manifest));
@@ -225,7 +218,9 @@ if (process.env.PATH.split(checkPath.delimiter)[0] === checkPath.join(checkPath.
       );
       await mkdir(startup, {recursive: true});
       for (const name of ['startup', 'cdp', 'recovery', 'system']) {
-        if (damage !== name) {
+        if (damage === name) {
+          await rm(path.join(startup, `${name}.mjs`));
+        } else {
           await cp(
             `src/agentChrome/${name}.mjs`,
             path.join(startup, `${name}.mjs`),
@@ -256,6 +251,15 @@ if (process.env.PATH.split(checkPath.delimiter)[0] === checkPath.join(checkPath.
         );
       }
     }
+    if (damage === 'browser-api') {
+      const file = path.join(
+        f.root,
+        'plugins/chrome-devtools/omp/package.json',
+      );
+      const manifest = JSON.parse(await readFile(file, 'utf8'));
+      manifest.browserApi = 1;
+      await writeFile(file, JSON.stringify(manifest));
+    }
     const tracePath = path.join(f.root, 'trace');
     const {promise, resolve} = Promise.withResolvers<{
       code: number;
@@ -285,10 +289,21 @@ if (process.env.PATH.split(checkPath.delimiter)[0] === checkPath.join(checkPath.
       },
     );
     const result = await promise;
-    const trace = (await readFile(tracePath, 'utf8'))
-      .trim()
-      .split('\n')
-      .map(line => JSON.parse(line));
+    let trace = [];
+    try {
+      trace = (await readFile(tracePath, 'utf8'))
+        .trim()
+        .split('\n')
+        .map(line => JSON.parse(line));
+    } catch (error) {
+      if (!(
+        error instanceof Error &&
+        'code' in error &&
+        error.code === 'ENOENT'
+      )) {
+        throw error;
+      }
+    }
     for (const start of trace.filter(item => item.pid)) {
       assert.throws(() => process.kill(start.pid, 0));
       assert.equal(start.discovery, '1');
@@ -302,7 +317,7 @@ if (process.env.PATH.split(checkPath.delimiter)[0] === checkPath.join(checkPath.
         '--categoryExtensions=true',
       ]);
     }
-    assert.equal(trace.filter(item => item.pid).length, 4);
+    assert.equal(trace.filter(item => item.pid).length, damage ? 0 : 4);
     return {...result, trace};
   } finally {
     await f.cleanup();
@@ -1021,7 +1036,7 @@ describe('OMP package launcher', () => {
 });
 
 describe('packaged checker CLI', () => {
-  for (const layout of ['build/src', 'out/Default/gen/src']) {
+  for (const layout of ['out/Default/gen/src']) {
     for (const strict of [false, true]) {
       it(`preserves all four supported profiles in ${layout} with strict=${strict}`, async () => {
         const result = await checker('release', strict, layout);
@@ -1033,17 +1048,18 @@ describe('packaged checker CLI', () => {
         );
       });
     }
-    it(`accepts a legacy OMP engine field in ${layout}`, async () => {
+  }
+
+  for (const strict of [false, true]) {
+    it(`refuses API 1 before launching even with strict=${strict}`, async () => {
       const result = await checker(
         'release',
-        true,
-        layout,
-        undefined,
-        false,
-        true,
+        strict,
+        'out/Default/gen/src',
+        'browser-api',
       );
-      assert.equal(result.code, 0, result.output);
-      assert.match(result.output, /PASS/);
+      assert.equal(result.code, 1, result.output);
+      assert.equal(result.trace.length, 0);
     });
   }
 
@@ -1105,7 +1121,6 @@ describe('packaged checker CLI', () => {
         'out/Default/gen/src',
         undefined,
         false,
-        false,
         damage,
       );
       assert.equal(result.code, 1, result.output);
@@ -1142,7 +1157,6 @@ describe('packaged checker CLI', () => {
         'out/Default/gen/src',
         undefined,
         false,
-        false,
         damage,
       );
       assert.notEqual(result.code, 0, JSON.stringify(damage));
@@ -1167,7 +1181,6 @@ describe('packaged checker CLI', () => {
           true,
           'out/Default/gen/src',
           undefined,
-          false,
           false,
           {tool, pageIdBound: bound},
         );
@@ -1245,8 +1258,8 @@ describe('packaged checker CLI', () => {
       result.output,
       /FAIL OMP(?: 19)? host assets and release identity/,
     );
-    assert.match(result.output, /OK   release runtime identity/);
-    assert.doesNotMatch(result.output, /FAIL automatic bootstrap/);
+    assert.equal(result.trace.length, 0);
+    assert.doesNotMatch(result.output, /OK   release runtime identity/);
   });
 
   const bridgeDamages: Array<Parameters<typeof checker>[3]> = [

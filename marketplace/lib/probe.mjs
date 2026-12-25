@@ -23,8 +23,8 @@ export async function probeStdio(root, args, timeoutMs = 30000, options = {}) {
     CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: '1',
     ...launchEnvironment(options.env),
   };
-  const child = spawn(options.command ?? 'sh', [
-    options.launcher ?? path.join(root, 'bin/run.sh'),
+  const child = spawn('sh', [
+    path.join(root, 'bin/run.sh'),
     ...args,
   ], {
     cwd: root,
@@ -241,16 +241,33 @@ export function verifyRuntime(result, manifestVersion, upstream, commit) {
   };
 }
 
-/** @returns {Promise<{runtime:ServerRuntimeInfo, checks:string[]}>} */
-export async function probePlugin(pluginDir, kind, timeoutMs = 30000) {
+/** @returns {Promise<{runtime:ServerRuntimeInfo}>} */
+export async function probePlugin(pluginDir, timeoutMs = 30000) {
   if (
-    !['release', 'legacy-recovery'].includes(kind) ||
     !Number.isFinite(timeoutMs) ||
     timeoutMs <= 0
   )
     {throw new Error('Invalid probe options');}
-  const plugin = await inspectPlugin(pluginDir);
+  return probeVerifiedPlugin(await inspectPlugin(pluginDir), timeoutMs);
+}
+
+/** Сверяет ожидаемую stage identity при последней полной проверке перед запуском. */
+export async function probeRelease(record) {
+  const plugin = await inspectPlugin(record.directory);
+  if (plugin.version !== record.pluginVersion || plugin.contentHash !== record.contentHash) {
+    throw new Error('Stage changed before probe');
+  }
+  return probeVerifiedPlugin(plugin, 30000, record.sourceCommit);
+}
+
+async function probeVerifiedPlugin(plugin, timeoutMs, expectedCommit) {
   const root = plugin.directory;
+  const upstream = JSON.parse(await fs.readFile(path.join(root, 'server/package.json'), 'utf8')).version;
+  const source = await fs.readFile(path.join(root, 'SOURCE.md'), 'utf8');
+  const commit = source.match(/^- Коммит: ([a-f0-9]{40})$/m)?.[1] ?? null;
+  if (expectedCommit !== undefined && commit !== expectedCommit) {
+    throw new Error('Stage changed before probe');
+  }
   const args = [
     '--browserUrl',
     'http://127.0.0.1:1',
@@ -263,11 +280,6 @@ export async function probePlugin(pluginDir, kind, timeoutMs = 30000) {
   if (!hasTool(base.tools, 'get_server_version'))
     {throw new Error('Release has no runtime identity API');}
   verifySchemas(base.tools, false);
-  const upstream = JSON.parse(
-    await fs.readFile(path.join(root, 'server/package.json'), 'utf8'),
-  ).version;
-  const source = await fs.readFile(path.join(root, 'SOURCE.md'), 'utf8');
-  const commit = source.match(/^- Коммит: ([a-f0-9]{40})$/m)?.[1] ?? null;
   const runtime = verifyRuntime(base, plugin.version, upstream, commit);
   const vision = await probeStdio(
     root,
@@ -276,14 +288,5 @@ export async function probePlugin(pluginDir, kind, timeoutMs = 30000) {
   );
   verifySchemas(vision.tools, true);
   verifyRuntime(vision, plugin.version, upstream, commit);
-  return {
-    runtime,
-    checks: [
-      'isolated stdio initialize/tools/list',
-      'hidden focus properties',
-      'left/right click and click_at',
-      'native MP4 and extension tools',
-      'strict release identity verified',
-    ],
-  };
+  return {runtime};
 }

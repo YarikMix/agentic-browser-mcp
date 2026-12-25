@@ -1927,7 +1927,7 @@ test('real SDK Eval runs a single-cell installed import through tool and namespa
   assert.ok(home);
   const installed = path.join(
     home,
-    '.local/share/chrome-devtools-mcp/current/omp',
+    '.local/share/agentic-browser-omp/current/omp',
   );
   await mkdir(installed, {recursive: true});
   await writeFile(path.join(installed, 'scenario.mjs'), stamped);
@@ -1972,7 +1972,7 @@ test('real SDK Eval runs a single-cell installed import through tool and namespa
           const before = (await f.trace()).length;
           const code = `
             const os = await import('node:os');
-            const {runScenario} = await import(os.homedir() + '/.local/share/chrome-devtools-mcp/current/omp/scenario.mjs');
+            const {runScenario} = await import(os.homedir() + '/.local/share/agentic-browser-omp/current/omp/scenario.mjs');
             const result = await runScenario(${namespace ? 'chrome_devtools' : 'tool'}, {
               url: 'https://example.test/settings',
               steps: [
