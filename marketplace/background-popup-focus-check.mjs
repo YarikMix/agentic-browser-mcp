@@ -490,7 +490,7 @@ async function activateObservedBridge(
 }
 
 async function runBridgeProbe(monitor, origin, runtime) {
-  const bridge = new runtime.TabSwitchBridge(browser);
+  const bridge = new runtime.TabSwitchBridge(browser._connection);
   let previous = await monitor.evaluate(() => globalThis.readSignals());
   assert.equal(typeof previous.epoch, 'string', 'Independent monitor identity unavailable');
   async function readSignals() {

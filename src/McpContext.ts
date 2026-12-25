@@ -57,6 +57,7 @@ import type {TabOwnershipContext} from './TabOwnershipContext.js';
 import {TabPairs} from './TabPairs.js';
 import {TabSwitchBridge} from './TabSwitchBridge.js';
 import {
+  CdpBrowser,
   Locator,
   type Browser,
   type BrowserContext,
@@ -790,7 +791,9 @@ export class McpContext implements Context, BrowserlessContext {
         browser,
         ownership: this.#options.tabOwnership,
         config: this.#config,
-        bridge: new TabSwitchBridge(browser),
+        bridge: new TabSwitchBridge(
+          browser instanceof CdpBrowser ? browser._connection : undefined,
+        ),
         createPage: target => {
           if (
             this.#mcpPages.has(target) ||

@@ -36,6 +36,7 @@ export {
 export {default as puppeteer} from 'puppeteer-core';
 export type * from 'puppeteer-core';
 export {CdpBrowser} from 'puppeteer-core/internal/cdp/Browser.js';
+export {Connection as BrowserConnection} from 'puppeteer-core/internal/cdp/Connection.js';
 export {CdpFrame} from 'puppeteer-core/internal/cdp/Frame.js';
 export {CdpHTTPRequest} from 'puppeteer-core/internal/cdp/HTTPRequest.js';
 export {CdpJSHandle} from 'puppeteer-core/internal/cdp/JSHandle.js';

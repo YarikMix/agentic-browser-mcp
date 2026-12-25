@@ -4,12 +4,10 @@
 
 import {randomUUID} from 'node:crypto';
 
-import {
+import type {
   CdpBrowser,
-  type Browser,
-  type BrowserCDPSession,
-  type Connection,
-  type Protocol,
+  BrowserCDPSession,
+  Protocol,
 } from './third_party/browser.js';
 import {markBridgeDiagnostic} from './utils/errorHandling.js';
 import {
@@ -121,13 +119,13 @@ const markerIdentity = `async () => {
 }`;
 
 export class TabSwitchBridge {
-  readonly #browser: Browser;
+  readonly #connection: CdpBrowser['_connection'] | undefined;
   readonly #pairs = new WeakSet<NativePair>();
   #busy = false;
   #observationOperation?: Operation;
 
-  constructor(browser: Browser) {
-    this.#browser = browser;
+  constructor(connection: CdpBrowser['_connection'] | undefined) {
+    this.#connection = connection;
   }
 
   async withObservation<T>(
@@ -645,7 +643,7 @@ export class TabSwitchBridge {
   }
 
   async #openBrowserSession(
-    connection: Connection,
+    connection: CdpBrowser['_connection'],
     targetInfo: Protocol.Target.TargetInfo,
     preparation: {signal: AbortSignal; deadline: number},
     cleanupErrors: unknown[],
@@ -713,10 +711,7 @@ export class TabSwitchBridge {
     const deadline = Date.now() + 5000;
     const preparation = {signal, deadline};
     const operationId = randomUUID();
-    const connection =
-      this.#browser instanceof CdpBrowser
-        ? this.#browser._connection
-        : undefined;
+    const connection = this.#connection;
     let rootSessionId: string | undefined;
     let root: BrowserCDPSession | undefined;
     let control: BrowserCDPSession | undefined;

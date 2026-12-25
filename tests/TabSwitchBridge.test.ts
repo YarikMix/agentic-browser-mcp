@@ -12,8 +12,8 @@ import {BrowserManager} from '../src/BrowserManager.js';
 import {McpResponse} from '../src/McpResponse.js';
 import {TabSwitchBridge, TabSwitchBridgeError} from '../src/TabSwitchBridge.js';
 import {
+  BrowserConnection,
   CdpBrowser,
-  Connection,
   type BrowserCDPSession,
   type ConnectionTransport,
   type Protocol,
@@ -21,7 +21,7 @@ import {
 import {formatToolDiagnostic} from '../src/utils/errorHandling.js';
 
 import {
-  createMockCDPSession,
+  createMockBrowserCDPSession,
   createMockPuppeteerBrowser,
   createMockPuppeteerConnection,
   createMockServerConfig,
@@ -169,7 +169,7 @@ function bridgeFixture() {
   const f = controlFixture();
   const connection = createMockPuppeteerConnection();
   const browser = createMockPuppeteerBrowser(connection);
-  const root = createMockCDPSession();
+  const root = createMockBrowserCDPSession();
   root.id.returns('root-session');
   connection.send.withArgs('Target.getTargetInfo', undefined).resolves({
     targetInfo: {
@@ -185,9 +185,12 @@ function bridgeFixture() {
   const rootRelease = connection.send
     .withArgs('Target.detachFromTarget', {sessionId: 'root-session'})
     .resolves({});
-  const control = createMockCDPSession();
+  const control = createMockBrowserCDPSession();
   control.id.returns('control-session');
-  const markers = [createMockCDPSession(), createMockCDPSession()];
+  const markers = [
+    createMockBrowserCDPSession(),
+    createMockBrowserCDPSession(),
+  ];
   root.connection.returns(connection);
   const frame: Protocol.Page.Frame = {
     id: 'control-frame',
@@ -316,7 +319,7 @@ function bridgeFixture() {
     control,
     markers,
     frame,
-    bridge: new TabSwitchBridge(browser),
+    bridge: new TabSwitchBridge(connection),
   };
 }
 
@@ -377,7 +380,7 @@ describe('TabSwitchBridge', () => {
         });
       try {
         await assert.rejects(
-          new TabSwitchBridge(browser).withObservation(
+          new TabSwitchBridge(connection).withObservation(
             new AbortController().signal,
             async () => assert.fail('Observation must not begin'),
           ),
@@ -494,7 +497,7 @@ describe('TabSwitchBridge', () => {
       },
       close() {},
     };
-    const connection = new Connection(
+    const connection = new BrowserConnection(
       '',
       transport,
       0,
@@ -540,7 +543,7 @@ describe('TabSwitchBridge', () => {
       assert.ok(neighbor);
       const targets = browser.targets();
       assert.ok(targets.some(target => target.url() === neighborInfo.url));
-      await new TabSwitchBridge(browser).withObservation(
+      await new TabSwitchBridge(connection).withObservation(
         new AbortController().signal,
         async () => {
           const control = connection.session('hidden-control-session');
