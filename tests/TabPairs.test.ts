@@ -17,6 +17,7 @@ import {TabOperationError} from '../src/tools/ToolDefinition.js';
 import {TAB_SWITCH_MARKER_URL} from '../src/utils/tabSwitchOrigin.js';
 
 import {
+  createMockCDPSession,
   createMockMcpPage,
   createMockPuppeteerBrowser,
   createMockPuppeteerConnection,
@@ -121,10 +122,10 @@ function pairFixture(options: Partial<ParsedArguments> = {}) {
     },
     isVisible: info => info.type === 'page' && info.url.startsWith('https:'),
   });
-  const open = () =>
+  const open = (signal = new AbortController().signal) =>
     pairs.open(
       {firstUrl: 'https://example.test/a', secondUrl: 'https://example.test/b'},
-      new AbortController().signal,
+      signal,
     );
   return {
     pairs,
@@ -148,6 +149,254 @@ function pairFixture(options: Partial<ParsedArguments> = {}) {
 }
 
 describe('TabPairs', () => {
+  for (const [timeout, expectedTimeout] of [
+    [10000, 20000],
+    [45000, 45000],
+    [0, 0],
+  ]) {
+    it(`waits for DOM readiness in order with navigation limit ${timeout} and the operation signal`, async () => {
+      const f = pairFixture();
+      for (const document of [f.first, f.second]) {
+        document.pptrPage.getDefaultNavigationTimeout.returns(timeout);
+        document.pptrPage.goto.callsFake(async (url, options) => {
+          assert.ok(options);
+          assert.equal(options.waitUntil, 'domcontentloaded');
+          assert.equal(options.timeout, expectedTimeout);
+          assert.equal(options.signal, f.bridge.createPair.firstCall.args[0]);
+          assert.equal(options.signal?.aborted, false);
+          document.navigate(url);
+          return null;
+        });
+      }
+      const receipt = await f.open();
+      assert.equal(receipt.activePageId, 101);
+      sinon.assert.callOrder(f.first.pptrPage.goto, f.second.pptrPage.goto);
+      sinon.assert.calledOnce(f.first.pptrPage.goto);
+      sinon.assert.calledOnce(f.second.pptrPage.goto);
+      sinon.assert.notCalled(f.first.pptrPage.setDefaultNavigationTimeout);
+      sinon.assert.notCalled(f.second.pptrPage.setDefaultNavigationTimeout);
+    });
+  }
+
+  for (const member of ['first', 'second']) {
+    it(`reports navigate-${member} timeout without retrying or closing a started navigation`, async () => {
+      const f = pairFixture();
+      const cause = new Error('Navigation timeout');
+      const document = member === 'first' ? f.first : f.second;
+      document.pptrPage.goto.callsFake(async url => {
+        document.navigate(url);
+        throw cause;
+      });
+      await assert.rejects(f.open(), error => {
+        assert.ok(error instanceof TabOperationError);
+        assert.equal(error.cause, cause);
+        assert.equal(error.tabOperation.stage, `navigate-${member}`);
+        assert.deepEqual(
+          error.tabOperation.survivingPageIds,
+          member === 'first' ? [101] : [101, 102],
+        );
+        assert.equal(error.tabOperation.unresolvedMarkers, 0);
+        return true;
+      });
+      sinon.assert.calledOnce(f.first.pptrPage.goto);
+      sinon.assert.notCalled(f.first.pptrPage.close);
+      if (member === 'first') {
+        sinon.assert.notCalled(f.second.pptrPage.goto);
+        sinon.assert.calledOnceWithExactly(f.second.pptrPage.close, {
+          runBeforeUnload: false,
+        });
+      } else {
+        sinon.assert.calledOnce(f.second.pptrPage.goto);
+        sinon.assert.notCalled(f.second.pptrPage.close);
+      }
+    });
+
+    it(`cancels during ${member} navigation through goto signal without starting another navigation`, async () => {
+      const f = pairFixture();
+      const controller = new AbortController();
+      const cause = new Error('Parent cancelled');
+      const document = member === 'first' ? f.first : f.second;
+      document.pptrPage.goto.callsFake(async (url, options) => {
+        document.navigate(url);
+        assert.ok(options?.signal);
+        const rejected = Promise.withResolvers<never>();
+        options.signal.addEventListener(
+          'abort',
+          () => rejected.reject(options.signal?.reason),
+          {once: true},
+        );
+        controller.abort(cause);
+        return await rejected.promise;
+      });
+      await assert.rejects(f.open(controller.signal), error => {
+        assert.ok(error instanceof TabOperationError);
+        assert.equal(error.cause, cause);
+        assert.equal(error.tabOperation.stage, `navigate-${member}`);
+        return true;
+      });
+      sinon.assert.calledOnce(document.pptrPage.goto);
+      sinon.assert.notCalled(document.pptrPage.close);
+      if (member === 'first') {
+        sinon.assert.notCalled(f.second.pptrPage.goto);
+      }
+    });
+  }
+
+  it('stops before B after cancellation even if A completes its goto', async () => {
+    const f = pairFixture();
+    const controller = new AbortController();
+    const cause = new Error('Cancelled after commit');
+    f.first.pptrPage.goto.callsFake(async url => {
+      f.first.navigate(url);
+      controller.abort(cause);
+      return null;
+    });
+    await assert.rejects(f.open(controller.signal), error => {
+      assert.ok(error instanceof TabOperationError);
+      assert.equal(error.cause, cause);
+      assert.equal(error.tabOperation.stage, 'check-first');
+      return true;
+    });
+    sinon.assert.notCalled(f.second.pptrPage.goto);
+    sinon.assert.notCalled(f.first.pptrPage.close);
+  });
+
+  it('refuses a cross-origin redirect of A before navigating B', async () => {
+    const f = pairFixture();
+    f.first.pptrPage.goto.callsFake(async () => {
+      f.first.navigate('https://other.test/login');
+      return null;
+    });
+    await assert.rejects(f.open(), error => {
+      assert.ok(error instanceof TabOperationError);
+      assert.equal(error.tabOperation.stage, 'check-first');
+      assert.match(String(error.cause), /origin changed/);
+      return true;
+    });
+    sinon.assert.notCalled(f.second.pptrPage.goto);
+    sinon.assert.notCalled(f.first.pptrPage.close);
+  });
+
+  for (const change of ['origin', 'closed']) {
+    it(`retains A and refuses B when A becomes ${change} during the final bridge verification`, async () => {
+      const f = pairFixture();
+      f.bridge.verify.onSecondCall().callsFake(async () => {
+        if (change === 'origin') {
+          f.first.navigate('https://other.test/late');
+        } else {
+          f.a.isClosed.returns(true);
+        }
+      });
+      await assert.rejects(f.open(), error => {
+        assert.ok(error instanceof TabOperationError);
+        assert.equal(error.tabOperation.stage, 'check-first');
+        return true;
+      });
+      sinon.assert.calledOnce(f.first.pptrPage.goto);
+      sinon.assert.notCalled(f.second.pptrPage.goto);
+      sinon.assert.notCalled(f.first.pptrPage.close);
+    });
+  }
+
+  it('refuses B when A changes origin as the final B marker check completes', async () => {
+    const f = pairFixture();
+    let originChanged = false;
+    f.second.pptrPage.createCDPSession.callsFake(async () => {
+      const session = createMockCDPSession();
+      session.send.withArgs('Page.getFrameTree').callsFake(async () => {
+        if (f.first.pptrPage.goto.called && !originChanged) {
+          originChanged = true;
+          f.first.navigate('https://other.test/late');
+        }
+        return {frameTree: {frame: {...f.second.frame}}};
+      });
+      return session;
+    });
+    await assert.rejects(f.open(), error => {
+      assert.ok(error instanceof TabOperationError);
+      assert.equal(error.tabOperation.stage, 'check-first');
+      return true;
+    });
+    sinon.assert.notCalled(f.second.pptrPage.goto);
+    sinon.assert.notCalled(f.first.pptrPage.close);
+  });
+
+  it('reports check-second after B redirects outside its origin without closing either started page', async () => {
+    const f = pairFixture();
+    f.second.pptrPage.goto.callsFake(async () => {
+      f.second.navigate('https://other.test/login');
+      return null;
+    });
+    await assert.rejects(f.open(), error => {
+      assert.ok(error instanceof TabOperationError);
+      assert.equal(error.tabOperation.stage, 'check-second');
+      assert.match(String(error.cause), /origin changed/);
+      assert.deepEqual(error.tabOperation.survivingPageIds, [101, 102]);
+      return true;
+    });
+    sinon.assert.calledOnce(f.first.pptrPage.goto);
+    sinon.assert.calledOnce(f.second.pptrPage.goto);
+    sinon.assert.notCalled(f.first.pptrPage.close);
+    sinon.assert.notCalled(f.second.pptrPage.close);
+  });
+
+  it('preserves redirects within each requested origin', async () => {
+    const f = pairFixture();
+    for (const document of [f.first, f.second]) {
+      document.pptrPage.goto.callsFake(async () => {
+        document.navigate('https://example.test/redirected');
+        return null;
+      });
+    }
+    assert.equal((await f.open()).activePageId, 101);
+    sinon.assert.calledOnce(f.first.pptrPage.goto);
+    sinon.assert.calledOnce(f.second.pptrPage.goto);
+  });
+
+  const creationFailures: Array<
+    ['create' | 'bind-marker' | 'inspect-pair' | 'verify', string]
+  > = [
+    ['create', 'create'],
+    ['bind-marker', 'bind'],
+    ['inspect-pair', 'verify'],
+    ['verify', 'verify'],
+  ];
+  for (const [bridgeStage, expected] of creationFailures) {
+    it(`reports ${expected} after uncertain bridge ${bridgeStage} without navigation`, async () => {
+      const f = pairFixture();
+      const cause = new TabSwitchBridgeError('Creation failed', {
+        stage: bridgeStage,
+        effectPossible: true,
+        unresolvedMarkers: 2,
+      });
+      f.bridge.createPair.rejects(cause);
+      await assert.rejects(f.open(), error => {
+        assert.ok(error instanceof TabOperationError);
+        assert.equal(error.cause, cause);
+        assert.equal(error.tabOperation.stage, expected);
+        assert.equal(error.tabOperation.unresolvedMarkers, 2);
+        return true;
+      });
+      sinon.assert.calledOnce(f.bridge.createPair);
+      sinon.assert.notCalled(f.first.pptrPage.goto);
+      sinon.assert.notCalled(f.second.pptrPage.goto);
+    });
+  }
+
+  it('reports bind when ownership registration fails before navigation', async () => {
+    const f = pairFixture();
+    const cause = new Error('Registration failed');
+    f.ownership.registerCreated.rejects(cause);
+    await assert.rejects(f.open(), error => {
+      assert.ok(error instanceof TabOperationError);
+      assert.equal(error.cause, cause);
+      assert.equal(error.tabOperation.stage, 'bind');
+      return true;
+    });
+    sinon.assert.notCalled(f.first.pptrPage.goto);
+    sinon.assert.notCalled(f.second.pptrPage.goto);
+  });
+
   for (const fragment of [undefined, '#other']) {
     it(`refuses initial marker fragment ${fragment} before navigation`, async () => {
       const f = pairFixture();
@@ -155,6 +404,7 @@ describe('TabPairs', () => {
       await assert.rejects(f.open(), error => {
         assert.ok(error instanceof TabOperationError);
         assert.match(String(error.cause), /bound marker document changed/);
+        assert.equal(error.tabOperation.stage, 'bind');
         return true;
       });
       sinon.assert.notCalled(f.first.pptrPage.goto);
@@ -175,6 +425,7 @@ describe('TabPairs', () => {
           /original tab pair marker document changed/,
         );
         assert.equal(error.tabOperation.unresolvedMarkers, 1);
+        assert.equal(error.tabOperation.stage, 'verify');
         return true;
       });
       sinon.assert.notCalled(f.first.pptrPage.goto);
@@ -251,6 +502,10 @@ describe('TabPairs', () => {
         error => {
           assert.ok(error instanceof TabOperationError);
           assert.deepEqual(error.tabOperation.survivingPageIds, [101, 102]);
+          assert.equal(
+            error.tabOperation.stage,
+            operation === 'open' ? 'finish' : undefined,
+          );
           return true;
         },
       );
@@ -338,12 +593,20 @@ describe('TabPairs', () => {
     sinon.assert.calledOnceWithExactly(
       f.first.pptrPage.goto,
       'https://example.test/a',
-      {timeout: 10000},
+      {
+        waitUntil: 'domcontentloaded',
+        timeout: 20000,
+        signal: f.bridge.createPair.firstCall.args[0],
+      },
     );
     sinon.assert.calledOnceWithExactly(
       f.second.pptrPage.goto,
       'https://example.test/b',
-      {timeout: 10000},
+      {
+        waitUntil: 'domcontentloaded',
+        timeout: 20000,
+        signal: f.bridge.createPair.firstCall.args[0],
+      },
     );
     for (const [fromPageId, pageId] of [
       [101, 102],
@@ -652,6 +915,7 @@ describe('TabPairs', () => {
       assert.ok(error instanceof TabOperationError);
       assert.deepEqual(error.tabOperation.survivingPageIds, [101]);
       assert.equal(error.tabOperation.unresolvedMarkers, 1);
+      assert.equal(error.tabOperation.stage, 'navigate-second');
       return true;
     });
     sinon.assert.notCalled(f.first.pptrPage.close);
@@ -731,7 +995,11 @@ describe('TabPairs', () => {
       }
       return push(...sessions);
     });
-    await assert.rejects(f.open(), TabOperationError);
+    await assert.rejects(f.open(), error => {
+      assert.ok(error instanceof TabOperationError);
+      assert.equal(error.tabOperation.stage, 'finish');
+      return true;
+    });
     assert.equal(f.selected(), 0);
     sinon.assert.notCalled(f.bridge.activate);
     sinon.assert.notCalled(f.first.pptrPage.close);

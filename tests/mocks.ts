@@ -53,7 +53,9 @@ import type {
 import {TabOwnershipContext} from '../src/TabOwnershipContext.js';
 import {
   Accessibility,
+  BrowserConnection,
   CdpBrowser,
+  CdpCDPSession,
   CdpExtension,
   CdpFrame,
   CdpHTTPRequest,
@@ -246,12 +248,21 @@ export function createMockBrowserManager(): MockBrowserManager {
   return sinon.createStubInstance(BrowserManager);
 }
 
-export function createMockPuppeteerConnection(): sinon.SinonStubbedInstance<Connection> {
-  return sinon.createStubInstance(Connection);
+export function createMockPuppeteerConnection(): sinon.SinonStubbedInstance<BrowserConnection> {
+  return sinon.createStubInstance(BrowserConnection);
+}
+
+export function createMockBrowserCDPSession(): sinon.SinonStubbedInstance<CdpCDPSession> {
+  const session = sinon.createStubInstance(CdpCDPSession);
+  session.id.returns('<mock-session-id>');
+  session.send.resolves({});
+  session.detach.resolves();
+  stubEventEmitter(session);
+  return session;
 }
 
 export function createMockPuppeteerBrowser(
-  connection: sinon.SinonStubbedInstance<Connection> = createMockPuppeteerConnection(),
+  connection: sinon.SinonStubbedInstance<BrowserConnection> = createMockPuppeteerConnection(),
 ): sinon.SinonStubbedInstance<Browser> {
   const browser = sinon.createStubInstance(
     CdpBrowser,

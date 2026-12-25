@@ -19,6 +19,7 @@ import type {Browser, Frame, Protocol, Target} from './third_party/browser.js';
 import {
   TabOperationError,
   type TabPairReceipt,
+  type TabPairStage,
   type TabSwitchReceipt,
   CLOSE_PAGE_ERROR,
 } from './tools/ToolDefinition.js';
@@ -274,6 +275,22 @@ export class TabPairs {
     validateNetworkUrl(url, this.#options.config.resolved);
   }
 
+  async #navigate(
+    member: Member,
+    url: URL,
+    signal: AbortSignal,
+  ): Promise<void> {
+    signal.throwIfAborted();
+    const page = member.page.pptrPage;
+    const timeout = page.getDefaultNavigationTimeout();
+    member.navigationStarted = true;
+    await page.goto(url.href, {
+      waitUntil: 'domcontentloaded',
+      timeout: timeout === 0 ? 0 : Math.max(20000, timeout),
+      signal,
+    });
+  }
+
   async #disposeObservations(
     observations: readonly TabVisibilityObservation[],
     errors: unknown[],
@@ -332,6 +349,7 @@ export class TabPairs {
       this.#options.ownership.withActiveSession(async () => {
         const members: Member[] = [];
         let effectPossible = false;
+        let stage: TabPairStage = 'create';
         let cleanupAttempted = false;
         const cleanupErrors: unknown[] = [];
         let survivingPageIds: number[] = [];
@@ -357,9 +375,24 @@ export class TabPairs {
           return await this.#options.bridge.withObservation(
             operationSignal,
             async () => {
-              const native =
-                await this.#options.bridge.createPair(operationSignal);
+              let native: NativePair;
+              try {
+                native = await this.#options.bridge.createPair(operationSignal);
+              } catch (cause) {
+                if (cause instanceof TabSwitchBridgeError) {
+                  if (cause.stage === 'bind-marker') {
+                    stage = 'bind';
+                  } else if (
+                    cause.stage === 'verify' ||
+                    cause.stage === 'inspect-pair'
+                  ) {
+                    stage = 'verify';
+                  }
+                }
+                throw cause;
+              }
               effectPossible = true;
+              stage = 'bind';
               const infos = await readBrowserTargetSnapshot(
                 this.#options.browser,
               );
@@ -415,6 +448,7 @@ export class TabPairs {
                   },
                 );
               }
+              stage = 'verify';
               return await this.#options.ownership.withOwnedPair(
                 first.page.targetId,
                 second.page.targetId,
@@ -441,11 +475,9 @@ export class TabPairs {
                     }
                     const [firstUrl, secondUrl] = urls;
                     operationSignal.throwIfAborted();
-                    first.navigationStarted = true;
-                    await first.page.pptrPage.goto(firstUrl.href, {
-                      timeout:
-                        first.page.pptrPage.getDefaultNavigationTimeout(),
-                    });
+                    stage = 'navigate-first';
+                    await this.#navigate(first, firstUrl, operationSignal);
+                    stage = 'check-first';
                     await this.#checkOrigins(
                       [first],
                       [firstUrl.origin],
@@ -458,12 +490,15 @@ export class TabPairs {
                       native.first.tabId,
                       operationSignal,
                     );
+                    await this.#checkOrigins(
+                      [first],
+                      [firstUrl.origin],
+                      operationSignal,
+                    );
                     operationSignal.throwIfAborted();
-                    second.navigationStarted = true;
-                    await second.page.pptrPage.goto(secondUrl.href, {
-                      timeout:
-                        second.page.pptrPage.getDefaultNavigationTimeout(),
-                    });
+                    stage = 'navigate-second';
+                    await this.#navigate(second, secondUrl, operationSignal);
+                    stage = 'check-second';
                     const origins: readonly [string, string] = [
                       firstUrl.origin,
                       secondUrl.origin,
@@ -483,6 +518,7 @@ export class TabPairs {
                       native.first.tabId,
                       operationSignal,
                     );
+                    stage = 'finish';
                     releaseDocuments = this.#watchDocuments(members, error => {
                       documentError ??= error;
                     });
@@ -632,6 +668,7 @@ export class TabPairs {
             'Tab pair creation is uncertain; inspect surviving pages before retrying.',
             {
               cause,
+              stage,
               survivingPageIds,
               unresolvedMarkers,
               cleanupErrors,

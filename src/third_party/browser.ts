@@ -36,6 +36,7 @@ export {
 export {default as puppeteer} from 'puppeteer-core';
 export type * from 'puppeteer-core';
 export {CdpBrowser} from 'puppeteer-core/internal/cdp/Browser.js';
+export {Connection as BrowserConnection} from 'puppeteer-core/internal/cdp/Connection.js';
 export {CdpFrame} from 'puppeteer-core/internal/cdp/Frame.js';
 export {CdpHTTPRequest} from 'puppeteer-core/internal/cdp/HTTPRequest.js';
 export {CdpJSHandle} from 'puppeteer-core/internal/cdp/JSHandle.js';
@@ -48,6 +49,7 @@ export {CdpKeyboard, CdpMouse} from 'puppeteer-core/internal/cdp/Input.js';
 export type {CdpWebWorker} from 'puppeteer-core/internal/cdp/WebWorker.js';
 export type {Realm} from 'puppeteer-core/internal/api/Realm.js';
 export type {JSHandle as RealmJSHandle} from 'puppeteer-core/internal/api/JSHandle.js';
+export type {CDPSession as BrowserCDPSession} from 'puppeteer-core/internal/api/CDPSession.js';
 export {FrameEvent} from 'puppeteer-core/internal/api/Frame.js';
 export {Deferred} from 'puppeteer-core/internal/util/Deferred.js';
 export {PUPPETEER_REVISIONS} from 'puppeteer-core/internal/revisions.js';
