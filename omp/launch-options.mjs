@@ -131,33 +131,51 @@ export async function readManagedLauncher(file, expected) {
   }
 }
 
-/** Читает только явный native config; отсутствие не означает повреждение. */
-export async function readGenericConfig(file) {
-  const bytes = await readLaunchFile(file);
-  const config = bytes ? JSON.parse(bytes) : {};
-  if (
-    !object(config) ||
-    (config.mcpServers !== undefined && !object(config.mcpServers)) ||
-    ['disabledServers', 'enabledServers'].some(
-      key =>
-        config[key] !== undefined &&
-        (!Array.isArray(config[key]) ||
-          config[key].some(value => typeof value !== 'string')),
-    ) ||
-    (config.mcpServers?.['chrome-devtools'] !== undefined &&
-      !object(config.mcpServers['chrome-devtools']))
-  ) {
-    fail();
+/** Читает только native OMP sources; отсутствие не означает повреждение. */
+export async function readGenericConfig(userFile, projectFile) {
+  const files = [
+    userFile,
+    path.join(path.dirname(userFile), '.mcp.json'),
+    projectFile,
+    path.join(path.dirname(projectFile), '.mcp.json'),
+  ];
+  const sources = [];
+  for (const file of files) {
+    const bytes = await readLaunchFile(file);
+    const config = bytes ? JSON.parse(bytes) : {};
+    if (
+      !object(config) ||
+      (config.mcpServers !== undefined && !object(config.mcpServers)) ||
+      ['disabledServers', 'enabledServers'].some(
+        key =>
+          config[key] !== undefined &&
+          (!Array.isArray(config[key]) ||
+            config[key].some(value => typeof value !== 'string')),
+      ) ||
+      (config.mcpServers?.['chrome-devtools'] !== undefined &&
+        !object(config.mcpServers['chrome-devtools']))
+    ) {
+      fail();
+    }
+    sources.push({file, bytes, config});
   }
-  if (
-    !config.disabledServers?.includes('chrome-devtools') &&
-    (config.enabledServers?.includes('chrome-devtools') ||
-      (config.mcpServers?.['chrome-devtools'] &&
-        config.mcpServers['chrome-devtools'].enabled !== false))
-  ) {
-    fail();
+  const user = sources[0].config;
+  // Только primary user denylist действует на все источники. Project disable
+  // не доказывает отсутствие маршрута при другом контексте загрузки хоста.
+  if (!user.disabledServers?.includes('chrome-devtools')) {
+    const forced = user.enabledServers?.includes('chrome-devtools');
+    for (const {config} of sources) {
+      const route = config.mcpServers?.['chrome-devtools'];
+      const disabled =
+        route?.enabled === false ||
+        (typeof route?.enabled === 'string' &&
+          ['false', '0'].includes(route.enabled.toLowerCase()));
+      if (forced || (route && !disabled)) {
+        fail();
+      }
+    }
   }
-  return {bytes, config};
+  return sources.map(({file, bytes}) => ({file, bytes}));
 }
 
 /** Один буквальный разбор argv и extra; исходные строки остаются для отпечатка. */

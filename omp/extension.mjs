@@ -254,7 +254,10 @@ async function agentBrowser(api) {
   );
   // Чужой маршрут не отключаем; отсутствие generic-конфига допустимо.
   try {
-    await readGenericConfig(getMCPConfigPath('user'));
+    await readGenericConfig(
+      getMCPConfigPath('user', process.cwd()),
+      getMCPConfigPath('project', process.cwd()),
+    );
   } catch {
     throw new Error('BROWSER_GENERIC_ROUTE_NOT_DISABLED');
   }

@@ -20,7 +20,6 @@ export async function probeStdio(root, args, timeoutMs = 30000, options = {}) {
   const env = {
     ...process.env,
     CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS: '1',
-    CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: '1',
     ...launchEnvironment(options.env),
   };
   const child = spawn('sh', [

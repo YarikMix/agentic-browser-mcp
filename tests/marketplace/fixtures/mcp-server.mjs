@@ -18,7 +18,6 @@ if (process.env.CDM_PROBE_TRACE) {
       filesystemRoot: process.env.CDM_FILESYSTEM_ROOT,
       discovery: process.env.CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY,
       statistics: process.env.CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS,
-      updates: process.env.CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS,
     }) + '\n',
   );
 }

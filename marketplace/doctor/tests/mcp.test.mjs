@@ -31,7 +31,7 @@ async function assertClean(plugin) {
 
 test('runs controlled argv and environment through a spaced plugin root, then closes stdin', async t => {
   const plugin = await stdioPlugin(t, {extraMessages: true});
-  const envKeys = ['CDM_EXTRA_ARGS', 'CDM_FILESYSTEM_ROOT', 'CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS', 'CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY', 'CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS'];
+  const envKeys = ['CDM_EXTRA_ARGS', 'CDM_FILESYSTEM_ROOT', 'CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS', 'CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY'];
   const inherited = new Map(envKeys.map(key => [key, process.env[key]]));
   t.after(() => {
     for (const [key, value] of inherited) {
@@ -47,7 +47,6 @@ test('runs controlled argv and environment through a spaced plugin root, then cl
   assert.deepEqual(startup.argv, ['--browserUrl', 'http://127.0.0.1:12345', '--pageIdRouting', '--bringPagesToFront=false', '--usageStatistics=false', '--categoryExtensions=true']);
   assert.equal(startup.extraArgs, '');
   assert.equal(startup.noConfig, '1');
-  assert.equal(startup.noUpdate, '1');
   assert.equal(startup.telemetry, '1');
   assert.deepEqual((await plugin.read('messages.json')).map(message => [message.method, message.params]), [
     ['initialize', {protocolVersion: '2025-06-18', capabilities: {}, clientInfo: {name: 'browser-doctor', version: '1'}}],

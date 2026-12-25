@@ -153,6 +153,64 @@ test('managed profile rejects a private launcher whose content no longer matches
   }
 });
 
+for (const source of ['user-hidden', 'project', 'project-hidden']) {
+  for (const denied of [false, true]) {
+    test(`extension checks native ${source} with user denylist ${denied}`, async () => {
+      const f = await nativePluginFixture();
+      const cwd = process.cwd();
+      process.chdir(f.root);
+      const primary = utils.getMCPConfigPath('user');
+      const project = utils.getMCPConfigPath('project', f.root);
+      let config = project;
+      if (source === 'user-hidden') {
+        config = path.join(path.dirname(primary), '.mcp.json');
+      } else if (source === 'project-hidden') {
+        config = path.join(path.dirname(project), '.mcp.json');
+      }
+      const tools: object[] = [];
+      try {
+        if (!denied) {
+          await rm(primary);
+        }
+        await mkdir(path.dirname(config), {recursive: true});
+        await writeFile(
+          config,
+          JSON.stringify({
+            mcpServers: {'chrome-devtools': {command: 'untrusted'}},
+            disabledServers: ['chrome-devtools'],
+          }),
+        );
+        // Загружаем отдельную копию runtime-плагина, созданную fixture.
+        const {default: extension} = await import(
+          `${f.entry}?source=${source}&denied=${denied}`
+        );
+        const api = {
+          on() {},
+          registerTool(tool: object) {
+            tools.push(tool);
+          },
+          registerTranscriptPresenter() {},
+        };
+        if (denied) {
+          await extension(api);
+          assert.ok(tools.length > 0);
+        } else {
+          await assert.rejects(
+            extension(api),
+            /BROWSER_GENERIC_ROUTE_NOT_DISABLED/,
+          );
+          assert.deepEqual(tools, []);
+        }
+        assert.deepEqual(await f.trace(), []);
+      } finally {
+        process.chdir(cwd);
+        await rm(config, {force: true});
+        await f.close();
+      }
+    });
+  }
+}
+
 for (const generic of ['absent', 'disabled', 'active', 'corrupt']) {
   test(`native extension accepts only absent or disabled generic routes (${generic}) without an actor`, async () => {
     const f = await nativePluginFixture();

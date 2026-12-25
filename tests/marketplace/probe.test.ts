@@ -63,7 +63,6 @@ describe('isolated plugin stdio probe', () => {
         assert.equal(start.filesystemRoot, '');
         assert.equal(start.discovery, '1');
         assert.equal(start.statistics, '1');
-        assert.equal(start.updates, '1');
         assert.throws(() => process.kill(start.pid, 0));
       }
       for (const call of trace.filter(item => item.method === 'tools/call')) {

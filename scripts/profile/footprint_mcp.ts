@@ -341,9 +341,7 @@ async function launchAndMeasure(
       env[key] = value;
     }
   }
-  // Keep the run hermetic: no network update checks and no config files from
-  // the developer's home directory.
-  env.CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS = 'true';
+  // Не читаем конфиги из домашнего каталога разработчика.
   env.CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY = 'true';
   if (configuration.usageStatistics) {
     // CI and the env var below force usage statistics off. The flag on the

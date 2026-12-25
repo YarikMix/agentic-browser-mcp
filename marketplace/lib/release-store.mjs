@@ -441,7 +441,7 @@ export class ReleaseStore {
     const info = await fs.lstat(file);
     await publicationSibling(this.stateDir, file, info);
     const record = JSON.parse(await fs.readFile(file, 'utf8'));
-    const root = path.join(this.stateDir, 'releases', releaseId);
+    const root = path.join(await fs.realpath(this.stateDir), 'releases', releaseId);
     await directory(root);
     const identity = await fs.lstat(root);
     if (process.getuid && identity.uid !== process.getuid())
@@ -506,7 +506,7 @@ export class ReleaseStore {
       {throw new Error('Plugin and state directories overlap');}
     await this.checkPendingRelease(`${plugin.version}-${plugin.contentHash}`);
     await this.ensureState();
-    const staged = path.join(this.stateDir, '.staging', randomUUID());
+    const staged = path.join(await fs.realpath(this.stateDir), '.staging', randomUUID());
     try {
       await fs.cp(plugin.directory, staged, {
         recursive: true,
@@ -570,7 +570,7 @@ export class ReleaseStore {
     }
     const final = {
       ...record,
-      directory: path.join(this.stateDir, 'releases', record.releaseId),
+      directory: path.join(await fs.realpath(this.stateDir), 'releases', record.releaseId),
     };
     if (await stat(final.directory)) {
       const existing = await this.#executable(record.releaseId);
@@ -652,7 +652,7 @@ export class ReleaseStore {
 
   async #completePublication(intent) {
     const stage = path.join(this.stateDir, '.staging', intent.stage);
-    const final = path.join(this.stateDir, 'releases', intent.releaseId);
+    const final = path.join(await fs.realpath(this.stateDir), 'releases', intent.releaseId);
     const recordFile = path.join(
       this.stateDir, '.records', `${intent.releaseId}.json`,
     );
@@ -861,10 +861,7 @@ export class ReleaseStore {
         {throw new Error('Version already published with different content');}
       versions.add(record.pluginVersion);
       const stored = JSON.parse(await fs.readFile(file, 'utf8'));
-      if (
-        stored.directory !== release &&
-        stored.directory !== path.join(this.stateDir, 'releases', id)
-      )
+      if (stored.directory !== release)
         {throw new Error('Release directory does not match its record');}
       pairs.push({id, file, release, recordInfo, releaseInfo, record});
     }

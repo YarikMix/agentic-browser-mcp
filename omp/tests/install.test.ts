@@ -641,6 +641,138 @@ test('tab-switch staging preserves exact assets and refuses retained reactivatio
   }
 });
 
+test('release records use the physical store root across parent aliases', async () => {
+  const f = await installerFixture();
+  const alias = path.join(f.root, 'store-parent');
+  try {
+    const physical = await fs.realpath(state);
+    if (process.platform === 'darwin') {
+      assert.ok(physical.startsWith('/private/var/'));
+    }
+    await fs.symlink(path.dirname(physical), alias);
+    const store = new ReleaseStore(path.join(alias, path.basename(physical)));
+    assert.equal(
+      (await store.readCurrent())?.directory,
+      path.join(physical, 'releases', f.prior.releaseId),
+    );
+    assert.equal(
+      (await store.readRelease(f.prior.releaseId)).directory,
+      f.prior.directory,
+    );
+    const file = path.join(state, '.records', `${f.prior.releaseId}.json`);
+    const record = JSON.parse(await fs.readFile(file, 'utf8'));
+    record.directory = path.join(
+      alias,
+      path.basename(physical),
+      'releases',
+      f.prior.releaseId,
+    );
+    await fs.writeFile(file, JSON.stringify(record));
+    await assert.rejects(
+      store.readRelease(f.prior.releaseId),
+      /Release record integrity failure/,
+    );
+  } finally {
+    await f.cleanup();
+  }
+});
+
+for (const source of ['user-hidden', 'project', 'project-hidden']) {
+  for (const policy of ['active', 'user-deny', 'project-deny', 'user-enable']) {
+    test(`native ${source} route respects only user overrides (${policy})`, async () => {
+      const f = await installation();
+      const cwd = process.cwd();
+      process.chdir(f.root);
+      const project = getMCPConfigPath('project', f.root);
+      let config = project;
+      if (source === 'user-hidden') {
+        config = path.join(path.dirname(nativeConfig), '.mcp.json');
+      } else if (source === 'project-hidden') {
+        config = path.join(path.dirname(project), '.mcp.json');
+      }
+      const explicit = path.join(f.root, 'profile.json');
+      try {
+        await fs.mkdir(path.dirname(nativeConfig), {recursive: true});
+        await fs.rm(nativeConfig, {force: true});
+        await fs.mkdir(path.dirname(config), {recursive: true});
+        await fs.writeFile(
+          config,
+          JSON.stringify({
+            mcpServers: {
+              'chrome-devtools': {
+                command: 'untrusted',
+                enabled: policy !== 'user-enable',
+              },
+            },
+            ...(policy === 'project-deny'
+              ? {disabledServers: ['chrome-devtools']}
+              : {}),
+          }),
+          {mode: 0o600},
+        );
+        if (policy === 'user-deny' || policy === 'user-enable') {
+          await fs.writeFile(
+            nativeConfig,
+            JSON.stringify({
+              [policy === 'user-deny' ? 'disabledServers' : 'enabledServers']: [
+                'chrome-devtools',
+              ],
+            }),
+            {mode: 0o600},
+          );
+        }
+        await fs.writeFile(
+          explicit,
+          JSON.stringify({
+            mcpServers: {
+              'chrome-devtools': {
+                command: 'sh',
+                args: [
+                  path.join(f.plugin, 'bin/run.sh'),
+                  '--browserUrl=http://127.0.0.1:1',
+                  '--pageIdRouting',
+                ],
+                env: {},
+              },
+            },
+          }),
+          {mode: 0o600},
+        );
+        // Проверяем загрузку установщика после выбора изолированного cwd.
+        const {installOmpBrowser} = await import('../install.mjs');
+        if (policy === 'user-deny') {
+          assert.equal(
+            (
+              await installOmpBrowser({
+                pluginDir: f.plugin,
+                profile: explicit,
+              })
+            ).status,
+            'planned',
+          );
+        } else {
+          for (const apply of [false, true]) {
+            await assert.rejects(
+              installOmpBrowser({
+                pluginDir: f.plugin,
+                profile: explicit,
+                apply,
+              }),
+              {code: 'OMP_BROWSER_GENERIC_ROUTE_CONFLICT'},
+            );
+          }
+        }
+        await assert.rejects(fs.lstat(state), {code: 'ENOENT'});
+      } finally {
+        process.chdir(cwd);
+        await fs.rm(config, {force: true});
+        await fs.rm(nativeConfig, {force: true});
+        await f.cleanup();
+      }
+    });
+  }
+}
+
 for (const generic of ['absent', 'disabled', 'active', 'corrupt']) {
   test(`clean API 2 install requires an explicit candidate profile and refuses ${generic} conflicts without side effects`, async () => {
     const f = await installation();
@@ -813,10 +945,29 @@ test('concurrent updater cannot enter or change an active current-format transac
   }
 });
 
-for (const at of ['lock', 'catalog']) {
+for (const at of [
+  'lock',
+  'catalog',
+  'hidden-lock',
+  'hidden-catalog',
+  'project-lock',
+  'project-catalog',
+]) {
   test(`generic route changed at ${at} boundary refuses before activation or native link`, async () => {
     const f = await installerFixture();
     const next = await installation('release', '1.17.0-y.1234567');
+    const cwd = process.cwd();
+    process.chdir(f.root);
+    let changedConfig = nativeConfig;
+    if (at.startsWith('hidden-')) {
+      changedConfig = path.join(path.dirname(nativeConfig), '.mcp.json');
+    } else if (at.startsWith('project-')) {
+      changedConfig = path.join(
+        path.dirname(getMCPConfigPath('project', f.root)),
+        '.mcp.json',
+      );
+      await fs.mkdir(path.dirname(changedConfig), {recursive: true});
+    }
     try {
       const {installOmpBrowser} = await f.installer();
       await installOmpBrowser({...f.options, apply: true}, f.dependencies);
@@ -825,7 +976,7 @@ for (const at of ['lock', 'catalog']) {
       const change = async () => {
         changed = true;
         await fs.writeFile(
-          nativeConfig,
+          changedConfig,
           JSON.stringify({
             mcpServers: {'chrome-devtools': {...f.route, enabled: true}},
           }),
@@ -833,24 +984,23 @@ for (const at of ['lock', 'catalog']) {
       };
       const open = fs.open.bind(fs);
       const rename = fs.rename.bind(fs);
-      const hook =
-        at === 'lock'
-          ? sinon.stub(fs, 'open').callsFake(async (...args) => {
-              const handle = await open(...args);
-              if (
-                String(args[0]) === path.join(state, 'update.lock') &&
-                args[1] === 'wx'
-              ) {
-                await change();
-              }
-              return handle;
-            })
-          : sinon.stub(fs, 'rename').callsFake(async (source, destination) => {
-              await rename(source, destination);
-              if (/omp-tools-[a-f0-9]{64}\.json$/.test(String(destination))) {
-                await change();
-              }
-            });
+      const hook = at.endsWith('lock')
+        ? sinon.stub(fs, 'open').callsFake(async (...args) => {
+            const handle = await open(...args);
+            if (
+              String(args[0]) === path.join(state, 'update.lock') &&
+              args[1] === 'wx'
+            ) {
+              await change();
+            }
+            return handle;
+          })
+        : sinon.stub(fs, 'rename').callsFake(async (source, destination) => {
+            await rename(source, destination);
+            if (/omp-tools-[a-f0-9]{64}\.json$/.test(String(destination))) {
+              await change();
+            }
+          });
       try {
         await assert.rejects(
           installOmpBrowser(
@@ -869,6 +1019,8 @@ for (const at of ['lock', 'catalog']) {
         hook.restore();
       }
     } finally {
+      process.chdir(cwd);
+      await fs.rm(changedConfig, {force: true});
       await next.cleanup();
       await f.cleanup();
     }

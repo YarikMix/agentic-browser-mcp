@@ -168,9 +168,12 @@ async function pluginState(target, storedProfile) {
   return {link, linked: Boolean(info), registration};
 }
 
-async function genericState(file) {
+async function genericState() {
   try {
-    return await readGenericConfig(file);
+    return await readGenericConfig(
+      getMCPConfigPath('user', process.cwd()),
+      getMCPConfigPath('project', process.cwd()),
+    );
   } catch {
     refuse('OMP_BROWSER_GENERIC_ROUTE_CONFLICT');
   }
@@ -210,8 +213,7 @@ async function preflight(options, store, files) {
       'utf8',
     ),
   );
-  const configPath = getMCPConfigPath('user');
-  const {bytes: configBytes} = await genericState(configPath);
+  const configSources = await genericState();
   const profileBytes = await nativeFile(files.profile, true);
   let storedProfile;
   if (profileBytes) {
@@ -312,8 +314,7 @@ async function preflight(options, store, files) {
     catalog,
     candidate,
     current,
-    configPath,
-    configBytes,
+    configSources,
     profile,
     storedProfile,
     target,
@@ -338,7 +339,7 @@ function samePlan(left, right) {
     'candidate',
     'current',
     'currentNode',
-    'configBytes',
+    'configSources',
     'profileBytes',
     'sourceBytes',
     'profile',
@@ -353,9 +354,9 @@ function samePlan(left, right) {
 }
 
 async function guardPlan(plan, files) {
-  const {bytes} = await genericState(plan.configPath);
+  const sources = await genericState();
   if (
-    !isDeepStrictEqual(bytes, plan.configBytes) ||
+    !isDeepStrictEqual(sources, plan.configSources) ||
     !isDeepStrictEqual(
       await nativeFile(files.profile, true),
       plan.profileBytes,
@@ -524,9 +525,9 @@ export async function installOmpBrowser(options, dependencies = {}) {
     if (!isDeepStrictEqual(plan.storedProfile, plan.profile)) {
       await publishProfile(files.profile, plan.profile);
     }
-    const {bytes: currentConfig} = await genericState(plan.configPath);
+    const currentConfig = await genericState();
     if (
-      !isDeepStrictEqual(currentConfig, plan.configBytes) ||
+      !isDeepStrictEqual(currentConfig, plan.configSources) ||
       !isDeepStrictEqual(
         await pluginState(plan.target, plan.storedProfile),
         plan.plugin,

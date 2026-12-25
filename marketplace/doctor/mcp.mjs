@@ -333,7 +333,6 @@ export async function probeMcp(pluginRoot, cdpAvailable, options = {}) {
         CDM_EXTRA_ARGS: '', CDM_FILESYSTEM_ROOT: directory,
         CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS: '1',
         CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY: '1',
-        CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS: '1',
       },
     });
     closed = new Promise(resolve => child.once('close', resolve));

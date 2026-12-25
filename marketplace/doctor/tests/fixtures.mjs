@@ -136,7 +136,7 @@ const scenario = ${JSON.stringify(scenario)};
 const messages = [];
 const startup = {pid: process.pid, argv: process.argv.slice(2), filesystemRoot: process.env.CDM_FILESYSTEM_ROOT,
   extraArgs: process.env.CDM_EXTRA_ARGS,
-  noConfig: process.env.CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY, noUpdate: process.env.CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS,
+  noConfig: process.env.CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY,
   telemetry: process.env.CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS};
 fs.writeFileSync(root + '/startup.json', JSON.stringify(startup));
 function save() {fs.writeFileSync(root + '/messages.json', JSON.stringify(messages));}
