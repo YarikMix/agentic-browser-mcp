@@ -97,6 +97,13 @@ export function parseLaunchOptions(args, env = {}, timeout) {
       fail();
     }
     if (arrays.has(name)) {
+      if (
+        match[1] !== name &&
+        match[1] !==
+          name.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`)
+      ) {
+        fail();
+      }
       const values = [];
       if (value !== undefined) {
         values.push(value);

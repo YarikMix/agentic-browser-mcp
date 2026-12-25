@@ -193,6 +193,11 @@ Actor и probe изолируют CDM-параметры и opt-in third party �
 argv/extra и между ними: сервер не исполняет их как last-wins. Замените прежнее
 значение, а не добавляйте второе. Boolean-флаги по-прежнему используют последнее
 значение, URL-списки и несколько файловых корней одного источника не схлопываются.
+Для `blockedUrlPattern`, `allowedUrlPattern` и `filesystemRoot` допустимы только
+каноническое camelCase и полностью dashed написание (`blocked-url-pattern`,
+`allowed-url-pattern`, `filesystem-root`). Смешанные имена списков отклоняются
+до записи/запуска: сервер может потерять часть их значений. Смешанные имена
+boolean-категорий остаются допустимыми; исходные args/env не переписываются.
 Явный `--categoryExperimentalThirdParty=true` принимается. Независимая категория
 `--categoryExperimentalWebmcp=true` добавляет `list_webmcp_tools` и
 `execute_webmcp_tool` для обычных инструментов WebMCP. Обе категории выключены

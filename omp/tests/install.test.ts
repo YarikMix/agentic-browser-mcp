@@ -1549,6 +1549,17 @@ for (const mode of [
   });
 }
 
+const noncanonicalArrayOptions = [
+  ['blocked-urlPattern', 'https://one.invalid/*', 'https://two.invalid/*'],
+  ['blockedUrl-pattern', 'https://one.invalid/*', 'https://two.invalid/*'],
+  ['allowed-urlPattern', 'https://one.invalid/*', 'https://two.invalid/*'],
+  ['allowedUrl-pattern', 'https://one.invalid/*', 'https://two.invalid/*'],
+  ['filesystem-Root', '/tmp/one', '/tmp/two'],
+].flatMap(([name, first, second]) => [
+  [`--${name}`, first, second],
+  [`--${name}=${first}`, second],
+]);
+
 for (const viaEnv of [false, true]) {
   test(`removed and managed-only forbidden options refuse before writes (${viaEnv ? 'extra' : 'argv'})`, async () => {
     const f = await installerFixture();
@@ -1572,13 +1583,25 @@ for (const viaEnv of [false, true]) {
         '--config=0',
         '--filesystemRoot=/tmp/conflicting-root',
         '--experimentalScreencastFps=30',
+        ...noncanonicalArrayOptions,
       ]) {
+        const options = Array.isArray(option) ? option : [option];
+        const baseArgs = Array.isArray(option)
+          ? [
+              f.route.args[0],
+              '--browserUrl=http://127.0.0.1:9333',
+              '--pageIdRouting',
+            ]
+          : f.route.args;
         const route = {
           ...f.route,
-          args: [...f.route.args, ...(viaEnv ? [] : [option])],
+          args: [...baseArgs, ...(viaEnv ? [] : options)],
           env: {
             ...f.route.env,
-            CDM_EXTRA_ARGS: `${f.route.env.CDM_EXTRA_ARGS}${viaEnv ? ` ${option}` : ''}`,
+            CDM_FILESYSTEM_ROOT: Array.isArray(option)
+              ? ''
+              : f.route.env.CDM_FILESYSTEM_ROOT,
+            CDM_EXTRA_ARGS: `${f.route.env.CDM_EXTRA_ARGS}${viaEnv ? ` ${options.join(' ')}` : ''}`,
           },
         };
         await fs.writeFile(
@@ -1591,7 +1614,7 @@ for (const viaEnv of [false, true]) {
           await assert.rejects(
             installOmpBrowser({...f.options, apply}, f.dependencies),
             {code: 'OMP_BROWSER_PROFILE_UNSUPPORTED'},
-            option,
+            options.join(' '),
           );
           assert.deepEqual(await snapshot(state), before);
           assert.deepEqual(await fs.readFile(nativeConfig), config);
@@ -1865,6 +1888,10 @@ test('real launcher preserves literal roots and last extra options without an ac
       {args: [], env: {CDM_EXTRA_ARGS: '--screencastFps=30 --screencastFps=1'}},
       {args: [], env: {CDM_EXTRA_ARGS: '--browserUrl=http://127.0.0.1:2'}},
       {args: [], env: {CDM_EXTRA_ARGS: `$(touch ${injection})`}},
+      ...noncanonicalArrayOptions.flatMap(args => [
+        {args, env: {}},
+        {args: [], env: {CDM_EXTRA_ARGS: args.join(' ')}},
+      ]),
     ]) {
       const result = childProcess.spawnSync(
         'sh',
@@ -1924,6 +1951,9 @@ for (const rootSource of ['default', 'environment']) {
           "    sourceMaps: {type: 'boolean', default: true},",
           "    idleTimeout: {type: 'string'}, screencastFps: {type: 'number'},",
           "    allowedUrlPattern: {type: 'array', string: true},",
+          "    blockedUrlPattern: {type: 'array', string: true},",
+          "    categoryExperimentalThirdParty: {type: 'boolean'},",
+          "    categoryExperimentalWebmcp: {type: 'boolean'},",
           '  })',
           '  .exitProcess(false).fail(false).parseSync();',
           'console.log(JSON.stringify(options));',
@@ -1933,6 +1963,78 @@ for (const rootSource of ['default', 'environment']) {
         rootSource === 'environment'
           ? path.join(f.root, 'explicit files')
           : path.join(f.root, `omp-browser-${process.getuid?.()}`);
+      for (const [name, spellings, values] of [
+        [
+          'blockedUrlPattern',
+          ['blockedUrlPattern', 'blocked-url-pattern'],
+          ['https://one.invalid/*', 'https://two.invalid/*'],
+        ],
+        [
+          'allowedUrlPattern',
+          ['allowedUrlPattern', 'allowed-url-pattern'],
+          ['https://one.invalid/*', 'https://two.invalid/*'],
+        ],
+        [
+          'filesystemRoot',
+          ['filesystemRoot', 'filesystem-root'],
+          ['/tmp/one', '/tmp/two'],
+        ],
+      ] as const) {
+        if (name === 'filesystemRoot' && rootSource === 'environment') {
+          continue;
+        }
+        for (const spelling of spellings) {
+          for (const equals of [false, true]) {
+            for (const source of ['argv', 'extra']) {
+              const options = equals
+                ? [`--${spelling}=${values[0]}`, values[1]]
+                : [`--${spelling}`, ...values];
+              const args = [
+                '--browserUrl=http://127.0.0.1:1',
+                '--pageIdRouting',
+                ...(source === 'argv' ? options : []),
+              ];
+              const env = {
+                CDM_EXTRA_ARGS: [
+                  ...(source === 'extra' ? options : []),
+                  '--category-experimentalThirdParty=false',
+                  '--category-experimentalWebmcp=true',
+                ].join(' '),
+                CDM_FILESYSTEM_ROOT: rootSource === 'environment' ? root : '',
+              };
+              assert.deepEqual(validateLaunchOptions(args, env, 0), {
+                args,
+                env,
+                timeout: 0,
+              });
+              const result = childProcess.spawnSync(
+                'sh',
+                [path.join(f.plugin, 'bin/run.sh'), ...args],
+                {
+                  env: {
+                    PATH: process.env.PATH,
+                    HOME: f.root,
+                    TMPDIR: f.root,
+                    ...env,
+                  },
+                  encoding: 'utf8',
+                  timeout: 5000,
+                },
+              );
+              assert.equal(result.status, 0, result.stderr);
+              const parsed = JSON.parse(result.stdout);
+              assert.deepEqual(Reflect.get(parsed, name), values);
+              assert.deepEqual(
+                parsed.filesystemRoot,
+                name === 'filesystemRoot' ? values : [root],
+              );
+              assert.deepEqual(parsed._, []);
+              assert.equal(parsed.categoryExperimentalThirdParty, false);
+              assert.equal(parsed.categoryExperimentalWebmcp, true);
+            }
+          }
+        }
+      }
       for (const entry of [
         {name: 'javascriptEvaluation', extra: 'false', value: false},
         {name: 'bringPagesToFront', extra: 'false', value: false},

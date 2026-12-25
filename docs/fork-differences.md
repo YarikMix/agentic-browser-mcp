@@ -417,6 +417,9 @@ config discovery и наследование посторонних CDM/third-pa
 Повтор скалярных browserUrl/idleTimeout/screencastFps внутри argv/extra или между
 ними отвергается до записи/старта: server coercion не поддерживает last-wins для
 этих значений. Boolean-флаги сохраняют last-wins, повторяемые URL/FS-списки — все значения.
+URL/FS-списки принимают только канонические camelCase и полностью dashed имена;
+смешанные написания отклоняются до записи/старта, чтобы сервер не терял значения.
+Смешанные имена boolean-категорий по-прежнему поддерживаются.
 Пакет дополнен `omp/launch-options.mjs`, browserApi остаётся 1.
 GN runtime data включает общий модуль; внешние compact codec edges удалены.
 Проверки: [до записи и реальный launcher](../omp/tests/install.test.ts),
