@@ -21,7 +21,6 @@ const booleans = new Set([
   'sourceMaps',
   'experimentalVision',
   'experimentalStructuredContent',
-  'memoryDebugging',
 ]);
 const arrays = new Set([
   'filesystemRoot',
@@ -213,7 +212,7 @@ export async function launchServer([server, ...args]) {
     process.stderr.write('BROWSER_PROFILE_UNSUPPORTED\n');
     process.exit(1);
   }
-  const argv = [...args];
+  const argv = [process.argv[0], server];
   const root = env.CDM_FILESYSTEM_ROOT;
   if (root) {
     argv.push('--filesystemRoot', root);
@@ -226,9 +225,9 @@ export async function launchServer([server, ...args]) {
       ),
     );
   }
-  // Extra остаётся последним, как в проверенном профиле; shell его не исполняет.
-  argv.push(...parsed.argv.slice(args.length));
+  // Не разрываем опцию и её значение на границе argv/extra файловым default.
+  argv.push(...parsed.argv);
   Object.assign(process.env, launchEnvironment(env));
-  process.argv = [process.argv[0], server, ...argv];
+  process.argv = argv;
   await import(pathToFileURL(server).href);
 }

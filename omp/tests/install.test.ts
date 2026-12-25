@@ -799,6 +799,7 @@ test('release packager rejects bad versions and missing or duplicate source stam
     for (const name of [
       'extension.mjs',
       'session-pool.mjs',
+      'launch-options.mjs',
       'catalog.mjs',
       'scenario.mjs',
       'package.json',
@@ -1560,6 +1561,11 @@ for (const viaEnv of [false, true]) {
         '--experimentalToonFormat=false',
         '--experimentalDataFormat=gcf',
         '--experimentalMemory=false',
+        '--memoryDebugging',
+        '--memoryDebugging=true',
+        '--memoryDebugging=false',
+        '--memory-debugging=false',
+        '--no-memory-debugging',
         '--config=false',
         '--tabOwnershipDir=0',
         '--tabOwnershipDir=false',
@@ -1613,7 +1619,6 @@ test('managed validation preserves canonical fps, dashed restrictions, zero time
     '--screencastFps=30',
     '--filesystemRoot=/tmp/third',
     '/tmp/fourth',
-    '--memoryDebugging=false',
     '--category-experimentalWebmcp=false',
     '--category-experimentalThirdParty=true',
   ];
@@ -1780,7 +1785,8 @@ test('real launcher preserves literal roots and last extra options without an ac
       {
         args: [],
         env: {CDM_FILESYSTEM_ROOT: root},
-        roots: ['--filesystemRoot', root],
+        prefix: ['--filesystemRoot', root],
+        roots: [],
       },
       {
         args: [],
@@ -1806,15 +1812,17 @@ test('real launcher preserves literal roots and last extra options without an ac
       {
         args: [],
         env: {},
-        roots: [
+        prefix: [
           '--filesystemRoot',
           path.join(f.root, `omp-browser-${process.getuid?.()}`),
         ],
+        roots: [],
       },
       {
         args: [],
         env: {CDM_FILESYSTEM_ROOT: '/tmp/literal $HOME * --config=false'},
-        roots: ['--filesystemRoot', '/tmp/literal $HOME * --config=false'],
+        prefix: ['--filesystemRoot', '/tmp/literal $HOME * --config=false'],
+        roots: [],
       },
     ]) {
       const result = childProcess.spawnSync(
@@ -1834,7 +1842,7 @@ test('real launcher preserves literal roots and last extra options without an ac
       );
       assert.equal(result.status, 0, result.stderr);
       assert.deepEqual(JSON.parse(result.stdout), {
-        args: [...base, ...entry.roots],
+        args: [...(entry.prefix ?? []), ...base, ...entry.roots],
         discovery: '1',
       });
     }
@@ -1849,6 +1857,8 @@ test('real launcher preserves literal roots and last extra options without an ac
       },
       {args: [], env: {CDM_EXTRA_ARGS: '--workspace=/tmp/old'}},
       {args: ['--allowUnrestrictedPaths=false'], env: {}},
+      {args: ['--memoryDebugging=true'], env: {}},
+      {args: [], env: {CDM_EXTRA_ARGS: '--memory-debugging=false'}},
       {args: [], env: {CDM_EXTRA_ARGS: '--tabOwnershipDir=0'}},
       {args: ['--config=false'], env: {}},
       {args: ['--idleTimeout=30m', '--idleTimeout=1s'], env: {}},
@@ -1883,6 +1893,103 @@ test('real launcher preserves literal roots and last extra options without an ac
     await f.cleanup();
   }
 });
+
+for (const rootSource of ['default', 'environment']) {
+  test(`real launcher preserves split restrictions with ${rootSource} root`, async () => {
+    const f = await installation('release', undefined, 'out/Default/gen/src');
+    try {
+      await fs.cp(
+        path.join(workspace, 'plugins/chrome-devtools/bin/run.sh'),
+        path.join(f.plugin, 'bin/run.sh'),
+      );
+      await fs.writeFile(
+        path.join(
+          f.plugin,
+          'server/out/Default/gen/src/bin/chrome-devtools-mcp.js',
+        ),
+        [
+          `import yargs from ${JSON.stringify(pathToFileURL(path.join(workspace, 'node_modules/yargs/index.mjs')).href)};`,
+          'const options = yargs(process.argv.slice(2))',
+          "  .parserConfiguration({'strip-aliased': true, 'strip-dashed': true, 'dot-notation': false})",
+          '  .options({',
+          "    browserUrl: {type: 'string'}, pageIdRouting: {type: 'boolean'},",
+          "    filesystemRoot: {type: 'array', string: true},",
+          "    javascriptEvaluation: {type: 'boolean', default: true},",
+          "    bringPagesToFront: {type: 'boolean', default: true},",
+          "    performanceCrux: {type: 'boolean', default: true},",
+          "    usageStatistics: {type: 'boolean', default: true},",
+          "    fileNavigations: {type: 'boolean', default: true},",
+          "    experimentalStructuredContent: {type: 'boolean', default: false},",
+          "    devtoolsComments: {type: 'boolean', default: true},",
+          "    sourceMaps: {type: 'boolean', default: true},",
+          "    idleTimeout: {type: 'string'}, screencastFps: {type: 'number'},",
+          "    allowedUrlPattern: {type: 'array', string: true},",
+          '  })',
+          '  .exitProcess(false).fail(false).parseSync();',
+          'console.log(JSON.stringify(options));',
+        ].join('\n'),
+      );
+      const root =
+        rootSource === 'environment'
+          ? path.join(f.root, 'explicit files')
+          : path.join(f.root, `omp-browser-${process.getuid?.()}`);
+      for (const entry of [
+        {name: 'javascriptEvaluation', extra: 'false', value: false},
+        {name: 'bringPagesToFront', extra: 'false', value: false},
+        {name: 'performanceCrux', extra: 'false', value: false},
+        {name: 'usageStatistics', extra: 'false', value: false},
+        {name: 'fileNavigations', extra: 'false', value: false},
+        {name: 'experimentalStructuredContent', extra: 'false', value: false},
+        {name: 'devtoolsComments', extra: 'false', value: false},
+        {name: 'sourceMaps', extra: 'false', value: false},
+        {
+          name: 'browserUrl',
+          extra: 'http://127.0.0.1:1',
+          value: 'http://127.0.0.1:1',
+        },
+        {name: 'idleTimeout', extra: '30m', value: '30m'},
+        {name: 'screencastFps', extra: '30', value: 30},
+        {
+          name: 'allowedUrlPattern',
+          extra: 'https://example.test/* https://other.test/*',
+          value: ['https://example.test/*', 'https://other.test/*'],
+        },
+      ]) {
+        const args = ['--pageIdRouting'];
+        if (entry.name !== 'browserUrl') {
+          args.push('--browserUrl=http://127.0.0.1:1');
+        }
+        args.push(`--${entry.name}`);
+        const env = {
+          CDM_EXTRA_ARGS: entry.extra,
+          CDM_FILESYSTEM_ROOT: rootSource === 'environment' ? root : '',
+        };
+        validateLaunchOptions(args, env);
+        const result = childProcess.spawnSync(
+          'sh',
+          [path.join(f.plugin, 'bin/run.sh'), ...args],
+          {
+            env: {PATH: process.env.PATH, HOME: f.root, TMPDIR: f.root, ...env},
+            encoding: 'utf8',
+            timeout: 5000,
+          },
+        );
+        assert.equal(result.status, 0, result.stderr);
+        const parsed = JSON.parse(result.stdout);
+        assert.deepEqual(
+          Reflect.get(parsed, entry.name),
+          entry.value,
+          entry.name,
+        );
+        assert.deepEqual(parsed.filesystemRoot, [root], entry.name);
+        assert.equal(parsed.pageIdRouting, true);
+        assert.deepEqual(parsed._, []);
+      }
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
 
 for (const [args, extra, structured, background, added] of [
   [[], '', true, false, true],
@@ -2936,7 +3043,6 @@ for (const viaEnv of [false, true]) {
         '--devtoolsComments=false',
         '--idleTimeout=30m',
         '--screencastFps=30',
-        '--memoryDebugging=false',
       ];
       if (viaEnv) {
         f.route.env.CDM_EXTRA_ARGS += ` ${controls.join(' ')}`;

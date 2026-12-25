@@ -176,7 +176,9 @@ Optional native `timeout` — целое неотрицательное безо
 `CDM_EXTRA_ARGS` сохраняют буквальное значение и порядок: extra применяется
 последним, без shell expansion, eval, кавычек или glob. Разделители extra —
 пробельные символы, включая Unicode; путь с пробелом задаётся отдельным значением
-argv или целиком через `CDM_FILESYSTEM_ROOT`. Корни задаются одним источником:
+argv или целиком через `CDM_FILESYSTEM_ROOT`. Default или env-root вставляется
+перед непрерывным потоком args+extra, не разрывая опцию и её значение между
+источниками. Корни задаются одним источником:
 argv, extra или `CDM_FILESYSTEM_ROOT`; смешение источников отвергается, а несколько
 корней из одного источника сохраняются. Только при отсутствии явных корней launcher
 добавляет `${TMPDIR:-/tmp}/omp-browser-<uid>`. `--filesystemRoot` и серверное
@@ -184,7 +186,9 @@ argv, extra или `CDM_FILESYSTEM_ROOT`; смешение источников 
 Actor и probe изолируют CDM-параметры и opt-in third party от ambient env и выставляют
 `CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY=1`; посторонний config не меняет профиль.
 Положительный канонический целый `--screencastFps=30` поддерживается, старый alias — нет.
-`--memoryDebugging` — единственное имя memory-флага, помимо серверного dashed написания.
+`--memoryDebugging` и серверное dashed написание остаются только у внутреннего
+сервера; managed профиль их не принимает даже с `false`. Удалённый alias
+`--experimentalMemory` не поддерживается. Новых memory-возможностей в OMP нет.
 Повторы скалярных `browserUrl`, `idleTimeout` и `screencastFps` запрещены внутри
 argv/extra и между ними: сервер не исполняет их как last-wins. Замените прежнее
 значение, а не добавляйте второе. Boolean-флаги по-прежнему используют последнее

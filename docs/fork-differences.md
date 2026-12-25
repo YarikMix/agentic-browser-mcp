@@ -404,8 +404,12 @@ Managed запуск разбирает args и буквальный `CDM_EXTRA_
 structured отказывает до мутации. WebMCP и third party остаются независимыми opt-in.
 Корни задаёт только один источник: argv, extra либо `CDM_FILESYSTEM_ROOT`;
 несколько корней одного источника сохраняются, пути argv/env могут содержать пробелы.
-Временный корень добавляется только без явных. Удалены workspace, unrestricted bypass,
+Временный корень добавляется только без явных; default/env-root предшествует
+непрерывному потоку args+extra, не разрывая split-value.
+Удалены workspace, unrestricted bypass,
 TOON/data-format и memory aliases, короткие -u/-w/-e и старые подсказки.
+Канонический memoryDebugging сохраняется у внутреннего сервера, но не допускается
+в managed профиле даже с false: прежний набор возможностей OMP не расширяется.
 Managed профиль отказывает `--config`/`--tabOwnershipDir` даже с false/0;
 внутренний сервер по-прежнему принимает явный config. Actor и probe отключают
 config discovery и наследование посторонних CDM/third-party настроек.

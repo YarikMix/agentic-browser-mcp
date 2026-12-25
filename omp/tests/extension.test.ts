@@ -49,6 +49,7 @@ async function nativePluginFixture() {
   for (const name of [
     'extension.mjs',
     'session-pool.mjs',
+    'launch-options.mjs',
     'catalog.mjs',
     'scenario.mjs',
   ]) {
