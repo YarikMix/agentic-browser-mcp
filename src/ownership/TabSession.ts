@@ -98,12 +98,6 @@ export class TabSession {
     return result;
   }
 
-  #info(includeResumeToken = false): SessionInfo {
-    return includeResumeToken
-      ? {sessionId: this.#sessionId, resumeToken: this.#token}
-      : {sessionId: this.#sessionId};
-  }
-
   async #activate(): Promise<void> {
     if (this.#lease) {
       return;
@@ -123,10 +117,10 @@ export class TabSession {
     }
   }
 
-  info(includeResumeToken = false): Promise<SessionInfo> {
+  info(): Promise<SessionInfo> {
     return this.#run(async () => {
       await this.#activate();
-      return this.#info(includeResumeToken);
+      return {sessionId: this.#sessionId};
     });
   }
 
@@ -151,8 +145,7 @@ export class TabSession {
       if (!targetReleased) {
         throw ownershipStoreError();
       }
-      // A failed release may already have removed the lock. Only a new atomic
-      // acquire can prove that this object still controls its previous session.
+      // Только новый атомарный захват подтверждает владение после ошибки release.
       this.#lease = await this.#store.locks.tryAcquire(
         `session:${previous.record.sessionId}`,
       );
@@ -163,8 +156,7 @@ export class TabSession {
     }
   }
 
-  // Scopes may nest: adapter locked variants run inside withTabLock's scope.
-  // Counting operations prevents identity changes without serializing tabs.
+  // Счётчик вложенных операций запрещает смену identity без сериализации вкладок.
   async withActiveSession<T>(action: () => Promise<T>): Promise<T> {
     if (this.#closed || this.#identityChanges > 0) {
       throw new OwnershipError(
@@ -187,25 +179,7 @@ export class TabSession {
     }
   }
 
-  resume(token: string): Promise<SessionInfo> {
-    if (this.#operations > 0 || this.#identityChanges > 0) {
-      return Promise.reject(
-        new OwnershipError(
-          'OWNERSHIP_BUSY',
-          'Session has unfinished operations.',
-        ),
-      );
-    }
-    this.#identityChanges++;
-    return this.#run(() => this.#resume(token)).finally(() => {
-      this.#identityChanges--;
-    });
-  }
-
-  async #resume(
-    token: string,
-    expectedSessionId?: string,
-  ): Promise<SessionInfo> {
+  async #resume(token: string, expectedSessionId: string): Promise<void> {
     if (this.#used) {
       throw new OwnershipError('SESSION_ALREADY_USED');
     }
@@ -214,17 +188,13 @@ export class TabSession {
     }
     const tokenHash = ownershipHash(token);
     const target = await this.#store.readSession(tokenHash);
-    if (
-      !target ||
-      (expectedSessionId !== undefined &&
-        target.sessionId !== expectedSessionId)
-    ) {
+    if (!target || target.sessionId !== expectedSessionId) {
       throw new OwnershipError('SESSION_RESUME_INVALID');
     }
     if (target.sessionId === this.#sessionId && this.#lease) {
-      return this.#info();
+      return;
     }
-    // Do not wait while holding another session's lease during a transition.
+    // Переход не ждёт чужую lease, удерживая текущую.
     const lease = await this.#store.locks.tryAcquire(
       `session:${target.sessionId}`,
     );
@@ -237,8 +207,7 @@ export class TabSession {
       if (
         !current ||
         current.sessionId !== target.sessionId ||
-        (expectedSessionId !== undefined &&
-          current.sessionId !== expectedSessionId)
+        current.sessionId !== expectedSessionId
       ) {
         throw new OwnershipError('SESSION_RESUME_INVALID');
       }
@@ -268,7 +237,6 @@ export class TabSession {
       this.#token = token;
       this.#temporary = false;
       this.#lease = lease;
-      return this.#info();
     } catch (error: unknown) {
       let failure = error;
       let targetReleased = false;
@@ -319,7 +287,7 @@ export class TabSession {
         let status: SessionBootstrapResult['status'] = 'existing';
         if (loaded.status === 'missing') {
           await this.#activate();
-          // Publication may succeed before its acknowledgement fails.
+          // Публикация может завершиться до ошибки подтверждения.
           this.#clientKey = key;
           this.#temporary = false;
           try {

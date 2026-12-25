@@ -130,7 +130,7 @@ describe('TabOwnershipContext', () => {
         await entered.promise;
         const effect = sinon.stub().resolves(42);
         second = f.adapter.withOwnedPair('a', 'b', effect);
-        await f.adapter.sessionInfo(false);
+        await f.adapter.sessionInfo();
         sinon.assert.notCalled(effect);
         release.resolve();
         await rejected;
@@ -365,10 +365,7 @@ describe('TabOwnershipContext', () => {
       state: 'owned',
       sessionId: f.session.sessionId,
     });
-    assert.deepEqual(
-      await second.sessionInfo(false),
-      await f.adapter.sessionInfo(false),
-    );
+    assert.deepEqual(await second.sessionInfo(), await f.adapter.sessionInfo());
     sinon.assert.notCalled(rollback);
   });
 
@@ -411,7 +408,7 @@ describe('TabOwnershipContext', () => {
 
   it('does not roll back when the target lock is unavailable', async () => {
     await using f = await fixture();
-    await f.adapter.sessionInfo(false);
+    await f.adapter.sessionInfo();
     sinon
       .stub(f.store.locks, 'acquire')
       .rejects(new OwnershipError('OWNERSHIP_BUSY'));
@@ -457,7 +454,7 @@ describe('TabOwnershipContext', () => {
     const action = sinon.stub().resolves();
     const waiting = second.withCloseGate(action);
     try {
-      await second.sessionInfo(false);
+      await second.sessionInfo();
       sinon.assert.notCalled(action);
       release.resolve();
       await Promise.all([first, waiting]);

@@ -756,16 +756,16 @@ describe('network overrides independent MCP processes', () => {
         await withOverrideBrowser(
           server.getRoute('/c'),
           async ({browser, control, a, b, disconnectA, createClient}) => {
+            const bootstrap = {
+              action: 'bootstrap',
+              client: 'omp',
+              conversationId: 'fixture-pending-transfer',
+            };
+            await a.call('tab_session', bootstrap);
             const aId = await a.newPage(server.getRoute('/a'));
             const page = await pageAt(
               await browser.pages(),
               server.getRoute('/a'),
-            );
-            const info = zod.object({resumeToken: zod.string()}).parse(
-              await a.override('tab_session', {
-                action: 'info',
-                includeResumeToken: true,
-              }),
             );
             await a.override('add_network_override', {
               pageId: aId,
@@ -794,10 +794,7 @@ describe('network overrides independent MCP processes', () => {
             if (resume) {
               await a.client.close();
               current = await createClient();
-              await current.call('tab_session', {
-                action: 'resume',
-                resumeToken: info.resumeToken,
-              });
+              await current.call('tab_session', bootstrap);
             } else {
               disconnectA();
               await until(async () => {

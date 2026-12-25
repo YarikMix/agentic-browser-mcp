@@ -47,10 +47,7 @@ const resultSchema = zod.looseObject({
     })
     .optional(),
 });
-const sessionSchema = zod.object({
-  sessionId: zod.string(),
-  resumeToken: zod.string().optional(),
-});
+const sessionSchema = zod.object({sessionId: zod.string()}).strict();
 const offerSchema = zod.object({transferToken: zod.string()});
 
 async function call(
@@ -485,15 +482,15 @@ describe('session tab ownership across independent MCP clients', () => {
       await humanTab.bringToFront();
       const humanId = await targetId(humanTab);
       const a = await startClient(true);
+      const bootstrapA = {
+        action: 'bootstrap',
+        client: 'omp',
+        conversationId: 'fixture-owner-a',
+      };
+      success(await call(a, 'tab_session', bootstrapA));
       const sessionA = sessionSchema.parse(
-        message(
-          await call(a, 'tab_session', {
-            action: 'info',
-            includeResumeToken: true,
-          }),
-        ),
+        message(await call(a, 'tab_session', {action: 'info'})),
       );
-      assert.ok(sessionA.resumeToken);
       const schemas = (await a.client.listTools()).tools;
       const newSchema = schemas.find(tool => tool.name === 'new_page');
       const selectSchema = schemas.find(tool => tool.name === 'select_page');
@@ -514,11 +511,17 @@ describe('session tab ownership across independent MCP clients', () => {
       await disposableTab.close();
       const b = await startClient();
       assert.notEqual(a.pid, b.pid);
+      success(
+        await call(b, 'tab_session', {
+          action: 'bootstrap',
+          client: 'omp',
+          conversationId: 'fixture-owner-b',
+        }),
+      );
       const sessionB = sessionSchema.parse(
         message(await call(b, 'tab_session', {action: 'info'})),
       );
       assert.notEqual(sessionA.sessionId, sessionB.sessionId);
-      assert.equal(sessionB.resumeToken, undefined);
       const tabB = await createPage(b);
       assert.equal(tabA.id, tabB.id);
       assert.notEqual(tabA.targetId, tabB.targetId);
@@ -553,27 +556,23 @@ describe('session tab ownership across independent MCP clients', () => {
       );
 
       const duplicate = await startClient();
-      error(
-        await call(duplicate, 'tab_session', {
-          action: 'resume',
-          resumeToken: 'invalid-token',
-        }),
-        'SESSION_RESUME_INVALID',
+      const duplicateInfo = message(
+        await call(duplicate, 'tab_session', {action: 'info'}),
       );
-      error(
-        await call(duplicate, 'tab_session', {
-          action: 'resume',
-          resumeToken: sessionA.sessionId,
-        }),
-        'SESSION_RESUME_INVALID',
-      );
-      error(
-        await call(duplicate, 'tab_session', {
-          action: 'resume',
-          resumeToken: sessionA.resumeToken,
-        }),
-        'SESSION_IN_USE',
-      );
+      for (const params of [
+        {action: 'resume', resumeToken: 'REJECTED_MANUAL_SECRET'},
+        {action: 'info', includeResumeToken: true},
+        {action: 'info', includeResumeToken: false},
+      ]) {
+        const rejected = await call(duplicate, 'tab_session', params);
+        assert.equal(rejected.isError, true);
+        assert.doesNotMatch(JSON.stringify(rejected), /REJECTED_MANUAL_SECRET/);
+        assert.deepEqual(
+          message(await call(duplicate, 'tab_session', {action: 'info'})),
+          duplicateInfo,
+        );
+      }
+      error(await call(duplicate, 'tab_session', bootstrapA), 'SESSION_IN_USE');
       await duplicate.close();
 
       const roundtrip = {
@@ -618,14 +617,10 @@ describe('session tab ownership across independent MCP clients', () => {
         await call(a2, 'close_page', {pageId: beforeResume.id}),
         'TAB_OWNED_BY_OTHER',
       );
-      const resumed = sessionSchema.parse(
-        message(
-          await call(a2, 'tab_session', {
-            action: 'resume',
-            resumeToken: sessionA.resumeToken,
-          }),
-        ),
-      );
+      const resumed = zod
+        .object({status: zod.literal('resumed'), sessionId: zod.string()})
+        .strict()
+        .parse(message(await call(a2, 'tab_session', bootstrapA)));
       assert.equal(resumed.sessionId, sessionA.sessionId);
       const afterResume = findPage(await pages(a2), tabA.targetId);
       assert.equal(afterResume.ownership.state, 'self');
@@ -668,7 +663,7 @@ describe('session tab ownership across independent MCP clients', () => {
         'TRANSFER_INVALID',
       );
       const listing = JSON.stringify(await call(b, 'list_pages'));
-      for (const secret of [sessionA.resumeToken, offer.transferToken]) {
+      for (const secret of [offer.transferToken, 'REJECTED_MANUAL_SECRET']) {
         assert.equal(listing.includes(secret), false);
         assert.equal(
           (a.stderr() + a2.stderr() + b.stderr() + duplicate.stderr()).includes(
@@ -856,17 +851,17 @@ describe('session tab ownership across independent MCP clients', () => {
 
   it('does not reuse ownership when Chrome restarts on the same host and port', async () => {
     await withOwnershipBrowser(
-      async ({browser, endpoint, ownershipDir, startClient}) => {
+      async ({browser, endpoint, ownershipDir, startClient, stateDir}) => {
         const a = await startClient();
+        const bootstrap = {
+          action: 'bootstrap',
+          client: 'omp',
+          conversationId: 'fixture-browser-restart',
+        };
+        success(await call(a, 'tab_session', bootstrap));
         const info = sessionSchema.parse(
-          message(
-            await call(a, 'tab_session', {
-              action: 'info',
-              includeResumeToken: true,
-            }),
-          ),
+          message(await call(a, 'tab_session', {action: 'info'})),
         );
-        assert.ok(info.resumeToken);
         const oldTab = await createPage(a);
         const oldUrl = new URL(endpoint);
         await a.close();
@@ -879,14 +874,14 @@ describe('session tab ownership across independent MCP clients', () => {
             await fresh.humanTab.goto(sharedUrl);
             const a2 = await fresh.startClient();
             assert.equal(
-              sessionSchema.parse(
-                message(
-                  await call(a2, 'tab_session', {
-                    action: 'resume',
-                    resumeToken: info.resumeToken,
-                  }),
-                ),
-              ).sessionId,
+              zod
+                .object({
+                  sessionId: zod.string(),
+                  status: zod.literal('resumed'),
+                })
+                .strict()
+                .parse(message(await call(a2, 'tab_session', bootstrap)))
+                .sessionId,
               info.sessionId,
             );
             const visible = await pages(a2);
@@ -904,7 +899,7 @@ describe('session tab ownership across independent MCP clients', () => {
             );
             assert.equal(fresh.humanTab.isClosed(), false);
           },
-          {ownershipDir, port: Number(oldUrl.port)},
+          {ownershipDir, stateDir, port: Number(oldUrl.port)},
         );
       },
     );

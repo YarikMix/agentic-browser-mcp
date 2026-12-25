@@ -26,7 +26,10 @@ Registry ID, cwd и унаследованный env не используютс
 серверный `tab_session {action:"bootstrap",client:"omp",conversationId:…}`;
 ответ содержит только `status: created|existing|resumed` и `sessionId`.
 Credentials остаются в private state. Модель не читает ID/state/token и не
-выполняет helper/bootstrap/resume. Её schema tab_session допускает только info.
+выполняет helper/bootstrap/resume. Её schema tab_session допускает только info
+без токена. Сервер принимает только info или bootstrap с `client:"omp"` и
+`conversationId`; action resume и поля resumeToken/includeResumeToken запрещены,
+даже includeResumeToken=false. Отказ происходит до изменения сессии.
 Factory читает проверенный release/profile-bound локальный индекс без процессов.
 Каждый actor сверяет версию и живой tools/list до browser calls; diagnostic
 get_server_version работает без Chrome и без создания ownership identity.
@@ -235,7 +238,9 @@ manage_page_ownership {"pageId":3,"action":"cancel"}
 и close аннулируют его. Повторный accept, истёкший/заменённый токен, другой target
 или browser и передача себе возвращают `TRANSFER_INVALID`. В реестре сохраняются
 только хеши токенов; обычные списки, ошибки, debug-логи tools и telemetry
-токенов не содержат. Явные ответы info/offer содержат секреты — их не публикуйте.
+токенов не содержат. Только явный ответ offer содержит секрет передачи — его
+не публикуйте. transferToken не восстанавливает сессию и принимается только
+действием accept для предложенной вкладки.
 
 ## Отказы и границы
 
@@ -279,7 +284,7 @@ resume прежней сессии. Восстановленные Chrome вкл
 координируются этим протоколом.
 Browser context и isolatedContext сами по себе не дают прав на все вкладки.
 
-## Store и ручное восстановление
+## Store и восстановление блокировок
 
 По умолчанию store расположен в `~/.cache/chrome-devtools-mcp/tab-ownership/v1/`.
 Нерелоадный `--tabOwnershipDir <absolute-path>` задают при запуске: все
@@ -311,9 +316,10 @@ identity: перезапуск не даёт основания автомати
 процессы, проверить нужные browserId/targetId и живые вкладки, сделать резервную
 копию store и удалить только проверенные устаревшие записи/namespace или аварийный
 lock/gate. Пути хешированы: сопоставлять их нужно с JSON metadata, не угадывать по
-именам. Без подтверждения смерти Chrome namespace не удалять. При потере токена
-снятие конкретной записи допускается только после этой остановки и проверки;
-инструмента принудительного присвоения нет.
+именам. Без подтверждения смерти Chrome namespace не удалять. При потере
+приватного состояния OMP снятие конкретной записи допускается только после
+этой остановки и проверки; ручной выдачи токена, resume или инструмента
+принудительного присвоения нет.
 
 ## Контракт guarded-операций
 

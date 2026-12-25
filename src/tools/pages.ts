@@ -54,18 +54,12 @@ export const listPages: ToolFactory = defineTool((args: ParsedArguments) => {
 
 const tabSessionSchema = {
   action: zod
-    .enum(['info', 'resume', 'bootstrap'])
-    .describe('Inspect, resume or bootstrap the logical tab session.'),
-  resumeToken: zod
-    .string()
-    .optional()
-    .describe('Secret token required for resume.'),
-  includeResumeToken: zod
-    .boolean()
-    .optional()
-    .describe('Include the secret resume token in an info response.'),
+    .enum(['info', 'bootstrap'])
+    .describe(
+      'Inspect the logical tab session or bootstrap it for the OMP host.',
+    ),
   client: zod
-    .string()
+    .literal('omp')
     .optional()
     .describe('Client namespace for host bootstrap.'),
   conversationId: zod
@@ -77,22 +71,19 @@ const tabSessionSchema = {
 export const tabSession: BrowserlessToolFactory = defineBrowserlessTool(() => ({
   name: 'tab_session',
   description:
-    'Inspect the current tab session, resume with its secret token, or bootstrap using an invoking host identity without returning credentials.',
+    'Inspect the current tab session or bootstrap it using the invoking OMP host identity without returning credentials.',
   annotations: {category: ToolCategory.NAVIGATION, readOnlyHint: false},
   schema: tabSessionSchema,
   blockedByDialog: false,
   concurrency: 'exclusive',
   verifyFilesSchema: {},
   handler: async (request, response, context) => {
-    const {action, resumeToken, includeResumeToken, client, conversationId} =
-      parseToolParams(tabSessionSchema, request.params);
+    const {action, client, conversationId} = parseToolParams(
+      tabSessionSchema,
+      request.params,
+    );
     if (action === 'bootstrap') {
-      if (
-        client === undefined ||
-        conversationId === undefined ||
-        resumeToken !== undefined ||
-        includeResumeToken !== undefined
-      ) {
+      if (client === undefined || conversationId === undefined) {
         throw new Error('Bootstrap requires client and conversationId only.');
       }
       response.appendResponseLine(
@@ -105,24 +96,8 @@ export const tabSession: BrowserlessToolFactory = defineBrowserlessTool(() => ({
     if (client !== undefined || conversationId !== undefined) {
       throw new Error('Only bootstrap accepts a client conversation identity.');
     }
-    if (action === 'info') {
-      if (resumeToken !== undefined) {
-        throw new Error('Session info does not accept a resume token.');
-      }
-      response.appendResponseLine(
-        JSON.stringify(
-          await context.getTabSessionInfo(includeResumeToken === true),
-        ),
-      );
-      return;
-    }
-    if (!resumeToken?.trim() || includeResumeToken === true) {
-      throw new Error(
-        'Resume requires a nonempty resume token and does not accept includeResumeToken=true.',
-      );
-    }
     response.appendResponseLine(
-      JSON.stringify(await context.resumeTabSession(resumeToken)),
+      JSON.stringify(await context.getTabSessionInfo()),
     );
   },
 }));

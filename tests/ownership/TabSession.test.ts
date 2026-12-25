@@ -35,7 +35,7 @@ describe('TabSession', () => {
   it('bootstraps the used identity and rechecks state rather than caching success', async () => {
     using dir = createTempDir();
     await using pair = createSessionPair(dir.path);
-    const original = await pair.a.info(true);
+    const original = await pair.a.info();
     await pair.ra.registerCreated({browserId: 'browser', targetId: 'tab'});
     assert.deepEqual(await pair.a.bootstrap('omp', 'fixture-root'), {
       status: 'created',
@@ -57,77 +57,64 @@ describe('TabSession', () => {
       (await pair.a.bootstrap('omp', 'fixture-root')).status,
       'existing',
     );
-    assert.deepEqual(await pair.a.info(true), original);
+    assert.deepEqual(await pair.a.info(), original);
   });
 
-  it('resumes a persisted 1.14 OMP identity without changing its bytes', async () => {
+  it('resumes its private persisted identity without changing its bytes or permissions', async () => {
     using dir = createTempDir('omp-home-');
     await using pair = createSessionPair(dir.path);
-    const original = await pair.a.info(true);
-    await pair.a.bootstrap('omp', 'fixture-root');
-    const directory = path.join(
-      dir.path,
-      'client-sessions',
-      'omp',
-      hash('omp\0fixture-root'),
-    );
-    const recordPath = path.join(directory, 'record.json');
+    const original = await pair.a.bootstrap('omp', 'fixture-root');
+    const saved = await loadState(location(dir.path));
+    assert.ok(saved.record);
     const bytes = Buffer.from(
       JSON.stringify({
         schemaVersion: 1,
         client: 'omp',
         conversationId: 'fixture-root',
         sessionId: original.sessionId,
-        resumeToken: original.resumeToken,
+        resumeToken: saved.record.resumeToken,
         createdAt: '2026-01-14T00:00:00.000Z',
       }) + '\n',
     );
-    await fs.writeFile(recordPath, bytes, {mode: 0o600});
+    await fs.writeFile(saved.path, bytes, {mode: 0o600});
     await pair.a.close();
-    const resumed = await pair.b.bootstrap('omp', 'fixture-root');
-    assert.equal(resumed.status, 'resumed');
-    assert.equal(resumed.sessionId, original.sessionId);
-    assert.deepEqual(await fs.readFile(recordPath), bytes);
-    assert.equal((await fs.lstat(directory)).mode & 0o7777, 0o700);
-    assert.equal((await fs.lstat(recordPath)).mode & 0o7777, 0o600);
+    assert.deepEqual(await pair.b.bootstrap('omp', 'fixture-root'), {
+      status: 'resumed',
+      sessionId: original.sessionId,
+    });
+    assert.deepEqual(await fs.readFile(saved.path), bytes);
+    assert.equal(
+      (await fs.lstat(path.dirname(saved.path))).mode & 0o7777,
+      0o700,
+    );
+    assert.equal((await fs.lstat(saved.path)).mode & 0o7777, 0o600);
   });
 
-  it('rejects a valid token from another session before switching identity', async () => {
+  it('rejects a valid private token from another session before switching identity', async () => {
     using dir = createTempDir();
     await using pair = createSessionPair(dir.path);
-    const first = await pair.a.info(true);
-    const second = await pair.b.info(true);
-    assert.ok(second.resumeToken);
+    const first = await pair.a.info();
+    await pair.b.bootstrap('omp', 'fixture-other');
+    const other = await loadState(location(dir.path, 'fixture-other'));
+    assert.ok(other.record);
     const saved = await saveState(location(dir.path), {
       sessionId: first.sessionId,
-      resumeToken: second.resumeToken,
+      resumeToken: other.record.resumeToken,
     });
     const bytes = await fs.readFile(saved.path);
     await assert.rejects(pair.a.bootstrap('omp', 'fixture-root'), {
       code: 'SESSION_RESUME_INVALID',
     });
-    assert.deepEqual(await pair.a.info(true), first);
+    assert.deepEqual(await pair.a.info(), first);
     assert.deepEqual(await fs.readFile(saved.path), bytes);
   });
 
-  it('retains published metadata across manual resume and restores the bound pair', async () => {
+  it('retains published metadata and refuses another host pair without creating an alias', async () => {
     using dir = createTempDir();
     await using pair = createSessionPair(dir.path);
-    const first = await pair.a.info(true);
-    const second = await pair.b.info(true);
-    assert.ok(first.resumeToken);
-    assert.ok(second.resumeToken);
-    await pair.a.bootstrap('omp', 'fixture-root');
-    await pair.b.close();
-    await pair.a.resume(second.resumeToken);
-    assert.equal(
-      (await pair.store.readSession(hash(first.resumeToken)))?.sessionId,
-      first.sessionId,
-    );
-    assert.deepEqual(await pair.a.bootstrap('omp', 'fixture-root'), {
-      status: 'resumed',
-      sessionId: first.sessionId,
-    });
+    const first = await pair.a.bootstrap('omp', 'fixture-root');
+    const saved = await loadState(location(dir.path));
+    assert.ok(saved.record);
     await assert.rejects(pair.a.bootstrap('omp', 'fixture-other'), {
       code: 'SESSION_CLIENT_MISMATCH',
     });
@@ -135,27 +122,28 @@ describe('TabSession', () => {
       (await loadState(location(dir.path, 'fixture-other'))).status,
       'missing',
     );
+    assert.equal(
+      (await pair.store.readSession(hash(saved.record.resumeToken)))?.sessionId,
+      first.sessionId,
+    );
+    assert.deepEqual(await pair.a.info(), {sessionId: first.sessionId});
   });
 
   it('reserves uncertain post-link publication without leaking errors or deleting metadata', async () => {
     using dir = createTempDir();
     await using pair = createSessionPair(dir.path);
-    const original = await pair.a.info(true);
-    const other = await pair.b.info(true);
-    assert.ok(original.resumeToken);
-    assert.ok(other.resumeToken);
+    const original = await pair.a.info();
     const link = fs.link.bind(fs);
     const publication = sinon.stub(fs, 'link').callsFake(async (...args) => {
       await link(...args);
-      throw Object.assign(new Error(`private ${original.resumeToken}`), {
+      throw Object.assign(new Error('PRIVATE_PUBLICATION_SECRET'), {
         code: 'EIO',
       });
     });
     await assert.rejects(pair.a.bootstrap('omp', 'fixture-root'), error => {
       assert.ok(error instanceof Error);
       assert.match(error.message, /STATE_IO/);
-      assert.ok(original.resumeToken);
-      assert.equal(error.message.includes(original.resumeToken), false);
+      assert.doesNotMatch(error.message, /PRIVATE_PUBLICATION_SECRET/);
       assert.equal(error.cause, undefined);
       return true;
     });
@@ -167,13 +155,18 @@ describe('TabSession', () => {
       (await loadState(location(dir.path, 'fixture-other'))).status,
       'missing',
     );
-    await pair.b.close();
-    await pair.a.resume(other.resumeToken);
+    const saved = await loadState(location(dir.path));
+    assert.ok(saved.record);
     assert.equal(
-      (await pair.store.readSession(hash(original.resumeToken)))?.sessionId,
+      (await pair.store.readSession(hash(saved.record.resumeToken)))?.sessionId,
       original.sessionId,
     );
     assert.deepEqual(await pair.a.bootstrap('omp', 'fixture-root'), {
+      status: 'existing',
+      sessionId: original.sessionId,
+    });
+    await pair.a.close();
+    assert.deepEqual(await pair.b.bootstrap('omp', 'fixture-root'), {
       status: 'resumed',
       sessionId: original.sessionId,
     });
@@ -240,8 +233,7 @@ describe('TabSession', () => {
     async () => {
       using dir = createTempDir();
       await using pair = createSessionPair(dir.path);
-      const original = await pair.a.info(true);
-      assert.ok(original.resumeToken);
+      const original = await pair.a.info();
       const started = Promise.withResolvers<void>();
       const finish = Promise.withResolvers<void>();
       const link = fs.link.bind(fs);
@@ -254,13 +246,12 @@ describe('TabSession', () => {
       await started.promise;
       await assert.rejects(
         pair.a.withActiveSession(async () => {}),
-        {
-          code: 'OWNERSHIP_BUSY',
-        },
+        {code: 'OWNERSHIP_BUSY'},
       );
-      await assert.rejects(pair.b.resume(original.resumeToken), {
-        code: 'SESSION_IN_USE',
-      });
+      const lease = await pair.store.locks.tryAcquire(
+        `session:${original.sessionId}`,
+      );
+      assert.equal(lease, undefined);
       const closed = sinon.spy();
       const closing = pair.a.close().then(closed);
       await Promise.resolve();
@@ -283,19 +274,20 @@ describe('TabSession', () => {
       const {TabSession} = await import(${JSON.stringify(new URL('../../src/ownership/TabSession.js', import.meta.url).href)});
       const {OwnershipStore} = await import(${JSON.stringify(new URL('../../src/ownership/OwnershipStore.js', import.meta.url).href)});
       const store = new OwnershipStore(${JSON.stringify(dir.path)});
-      const session = new TabSession(store);
-      const info = await session.info(true);
+      const stateDir = ${JSON.stringify(path.join(dir.path, 'client-sessions'))};
+      const session = new TabSession(store, stateDir);
+      const info = await session.bootstrap('omp', 'fixture-root');
       let finish;
       const effect = new Promise(resolve => { finish = resolve; });
       const operation = session.withActiveSession(() => effect);
-      await assert.rejects(session.resume(info.resumeToken), {code: 'OWNERSHIP_BUSY'});
+      await assert.rejects(session.bootstrap('omp', 'fixture-root'), {code: 'OWNERSHIP_BUSY'});
       const drain = session.close();
-      const contender = new TabSession(store);
-      await assert.rejects(contender.resume(info.resumeToken), {code: 'SESSION_IN_USE'});
+      const contender = new TabSession(store, stateDir);
+      await assert.rejects(contender.bootstrap('omp', 'fixture-root'), {code: 'SESSION_IN_USE'});
       finish();
       await operation;
       await drain;
-      assert.equal((await contender.resume(info.resumeToken)).sessionId, info.sessionId);
+      assert.equal((await contender.bootstrap('omp', 'fixture-root')).sessionId, info.sessionId);
       await contender.close();
       assert.equal(Promise.withResolvers, undefined);
     `;
@@ -306,24 +298,30 @@ describe('TabSession', () => {
     ]);
   });
 
-  it('creates independent IDs without I/O and activates lazily with a private hashed token', async () => {
+  it('creates independent IDs without I/O and keeps its secret only in private persistence', async () => {
     using dir = createTempDir();
     const root = path.join(dir.path, 'lazy');
     await using pair = createSessionPair(root);
     await assert.rejects(fs.stat(root), {code: 'ENOENT'});
     assert.notEqual(pair.a.sessionId, pair.b.sessionId);
-    const info = await pair.a.info(true);
-    assert.ok(info.resumeToken);
-    assert.match(info.resumeToken, /^[A-Za-z0-9_-]{43}$/);
-    assert.notEqual(info.resumeToken, info.sessionId);
-    assert.deepEqual(await pair.a.info(), {sessionId: info.sessionId});
-    const record = await pair.store.readSession(hash(info.resumeToken));
+    const info = await pair.a.info();
+    assert.deepEqual(info, {sessionId: pair.a.sessionId});
+    await pair.a.bootstrap('omp', 'fixture-root');
+    const saved = await loadState(location(root));
+    assert.ok(saved.record);
+    assert.match(saved.record.resumeToken, /^[A-Za-z0-9_-]{43}$/);
+    assert.notEqual(saved.record.resumeToken, info.sessionId);
+    const record = await pair.store.readSession(hash(saved.record.resumeToken));
     assert.equal(record?.sessionId, info.sessionId);
     const text = await fs.readFile(
-      path.join(root, 'sessions', `${hash(info.resumeToken)}.json`),
+      path.join(root, 'sessions', `${hash(saved.record.resumeToken)}.json`),
       'utf8',
     );
-    assert.equal(text.includes(info.resumeToken), false);
+    assert.equal(text.includes(saved.record.resumeToken), false);
+    assert.equal(
+      JSON.stringify(info).includes(saved.record.resumeToken),
+      false,
+    );
   });
 
   it('coalesces concurrent activation and closes idempotently', async () => {
@@ -341,63 +339,75 @@ describe('TabSession', () => {
     await assert.rejects(session.ensureActive(), {code: 'OWNERSHIP_BUSY'});
   });
 
-  it('preserves the current session on invalid resume and rejects public IDs', async () => {
+  it('preserves the current identity and private bytes on invalid persisted credentials', async () => {
     using dir = createTempDir();
     await using pair = createSessionPair(dir.path);
-    const before = await pair.b.info(true);
-    for (const token of ['', 'invalid', pair.a.sessionId]) {
-      await assert.rejects(pair.b.resume(token), {
-        code: 'SESSION_RESUME_INVALID',
+    await pair.a.bootstrap('omp', 'fixture-root');
+    const saved = await loadState(location(dir.path));
+    assert.ok(saved.record);
+    const before = await pair.b.info();
+    for (const token of ['', 'invalid', pair.a.sessionId, 'B'.repeat(43)]) {
+      const bytes = JSON.stringify({...saved.record, resumeToken: token});
+      await fs.writeFile(saved.path, bytes);
+      await assert.rejects(pair.b.bootstrap('omp', 'fixture-root'), {
+        code: token.length === 43 ? 'SESSION_RESUME_INVALID' : 'STATE_CORRUPT',
       });
-      assert.deepEqual(await pair.b.info(true), before);
+      assert.deepEqual(await pair.b.info(), before);
+      assert.equal(await fs.readFile(saved.path, 'utf8'), bytes);
     }
   });
 
-  it('rejects live resume then resumes after shutdown without exposing the token by default', async () => {
+  it('rejects live bootstrap then restores after shutdown and removes temporary metadata', async () => {
     using dir = createTempDir();
     await using pair = createSessionPair(dir.path);
-    const old = await pair.a.info(true);
-    assert.ok(old.resumeToken);
-    const temporary = await pair.b.info(true);
-    await assert.rejects(pair.b.resume(old.resumeToken), {
+    const old = await pair.a.bootstrap('omp', 'fixture-root');
+    const write = sinon.spy(OwnershipStore.prototype, 'writeSession');
+    const temporary = await pair.b.info();
+    await assert.rejects(pair.b.bootstrap('omp', 'fixture-root'), {
       code: 'SESSION_IN_USE',
     });
-    assert.deepEqual(await pair.b.info(true), temporary);
+    assert.deepEqual(await pair.b.info(), temporary);
     await pair.a.close();
-    assert.deepEqual(await pair.b.resume(old.resumeToken), {
+    assert.deepEqual(await pair.b.bootstrap('omp', 'fixture-root'), {
+      status: 'resumed',
       sessionId: old.sessionId,
     });
-    assert.deepEqual(await pair.b.info(true), old);
-    assert.ok(temporary.resumeToken);
+    assert.deepEqual(await pair.b.info(), {sessionId: old.sessionId});
+    const previous = write
+      .getCalls()
+      .map(call => call.args[0])
+      .find(record => record.sessionId === temporary.sessionId);
+    assert.ok(previous);
     assert.equal(
-      await pair.store.readSession(hash(temporary.resumeToken)),
+      await pair.store.readSession(previous.resumeTokenHash),
       undefined,
     );
   });
 
-  it('allows resume after reads or failed changes but refuses it after the first successful change', async () => {
+  it('allows bootstrap after reads or failed changes but never switches a used identity', async () => {
     using dir = createTempDir();
     await using pair = createSessionPair(dir.path);
-    const old = await pair.a.info(true);
-    assert.ok(old.resumeToken);
-    await pair.ra.registerCreated({browserId: 'browser', targetId: 'target'});
+    const old = await pair.a.bootstrap('omp', 'fixture-root');
+    const tab = {browserId: 'browser', targetId: 'target'};
+    await pair.ra.registerCreated(tab);
     await pair.a.close();
     await pair.b.info();
-    await pair.rb.getOwnership({browserId: 'browser', targetId: 'target'});
+    await pair.rb.getOwnership(tab);
     await assert.rejects(
-      pair.rb.manage(
-        {browserId: 'browser', targetId: 'target'},
-        {action: 'adopt', confirm: true},
-      ),
+      pair.rb.manage(tab, {action: 'adopt', confirm: true}),
       {code: 'TAB_OWNED_BY_OTHER'},
     );
-    await pair.b.resume(old.resumeToken);
-    await pair.rb.manage(
-      {browserId: 'browser', targetId: 'target'},
-      {action: 'release', confirm: true},
+    assert.equal(
+      (await pair.b.bootstrap('omp', 'fixture-root')).sessionId,
+      old.sessionId,
     );
-    await assert.rejects(pair.b.resume(old.resumeToken), {
-      code: 'SESSION_ALREADY_USED',
+    await pair.rb.manage(tab, {action: 'release', confirm: true});
+    assert.equal(
+      (await pair.b.bootstrap('omp', 'fixture-root')).status,
+      'existing',
+    );
+    await assert.rejects(pair.b.bootstrap('omp', 'fixture-other'), {
+      code: 'SESSION_CLIENT_MISMATCH',
     });
   });
 
@@ -408,36 +418,41 @@ describe('TabSession', () => {
     write.onFirstCall().rejects(new Error('write failed'));
     await assert.rejects(pair.a.info(), /write failed/);
     await pair.a.ensureActive();
-    assert.ok((await pair.a.info(true)).resumeToken);
+    assert.deepEqual(await pair.a.info(), {sessionId: pair.a.sessionId});
   });
 
-  it('refuses two reciprocal resumes without waiting while retaining both temporary sessions', async () => {
+  it('refuses reciprocal host identity switches while retaining both bound sessions', async () => {
     using dir = createTempDir();
     await using pair = createSessionPair(dir.path);
-    const {a, b} = pair;
-    const first = await a.info(true);
-    const second = await b.info(true);
-    assert.ok(first.resumeToken);
-    assert.ok(second.resumeToken);
+    const first = await pair.a.bootstrap('omp', 'fixture-root');
+    const second = await pair.b.bootstrap('omp', 'fixture-other');
     await Promise.all([
-      assert.rejects(a.resume(second.resumeToken), {code: 'SESSION_IN_USE'}),
-      assert.rejects(b.resume(first.resumeToken), {code: 'SESSION_IN_USE'}),
+      assert.rejects(pair.a.bootstrap('omp', 'fixture-other'), {
+        code: 'SESSION_CLIENT_MISMATCH',
+      }),
+      assert.rejects(pair.b.bootstrap('omp', 'fixture-root'), {
+        code: 'SESSION_CLIENT_MISMATCH',
+      }),
     ]);
-    assert.deepEqual(await a.info(true), first);
-    assert.deepEqual(await b.info(true), second);
+    assert.deepEqual(await pair.a.info(), {sessionId: first.sessionId});
+    assert.deepEqual(await pair.b.info(), {sessionId: second.sessionId});
   });
 
-  it('resumes after worker death and gives only one of two processes the session', async () => {
+  it('restores after worker death and gives only one of two processes the session', async () => {
     using dir = createTempDir();
-    await using owner = await startWorker(dir.path, '', 'session');
+    await using owner = await startWorker(
+      dir.path,
+      'fixture-root',
+      'bootstrap',
+    );
     owner.send();
     const original = await owner.next();
-    assert.ok(original.resumeToken);
     assert.ok(original.sessionId);
+    assert.equal(original.event, 'created');
     owner.send('crash');
     await owner.exited;
-    await using a = await startWorker(dir.path, original.resumeToken, 'resume');
-    await using b = await startWorker(dir.path, original.resumeToken, 'resume');
+    await using a = await startWorker(dir.path, 'fixture-root', 'bootstrap');
+    await using b = await startWorker(dir.path, 'fixture-root', 'bootstrap');
     a.send();
     b.send();
     const results = await Promise.all([a.next(), b.next()]);
@@ -449,21 +464,21 @@ describe('TabSession', () => {
       results.filter(result => result.code === 'SESSION_IN_USE').length,
       1,
     );
-    const winner = results[0].event === 'resumed' ? a : b;
     assert.equal(
       results.find(result => result.event === 'resumed')?.sessionId,
       original.sessionId,
     );
+    assert.doesNotMatch(JSON.stringify(results), /resumeToken/);
+    const winner = results[0].event === 'resumed' ? a : b;
     winner.send();
     assert.equal((await winner.next()).event, 'released');
   });
 
-  it('refuses resume during an in-flight registry write without changing the active owner', async () => {
+  it('refuses bootstrap during an in-flight registry write without changing the active owner', async () => {
     using dir = createTempDir();
     await using pair = createSessionPair(dir.path);
     const before = await pair.a.info();
-    const target = await pair.b.info(true);
-    assert.ok(target.resumeToken);
+    await pair.b.bootstrap('omp', 'fixture-root');
     await pair.b.close();
     const entered = Promise.withResolvers<void>();
     const finish = Promise.withResolvers<void>();
@@ -477,7 +492,7 @@ describe('TabSession', () => {
     const pending = pair.ra.registerCreated(tab);
     await entered.promise;
     try {
-      await assert.rejects(pair.a.resume(target.resumeToken), {
+      await assert.rejects(pair.a.bootstrap('omp', 'fixture-root'), {
         code: 'OWNERSHIP_BUSY',
       });
       assert.deepEqual(await pair.a.info(), before);
@@ -489,16 +504,15 @@ describe('TabSession', () => {
       (await pair.store.readTab(tab))?.ownerSessionId,
       before.sessionId,
     );
-    await assert.rejects(pair.a.resume(target.resumeToken), {
+    await assert.rejects(pair.a.bootstrap('omp', 'fixture-root'), {
       code: 'SESSION_ALREADY_USED',
     });
   });
 
-  it('allows resume after a failed in-flight write and releases its temporary busy state', async () => {
+  it('allows bootstrap after a failed in-flight write and releases its temporary busy state', async () => {
     using dir = createTempDir();
     await using pair = createSessionPair(dir.path);
-    const target = await pair.b.info(true);
-    assert.ok(target.resumeToken);
+    const target = await pair.b.bootstrap('omp', 'fixture-root');
     await pair.b.close();
     const entered = Promise.withResolvers<void>();
     const finish = Promise.withResolvers<void>();
@@ -513,14 +527,15 @@ describe('TabSession', () => {
     );
     await entered.promise;
     try {
-      await assert.rejects(pair.a.resume(target.resumeToken), {
+      await assert.rejects(pair.a.bootstrap('omp', 'fixture-root'), {
         code: 'OWNERSHIP_BUSY',
       });
     } finally {
       finish.resolve();
       await pending;
     }
-    assert.deepEqual(await pair.a.resume(target.resumeToken), {
+    assert.deepEqual(await pair.a.bootstrap('omp', 'fixture-root'), {
+      status: 'resumed',
       sessionId: target.sessionId,
     });
   });
@@ -528,25 +543,26 @@ describe('TabSession', () => {
   it('retains the session lease until an admitted guard callback settles during close', async () => {
     using dir = createTempDir();
     await using pair = createSessionPair(dir.path);
+    const info = await pair.a.bootstrap('omp', 'fixture-root');
     const tab = {browserId: 'browser', targetId: 'target'};
     await pair.ra.registerCreated(tab);
-    const info = await pair.a.info(true);
-    assert.ok(info.resumeToken);
     const entered = Promise.withResolvers<void>();
     const finish = Promise.withResolvers<void>();
-    const callback = pair.ra.withOwnedTab(tab, async () => {
-      entered.resolve();
-      await finish.promise;
-      throw new Error('callback failed');
-    });
-    const pending = assert.rejects(callback, /callback failed/);
+    const pending = assert.rejects(
+      pair.ra.withOwnedTab(tab, async () => {
+        entered.resolve();
+        await finish.promise;
+        throw new Error('callback failed');
+      }),
+      /callback failed/,
+    );
     await entered.promise;
     let closed = false;
     const closing = pair.a.close().then(() => {
       closed = true;
     });
     try {
-      await assert.rejects(pair.b.resume(info.resumeToken), {
+      await assert.rejects(pair.b.bootstrap('omp', 'fixture-root'), {
         code: 'SESSION_IN_USE',
       });
       assert.equal(closed, false);
@@ -555,23 +571,21 @@ describe('TabSession', () => {
       await pending;
       await closing;
     }
-    assert.deepEqual(await pair.b.resume(info.resumeToken), {
+    assert.deepEqual(await pair.b.bootstrap('omp', 'fixture-root'), {
+      status: 'resumed',
       sessionId: info.sessionId,
     });
   });
 
   for (const releaseEffect of ['released', 'retained']) {
-    it(`restores old resume metadata after release fails with its lock ${releaseEffect}`, async () => {
+    it(`restores old private metadata after release fails with its lock ${releaseEffect}`, async () => {
       using dir = createTempDir();
       await using pair = createSessionPair(dir.path);
       await using recovery = createSessionPair(dir.path);
       const acquire = sinon.spy(pair.store.locks, 'acquire');
-      const before = await pair.a.info(true);
-      assert.ok(before.resumeToken);
-      const previousRecord = await pair.store.readSession(
-        hash(before.resumeToken),
-      );
-      assert.ok(previousRecord);
+      const write = sinon.spy(pair.store, 'writeSession');
+      const before = await pair.a.info();
+      const previousRecord = write.firstCall.args[0];
       const previousLease = await acquire.firstCall.returnValue;
       const release = previousLease.release.bind(previousLease);
       const failingRelease = sinon
@@ -585,36 +599,31 @@ describe('TabSession', () => {
             'release failed',
           );
         });
-      const target = await pair.b.info(true);
-      assert.ok(target.resumeToken);
+      const target = await pair.b.bootstrap('omp', 'fixture-root');
       await pair.b.close();
-      await assert.rejects(pair.a.resume(target.resumeToken), {
+      await assert.rejects(pair.a.bootstrap('omp', 'fixture-root'), {
         code: 'OWNERSHIP_STORE_UNAVAILABLE',
       });
       try {
         assert.deepEqual(
-          await pair.store.readSession(hash(before.resumeToken)),
+          await pair.store.readSession(previousRecord.resumeTokenHash),
           previousRecord,
         );
-        await recovery.a.resume(target.resumeToken);
+        assert.equal(
+          (await recovery.a.bootstrap('omp', 'fixture-root')).sessionId,
+          target.sessionId,
+        );
         if (releaseEffect === 'released') {
-          assert.deepEqual(await pair.a.info(true), before);
-          await pair.ra.registerCreated({
-            browserId: 'browser',
-            targetId: 'target',
-          });
+          assert.deepEqual(await pair.a.info(), before);
+          const tab = {browserId: 'browser', targetId: 'target'};
+          await pair.ra.registerCreated(tab);
           assert.equal(
-            (
-              await pair.store.readTab({
-                browserId: 'browser',
-                targetId: 'target',
-              })
-            )?.ownerSessionId,
+            (await pair.store.readTab(tab))?.ownerSessionId,
             before.sessionId,
           );
           await pair.a.close();
         } else {
-          await assert.rejects(pair.a.info(true), {
+          await assert.rejects(pair.a.info(), {
             code: 'OWNERSHIP_STORE_UNAVAILABLE',
           });
           await assert.rejects(
@@ -624,9 +633,11 @@ describe('TabSession', () => {
           failingRelease.restore();
           await pair.a.close();
         }
-        assert.deepEqual(await recovery.b.resume(before.resumeToken), {
-          sessionId: before.sessionId,
-        });
+        const lease = await pair.store.locks.tryAcquire(
+          `session:${before.sessionId}`,
+        );
+        assert.ok(lease);
+        await lease.release();
       } finally {
         await release();
         failingRelease.restore();
@@ -639,8 +650,7 @@ describe('TabSession', () => {
     await using pair = createSessionPair(dir.path);
     await using recovery = createSessionPair(dir.path);
     const acquire = sinon.spy(pair.store.locks, 'acquire');
-    const before = await pair.a.info(true);
-    assert.ok(before.resumeToken);
+    await pair.a.info();
     const previousLease = await acquire.firstCall.returnValue;
     const release = previousLease.release.bind(previousLease);
     const failingRelease = sinon
@@ -652,8 +662,7 @@ describe('TabSession', () => {
           'release failed',
         );
       });
-    const target = await pair.b.info(true);
-    assert.ok(target.resumeToken);
+    const target = await pair.b.bootstrap('omp', 'fixture-root');
     await pair.b.close();
     const write = sinon.stub(pair.store, 'writeSession').callThrough();
     write
@@ -662,7 +671,7 @@ describe('TabSession', () => {
         new OwnershipError('OWNERSHIP_STORE_UNAVAILABLE', 'restore failed'),
       );
     try {
-      await assert.rejects(pair.a.resume(target.resumeToken), {
+      await assert.rejects(pair.a.bootstrap('omp', 'fixture-root'), {
         code: 'OWNERSHIP_STORE_UNAVAILABLE',
       });
       await assert.rejects(pair.a.info(), {
@@ -675,7 +684,8 @@ describe('TabSession', () => {
         pair.ra.registerCreated({browserId: 'browser', targetId: 'target'}),
         {code: 'OWNERSHIP_STORE_UNAVAILABLE'},
       );
-      assert.deepEqual(await recovery.a.resume(target.resumeToken), {
+      assert.deepEqual(await recovery.a.bootstrap('omp', 'fixture-root'), {
+        status: 'resumed',
         sessionId: target.sessionId,
       });
     } finally {

@@ -89,8 +89,10 @@ export class OverrideClient {
       ],
       env: {
         ...process.env,
+        HOME: path.join(ownershipDir, 'home'),
         NODE_DEBUG: 'puppeteer:*',
         CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS: 'true',
+        CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY: 'true',
       },
       stderr: 'pipe',
     });

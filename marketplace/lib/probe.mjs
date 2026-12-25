@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 
+import {publicTools} from '../../omp/catalog.mjs';
 import {launchEnvironment, parseLaunchOptions} from '../../omp/launch-options.mjs';
 
 import {inspectPlugin} from './release-store.mjs';
@@ -118,6 +119,7 @@ export async function probeStdio(root, args, timeoutMs = 30000, options = {}) {
     const repeated = versionTool
       ? await rpc('tools/call', {name: 'get_server_version', arguments: {}})
       : null;
+    if (options.bootstrap) {publicTools(tools);}
     const bootstrap = options.bootstrap
       ? await rpc('tools/call', {
           name: 'tab_session',
@@ -177,6 +179,7 @@ export const hasNativeVideo = tools => {
 };
 
 function verifySchemas(tools, vision) {
+  publicTools(tools);
   if (!hasHiddenFocus(tools)) {throw new Error('Focus schema check failed');}
   if (!hasRightButton(tools, 'click') || (vision && !hasRightButton(tools, 'click_at')))
     {throw new Error('Click schema check failed');}
@@ -257,9 +260,9 @@ export async function probePlugin(pluginDir, kind, timeoutMs = 30000) {
     '--categoryExtensions=true',
   ];
   const base = await probeStdio(root, args, timeoutMs);
-  verifySchemas(base.tools, false);
   if (!hasTool(base.tools, 'get_server_version'))
     {throw new Error('Release has no runtime identity API');}
+  verifySchemas(base.tools, false);
   const upstream = JSON.parse(
     await fs.readFile(path.join(root, 'server/package.json'), 'utf8'),
   ).version;

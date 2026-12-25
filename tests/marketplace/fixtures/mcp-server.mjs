@@ -309,24 +309,33 @@ if (
 }
 if (mode !== 'bootstrap-missing' && mode !== 'legacy') {
   tools.push({
-    ...tool('tab_session', {
-      action: {enum: ['info', 'resume', 'bootstrap']},
-      client: {type: 'string'},
-      conversationId: {type: 'string'},
-    }),
+    ...tool('tab_session'),
     inputSchema: {
       type: 'object',
       properties: {
-        action: {enum: ['info', 'resume', 'bootstrap']},
-        client: {type: 'string'},
+        action: {type: 'string', enum: ['info', 'bootstrap']},
+        client: {type: 'string', const: 'omp'},
         conversationId: {type: 'string'},
-        resumeToken: {type: 'string', description: 'FIXTURE_RESUME_SECRET'},
       },
+      required: ['action'],
       additionalProperties: false,
     },
-    description:
-      'Private bootstrap conversationId resumeToken FIXTURE_RESUME_SECRET',
+    description: 'Private OMP host bootstrap',
   });
+}
+const sessionProperties = tools.find(tool => tool.name === 'tab_session')
+  ?.inputSchema.properties;
+if (mode === 'session-resume') {
+  sessionProperties.action.enum.push('resume');
+} else if (mode === 'session-token') {
+  sessionProperties.resumeToken = {
+    type: 'string',
+    description: 'FIXTURE_RESUME_SECRET',
+  };
+} else if (mode === 'session-token-flag') {
+  sessionProperties.includeResumeToken = {type: 'boolean', default: false};
+} else if (mode === 'session-client') {
+  delete sessionProperties.client.const;
 }
 if (
   mode === 'catalog-bootstrap-missing' &&

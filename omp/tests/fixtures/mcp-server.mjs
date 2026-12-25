@@ -51,13 +51,19 @@ const tool = (name, properties = {}, annotations = {}) => ({
 });
 const tools = [
   tool('get_server_version', {}, {readOnlyHint: true}),
-  tool('tab_session', {
-    action: {enum: ['info', 'resume', 'bootstrap']},
-    client: {type: 'string'},
-    conversationId: {type: 'string'},
-    includeResumeToken: {type: 'boolean'},
-    resumeToken: {type: 'string'},
-  }),
+  {
+    ...tool('tab_session'),
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {type: 'string', enum: ['info', 'bootstrap']},
+        client: {type: 'string', const: 'omp'},
+        conversationId: {type: 'string'},
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+  },
   tool('list_pages', {ownership: {enum: ['mine', 'all']}}),
   tool('new_page', {url: {type: 'string'}, timeout: {type: 'number'}}),
   tool('open_tab_pair', {
@@ -252,18 +258,18 @@ async function handle(request) {
     return reply(request.id, result(payload));
   }
   if (name === 'tab_session') {
-    const info = {
-      sessionId: createHash('sha256')
-        .update(conversationId)
-        .digest('hex')
-        .slice(0, 32),
-      ownerTabIds: [],
-      resumeTokenAvailable: true,
-    };
-    if (args.includeResumeToken) {
-      info.resumeToken = 'FIXTURE_RESUME_SECRET';
+    if (Object.keys(args).length !== 1 || args.action !== 'info') {
+      return reply(request.id, failure('INVALID_TAB_SESSION_ACTION'));
     }
-    return reply(request.id, result(info));
+    return reply(
+      request.id,
+      result({
+        sessionId: createHash('sha256')
+          .update(conversationId)
+          .digest('hex')
+          .slice(0, 32),
+      }),
+    );
   }
   if (settings.progress && request.params._meta?.progressToken !== undefined) {
     process.stdout.write(

@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
+import {publicTools} from '../omp/catalog.mjs';
 import {OMP_RUNTIME_FILES} from './lib/omp-package.mjs';
 import {probeStdio, verifyRuntime, hasTool, toolProperty, hasHiddenFocus, hasNativeVideo, hasRightButton} from './lib/probe.mjs';
 import {inspectPlugin} from './lib/release-store.mjs';
@@ -70,14 +71,9 @@ if (requireVersion) {
 
 function hasBootstrap(result) {
   try {
-    const schema = result.tools.find(tool => tool.name === 'tab_session')?.inputSchema;
     const text = result.bootstrap?.structuredContent?.message ?? result.bootstrap?.content?.[0]?.text;
     const value = JSON.parse(text);
-    return schema?.additionalProperties === false &&
-      schema.properties?.action?.enum?.includes('bootstrap') &&
-      schema.properties?.client?.type === 'string' &&
-      schema.properties?.conversationId?.type === 'string' &&
-      !result.bootstrap?.isError && Object.keys(value).sort().join(',') === 'sessionId,status' &&
+    return !result.bootstrap?.isError && Object.keys(value).sort().join(',') === 'sessionId,status' &&
       ['created', 'existing', 'resumed'].includes(value.status) &&
       typeof value.sessionId === 'string' && value.sessionId.length > 0;
   } catch { return false; }
@@ -114,6 +110,11 @@ function hasCookieSchemas(tools) {
 }
 
 function hasForkSchemas(tools) {
+  try {
+    publicTools(tools);
+  } catch {
+    return false;
+  }
   const property = (name, key, type) => toolProperty(tools, name, key)?.type === type;
   const ownership = toolProperty(tools, 'manage_page_ownership', 'action')?.enum;
   return hasNativeVideo(tools) &&

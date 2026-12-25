@@ -381,7 +381,7 @@ describe('McpContext network override lifecycle', () => {
     const replacement = createMockPuppeteerBrowser(connection);
     const resource = createTestTabOwnership('browser');
     resources.push(resource);
-    const before = await resource.tabOwnership.sessionInfo(false);
+    const before = await resource.tabOwnership.sessionInfo();
     const pptrPage = createMockPuppeteerPage();
     const target = createMockPuppeteerTarget({page: pptrPage});
     replacement.targets.returns([target]);
@@ -424,7 +424,7 @@ describe('McpContext network override lifecycle', () => {
       const page = await context.newPage();
       assert.equal((await context.getPageOwnership(page.id)).state, 'self');
       assert.equal(
-        (await resource.tabOwnership.sessionInfo(false)).sessionId,
+        (await resource.tabOwnership.sessionInfo()).sessionId,
         before.sessionId,
       );
       const session = createMockCDPSession();
@@ -780,6 +780,7 @@ describe('McpContext ownership core', () => {
       session,
       registry,
       ownership,
+      stateDir: path.join(resource.path, 'client-sessions'),
       browser,
       cdp,
       page,
@@ -844,13 +845,12 @@ describe('McpContext ownership core', () => {
   it('allows overrides after session resume in a fresh context and denies a fresh foreign session', async () => {
     await using f = await fixture();
     await f.ownership.registerCreated('tab', async () => {});
-    const info = await f.session.info(true);
-    assert.ok(info.resumeToken);
+    await f.session.bootstrap('omp', 'fixture-overrides');
     await f.context.disposeNetworkOverrides();
     f.context.dispose();
     await f.registry.close();
     await f.session.close();
-    const session = new TabSession(f.store);
+    const session = new TabSession(f.store, f.stateDir);
     const registry = new TabRegistry(f.store, session);
     const context = await createConnectedMcpContext(f.browser, {
       config: createMockServerConfig({performanceCrux: false}),
@@ -874,7 +874,7 @@ describe('McpContext ownership core', () => {
         await assert.rejects(operation(), {code: 'TAB_OWNED_BY_OTHER'});
       }
       sinon.assert.notCalled(f.pptrPage.createCDPSession);
-      await context.resumeTabSession(info.resumeToken);
+      await context.bootstrapTabSession('omp', 'fixture-overrides');
       assert.equal(
         (await context.listNetworkOverrides(f.page.id)).interceptionState,
         'inactive',
@@ -902,8 +902,7 @@ describe('McpContext ownership core', () => {
     it(`blocks fresh override contexts during a pending offer after ${resume ? 'resume' : 'reconnect'}`, async () => {
       await using f = await fixture();
       await f.ownership.registerCreated('tab', async () => {});
-      const info = await f.session.info(true);
-      assert.ok(info.resumeToken);
+      await f.session.bootstrap('omp', 'fixture-overrides');
       const offer = await f.context.managePageOwnership(f.page.id, {
         action: 'offer',
       });
@@ -913,12 +912,12 @@ describe('McpContext ownership core', () => {
       });
       await f.context.disposeNetworkOverrides();
       f.context.dispose();
-      const session = resume ? new TabSession(f.store) : f.session;
+      const session = resume ? new TabSession(f.store, f.stateDir) : f.session;
       const registry = resume ? new TabRegistry(f.store, session) : f.registry;
       if (resume) {
         await f.registry.close();
         await f.session.close();
-        await session.resume(info.resumeToken);
+        await session.bootstrap('omp', 'fixture-overrides');
       }
       const context = await createConnectedMcpContext(f.browser, {
         config: createMockServerConfig({performanceCrux: false}),
@@ -1097,7 +1096,7 @@ describe('McpContext ownership core', () => {
       canClose: false,
     });
     await f.ownership.registerCreated('tab', async () => {});
-    const {sessionId} = await f.session.info(false);
+    const {sessionId} = await f.session.info();
     assert.deepStrictEqual(await f.context.getPageOwnership(f.page.id), {
       state: 'self',
       ownerSessionId: sessionId,
@@ -1397,8 +1396,7 @@ describe('McpContext ownership core', () => {
 
   it('holds the session scope from before CDP creation until a late target settles during shutdown', async () => {
     await using f = await fixture();
-    const info = await f.ownership.sessionInfo(true);
-    assert.ok(info.resumeToken);
+    const info = await f.ownership.bootstrap('omp', 'fixture-drain');
     const entered = Promise.withResolvers<void>();
     const created =
       Promise.withResolvers<ReturnType<typeof createMockPuppeteerPage>>();
@@ -1408,13 +1406,13 @@ describe('McpContext ownership core', () => {
     });
     const operation = f.context.newPage(true);
     await entered.promise;
-    await assert.rejects(f.ownership.resume(info.resumeToken), {
+    await assert.rejects(f.ownership.bootstrap('omp', 'fixture-drain'), {
       code: 'OWNERSHIP_BUSY',
     });
     const drain = f.registry.close();
-    const contender = new TabSession(f.store);
+    const contender = new TabSession(f.store, f.stateDir);
     try {
-      await assert.rejects(contender.resume(info.resumeToken), {
+      await assert.rejects(contender.bootstrap('omp', 'fixture-drain'), {
         code: 'SESSION_IN_USE',
       });
       created.resolve(f.pptrPage);
@@ -1423,7 +1421,7 @@ describe('McpContext ownership core', () => {
       sinon.assert.notCalled(f.pptrPage.close);
       await f.session.close();
       assert.equal(
-        (await contender.resume(info.resumeToken)).sessionId,
+        (await contender.bootstrap('omp', 'fixture-drain')).sessionId,
         info.sessionId,
       );
     } finally {

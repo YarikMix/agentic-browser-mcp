@@ -1080,7 +1080,7 @@ export class McpContext implements Context, BrowserlessContext {
       if (ownership.state === 'unowned') {
         return {state: 'unowned', canClose: false};
       }
-      const {sessionId} = await this.#options.tabOwnership.sessionInfo(false);
+      const {sessionId} = await this.#options.tabOwnership.sessionInfo();
       const self = ownership.sessionId === sessionId;
       return {
         state: self ? 'self' : 'other',
@@ -1099,12 +1099,8 @@ export class McpContext implements Context, BrowserlessContext {
     }
   }
 
-  getTabSessionInfo(includeResumeToken: boolean): Promise<SessionInfo> {
-    return this.#options.tabOwnership.sessionInfo(includeResumeToken);
-  }
-
-  resumeTabSession(token: string): Promise<SessionInfo> {
-    return this.#options.tabOwnership.resume(token);
+  getTabSessionInfo(): Promise<SessionInfo> {
+    return this.#options.tabOwnership.sessionInfo();
   }
 
   async bootstrapTabSession(

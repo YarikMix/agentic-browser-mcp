@@ -56,8 +56,6 @@ describe('TabRegistry', () => {
       await using pair = createSessionPair(dir.path);
       const source = {...tab, targetId: 'source'};
       await pair.ra.registerCreated(source);
-      const {resumeToken} = await pair.a.info(true);
-      assert.ok(resumeToken);
       const result = await pair.ra.withOwnedTab(
         source,
         async () =>
@@ -72,7 +70,7 @@ describe('TabRegistry', () => {
             } finally {
               await lease?.release();
             }
-            await assert.rejects(pair.a.resume(resumeToken), {
+            await assert.rejects(pair.a.bootstrap('omp', 'fixture-registry'), {
               code: 'OWNERSHIP_BUSY',
             });
             return 42;

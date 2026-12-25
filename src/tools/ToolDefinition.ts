@@ -482,8 +482,7 @@ export type Context = Readonly<{
   getPageOwnership(pageId: number): Promise<PageOwnershipView>;
   assertPageOwner(pageId: number): Promise<void>;
   withOwnedPage<T>(pageId: number, action: () => Promise<T>): Promise<T>;
-  getTabSessionInfo(includeResumeToken: boolean): Promise<SessionInfo>;
-  resumeTabSession(token: string): Promise<SessionInfo>;
+  getTabSessionInfo(): Promise<SessionInfo>;
   bootstrapTabSession(
     client: string,
     conversationId: string,
@@ -566,8 +565,7 @@ export type Context = Readonly<{
  * connection.
  */
 export type BrowserlessContext = Readonly<{
-  getTabSessionInfo(includeResumeToken: boolean): Promise<SessionInfo>;
-  resumeTabSession(token: string): Promise<SessionInfo>;
+  getTabSessionInfo(): Promise<SessionInfo>;
   bootstrapTabSession(
     client: string,
     conversationId: string,

@@ -103,6 +103,7 @@ export async function registerBrowserTools(api, pool, tools) {
     }
     api.registerTool({
       name: createMCPToolName('chrome-devtools', tool.name),
+      // Текущий SDK использует этот ключ только для fail-closed deny/prompt, не регистрации alias.
       legacyName: createLegacyMCPToolName('chrome-devtools', tool.name),
       label: `chrome-devtools/${tool.name}`,
       description:

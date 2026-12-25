@@ -141,6 +141,10 @@ describe('isolated plugin stdio probe', () => {
     'extensions',
     'vision',
     'bad-rpc',
+    'session-resume',
+    'session-token',
+    'session-token-flag',
+    'session-client',
   ]) {
     it(`rejects ${mode} and cleans up its own process`, async () => {
       const f = await installation(mode);
