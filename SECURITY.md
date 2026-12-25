@@ -68,9 +68,20 @@ there is no startup update check to disable.
 Note that the MCP server always retains access to the OS-provided tmp directory. We treat security issues in the MCP roots implementation as low-severity issues because it is an optional configuration. To have full
 filesystem sandboxing, we recommend using OS sandbox mechanisms.
 
-There is no separate command client or unrestricted CLI default. Explicit
-`--filesystemRoot` directories and negotiated MCP roots still apply; removing
-the client does not broaden filesystem access or disable URL guardrails.
+There is no separate command client or unrestricted-path bypass. Explicit
+`--filesystemRoot` directories and negotiated MCP roots still apply. The removed
+`--workspace` and `--allowUnrestrictedPaths` options are rejected, including false
+values. Managed profiles also reject explicit `--config` and `--tabOwnershipDir`;
+the internal server still supports an explicit config file. Installer, actor,
+probe and launcher share literal argument parsing. Root sources cannot be mixed;
+multiple roots from the same source are preserved, and the launcher adds its
+temporary default only when no explicit root exists. Managed startup disables
+config discovery and isolates ambient CDM arguments and opt-in third-party tools.
+Explicit JavaScript, URL, focus, CrUX and statistics restrictions and timeout 0
+remain effective. Duplicate scalar browserUrl, idleTimeout and screencastFps
+options are rejected within or across argument sources instead of pretending the
+server honors last-wins. Boolean last-wins and repeatable URL/root lists remain.
+These checks do not constitute OS filesystem confinement.
 
 ### Network guardrails
 
@@ -79,7 +90,7 @@ To have a full network sandbox, we recommend using a separate OS/VM sandbox mech
 
 ### JavaScript evaluation
 
-The optional `--no-javascript-evaluation` argument disables specific server entry points for evaluating caller-provided JavaScript: the `evaluate_script` tool (and the slim `evaluate` tool), the `initScript` parameter of `navigate_page`, and navigations to `javascript:`, `data:`, or `vbscript:` URLs. It is not a JavaScript sandbox and does not create a browser-wide execution boundary. Scripts owned by the page, and JavaScript triggered through otherwise permitted browser interactions (for example, clicking or typing), still run.
+The optional `--no-javascript-evaluation` argument disables specific server entry points for evaluating caller-provided JavaScript: the `evaluate_script` tool, the `initScript` parameter of `navigate_page`, and navigations to `javascript:`, `data:`, or `vbscript:` URLs. It is not a JavaScript sandbox and does not create a browser-wide execution boundary. Scripts owned by the page, and JavaScript triggered through otherwise permitted browser interactions (for example, clicking or typing), still run.
 
 The `--experimentalDevtools` argument enables automation of DevTools targets, including the DevTools Console, which can evaluate caller-entered JavaScript in the inspected page. `--no-javascript-evaluation` does not restrict this UI path. If both options are configured together, input tools can still cause JavaScript to be evaluated in the inspected page through DevTools. Omitting `--experimentalDevtools` removes this particular path, but does not provide complete JavaScript confinement.
 

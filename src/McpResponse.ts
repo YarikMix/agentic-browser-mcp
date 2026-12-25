@@ -18,7 +18,6 @@ import {
 } from './formatters/CssFormatter.js';
 import {
   collectRankedContexts,
-  formatName,
   HeapSnapshotFormatter,
   isEdgeLike,
   isNodeLike,
@@ -59,12 +58,7 @@ import {
   type ResourceType,
   type WebMCPTool,
 } from './third_party/browser.js';
-import {
-  getGcfEncode,
-  getToonEncode,
-  type ImageContent,
-  type TextContent,
-} from './third_party/index.js';
+import type {ImageContent, TextContent} from './third_party/index.js';
 import {handleDialog, listPages} from './tools/pages.js';
 import type {ToolGroups} from './tools/thirdPartyDeveloper.js';
 import {
@@ -99,8 +93,6 @@ const {formatBytesToKb} = DevTools.I18n.ByteUtilities;
 
 /** How many errors raised during a call the response lists. */
 const MAX_CONSOLE_ERRORS = 10;
-
-export type DataFormat = 'default' | 'toon' | 'gcf';
 
 interface TraceInsightData {
   trace: TraceResult;
@@ -978,10 +970,7 @@ export class McpResponse implements Response {
     return {formatter, commentsSnapshotRegenerated};
   }
 
-  async handle(
-    context: McpContext,
-    dataFormat: DataFormat = 'default',
-  ): Promise<{
+  async handle(context: McpContext): Promise<{
     content: Array<TextContent | ImageContent>;
     structuredContent: object;
   }> {
@@ -1027,29 +1016,24 @@ export class McpResponse implements Response {
       extensions = await context.listExtensions();
     }
 
-    return await this.format(
-      context,
-      {
-        detailedConsoleMessage,
-        consoleMessages,
-        consoleErrors,
-        snapshot,
-        detailedNetworkRequest,
-        networkRequests,
-        traceInsight: this.#attachedTraceInsight,
-        traceCustomTrack: this.#attachedTraceCustomTrack,
-        traceSummary: this.#attachedTraceSummary,
-        extensions,
-        lighthouseResult: this.#attachedLighthouseResult,
-        thirdPartyDeveloperTools,
-        webmcpTools,
-        comments: commentsResult?.formatter,
-        commentsSnapshotRegenerated:
-          commentsResult?.commentsSnapshotRegenerated,
-        errorMessage: this.#diagnostic?.message,
-      },
-      dataFormat,
-    );
+    return await this.format(context, {
+      detailedConsoleMessage,
+      consoleMessages,
+      consoleErrors,
+      snapshot,
+      detailedNetworkRequest,
+      networkRequests,
+      traceInsight: this.#attachedTraceInsight,
+      traceCustomTrack: this.#attachedTraceCustomTrack,
+      traceSummary: this.#attachedTraceSummary,
+      extensions,
+      lighthouseResult: this.#attachedLighthouseResult,
+      thirdPartyDeveloperTools,
+      webmcpTools,
+      comments: commentsResult?.formatter,
+      commentsSnapshotRegenerated: commentsResult?.commentsSnapshotRegenerated,
+      errorMessage: this.#diagnostic?.message,
+    });
   }
 
   getConsoleMessageStableId(
@@ -1082,7 +1066,6 @@ export class McpResponse implements Response {
       commentsSnapshotRegenerated?: 'standard' | 'verbose';
       errorMessage?: string;
     },
-    dataFormat: DataFormat = 'default',
   ): Promise<{
     content: Array<TextContent | ImageContent>;
     structuredContent: object;
@@ -1172,28 +1155,6 @@ export class McpResponse implements Response {
       sameDocument?: boolean;
       geolocation?: {latitude: number; longitude: number};
     } = {};
-
-    // Загружаем кодек только для выбранного компактного формата.
-    let compactEncode: ((val: unknown) => string) | undefined;
-    if (dataFormat === 'toon') {
-      try {
-        compactEncode = await getToonEncode();
-      } catch (cause) {
-        throw new Error(
-          'The `@toon-format/toon` codec could not be loaded for --experimentalDataFormat=toon. Check the verified server package.',
-          {cause},
-        );
-      }
-    } else if (dataFormat === 'gcf') {
-      try {
-        compactEncode = await getGcfEncode();
-      } catch (cause) {
-        throw new Error(
-          'The `@blackwell-systems/gcf` codec could not be loaded for --experimentalDataFormat=gcf. Check the verified server package.',
-          {cause},
-        );
-      }
-    }
 
     const ownershipViews = new Map<McpPage, PageOwnershipView>();
     const getOwnershipView = async (
@@ -1613,11 +1574,7 @@ Call ${handleDialog(this.#config.resolved).name} to handle it before continuing.
       } else {
         structuredContent.snapshot = data.snapshot.toJSON();
         response.push('## Latest page snapshot');
-        response.push(
-          compactEncode
-            ? compactEncode(structuredContent.snapshot)
-            : data.snapshot.toString(),
-        );
+        response.push(data.snapshot.toString());
       }
     }
 
@@ -1682,17 +1639,10 @@ Call ${handleDialog(this.#config.resolved).name} to handle it before continuing.
 
         structuredContent.heapSnapshotAggregates = paginationData.items;
         response.push(
-          compactEncode
-            ? compactEncode(
-                paginationData.items.map(aggregate => ({
-                  ...aggregate,
-                  className: formatName(aggregate.className, formatOptions),
-                })),
-              )
-            : HeapSnapshotFormatter.formatAggregates(
-                paginationData.items,
-                formatOptions,
-              ),
+          HeapSnapshotFormatter.formatAggregates(
+            paginationData.items,
+            formatOptions,
+          ),
         );
       }
       const nodes = this.#heapSnapshotOptions.nodes;
@@ -1771,17 +1721,10 @@ Call ${handleDialog(this.#config.resolved).name} to handle it before continuing.
         structuredContent.pagination = paginationData.pagination;
         response.push(...paginationData.info);
         response.push(
-          compactEncode
-            ? compactEncode(
-                paginationData.items.map(diff => ({
-                  ...diff,
-                  className: formatName(diff.className, formatOptions),
-                })),
-              )
-            : HeapSnapshotFormatter.formatDiffSummary(
-                paginationData.items,
-                formatOptions,
-              ),
+          HeapSnapshotFormatter.formatDiffSummary(
+            paginationData.items,
+            formatOptions,
+          ),
         );
         structuredContent.heapSnapshotClassDiffs = paginationData.items;
       }
@@ -1795,23 +1738,16 @@ Call ${handleDialog(this.#config.resolved).name} to handle it before continuing.
         );
         structuredContent.pagination = paginationData.pagination;
         response.push(
-          compactEncode
-            ? compactEncode({
-                ...classDiff,
-                className: formatName(classDiff.className, formatOptions),
-              })
-            : HeapSnapshotFormatter.formatDetailedClassDiffHeader(
-                classDiff,
-                formatOptions,
-              ),
+          HeapSnapshotFormatter.formatDetailedClassDiffHeader(
+            classDiff,
+            formatOptions,
+          ),
         );
         response.push(...paginationData.info);
         response.push(
-          compactEncode
-            ? compactEncode(paginationData.items)
-            : HeapSnapshotFormatter.formatDetailedClassDiffObjects(
-                paginationData.items,
-              ),
+          HeapSnapshotFormatter.formatDetailedClassDiffObjects(
+            paginationData.items,
+          ),
         );
         structuredContent.heapSnapshotDetailedClassDiff = {
           classDiff,
@@ -1844,18 +1780,9 @@ Call ${handleDialog(this.#config.resolved).name} to handle it before continuing.
       const objectInfo = this.#heapSnapshotOptions.objectInfo;
       if (objectInfo) {
         response.push('### Object Details');
-        if (compactEncode) {
-          response.push(
-            compactEncode({
-              ...objectInfo,
-              name: formatName(objectInfo.name, formatOptions),
-            }),
-          );
-        } else {
-          response.push(
-            HeapSnapshotFormatter.formatObjectInfo(objectInfo, formatOptions),
-          );
-        }
+        response.push(
+          HeapSnapshotFormatter.formatObjectInfo(objectInfo, formatOptions),
+        );
         structuredContent.heapSnapshotObjectDetails = objectInfo;
       }
       const contextAnalysis = this.#heapSnapshotOptions.contextAnalysis;
@@ -1879,12 +1806,7 @@ Call ${handleDialog(this.#config.resolved).name} to handle it before continuing.
         structuredContent.pagination = paginationData.pagination;
         response.push(...paginationData.info);
         response.push(
-          compactEncode
-            ? compactEncode(report)
-            : HeapSnapshotFormatter.formatContextAnalysis(
-                report,
-                formatOptions,
-              ),
+          HeapSnapshotFormatter.formatContextAnalysis(report, formatOptions),
         );
         structuredContent.heapSnapshotContextAnalysis = report;
       }
@@ -1985,11 +1907,7 @@ Call ${handleDialog(this.#config.resolved).name} to handle it before continuing.
           structuredContent.networkRequests = paginationData.items.map(i =>
             i.toJSON(),
           );
-          response.push(
-            ...(compactEncode
-              ? [compactEncode(structuredContent.networkRequests)]
-              : paginationData.items.map(i => i.toString())),
-          );
+          response.push(...paginationData.items.map(i => i.toString()));
         }
       } else {
         response.push('No requests found.');
@@ -2011,11 +1929,7 @@ Call ${handleDialog(this.#config.resolved).name} to handle it before continuing.
           item.toJSON(),
         );
         response.push(...paginationData.info);
-        if (compactEncode) {
-          response.push(compactEncode(structuredContent.consoleMessages));
-        } else {
-          response.push(...paginationData.items.map(item => item.toString()));
-        }
+        response.push(...paginationData.items.map(item => item.toString()));
         if (
           structuredContent.consoleMessages.some(
             message => 'stackTrace' in message,
@@ -2035,11 +1949,7 @@ Call ${handleDialog(this.#config.resolved).name} to handle it before continuing.
       const shown = grouped.slice(0, MAX_CONSOLE_ERRORS);
       structuredContent.consoleErrors = shown.map(item => item.toJSON());
       response.push('## Console errors during this call');
-      if (compactEncode) {
-        response.push(compactEncode(structuredContent.consoleErrors));
-      } else {
-        response.push(...shown.map(item => item.toString()));
-      }
+      response.push(...shown.map(item => item.toString()));
       if (grouped.length > shown.length) {
         response.push(
           `${grouped.length - shown.length} more not shown. Call ${LIST_CONSOLE_MESSAGES_TOOL_NAME} to list them.`,
@@ -2050,9 +1960,7 @@ Call ${handleDialog(this.#config.resolved).name} to handle it before continuing.
     if (data.comments) {
       const commentsJson = data.comments.toJSON();
       structuredContent.comments = commentsJson;
-      response.push(
-        compactEncode ? compactEncode(commentsJson) : data.comments.toString(),
-      );
+      response.push(data.comments.toString());
       if (data.commentsSnapshotRegenerated) {
         response.push(
           `Note: DevTools comments regenerated the ${data.commentsSnapshotRegenerated} text snapshot.`,
@@ -2065,11 +1973,7 @@ Call ${handleDialog(this.#config.resolved).name} to handle it before continuing.
     if (this.#webAuthnFormatter) {
       structuredContent.webauthnAuthenticator =
         this.#webAuthnFormatter.toJSON();
-      response.push(
-        compactEncode
-          ? compactEncode(structuredContent.webauthnAuthenticator)
-          : this.#webAuthnFormatter.toString(),
-      );
+      response.push(this.#webAuthnFormatter.toString());
     }
 
     if (this.#cssStylesData) {
@@ -2115,11 +2019,7 @@ Call ${handleDialog(this.#config.resolved).name} to handle it before continuing.
       );
 
       structuredContent.matchedStyles = formatter.toJSON();
-      if (compactEncode) {
-        response.push(compactEncode(structuredContent.matchedStyles));
-      } else {
-        response.push(formatter.toString());
-      }
+      response.push(formatter.toString());
     }
 
     if (data.errorMessage) {

@@ -63,12 +63,10 @@
   },
   "homepage": "https://github.com/YarikMix/agentic-browser-mcp#readme",
   "devDependencies": {
-    "@blackwell-systems/gcf": "2.6.1",
     "@google/genai": "3.6.1",
     "@modelcontextprotocol/client": "2.4.0",
     "@modelcontextprotocol/core": "2.4.0",
     "@modelcontextprotocol/server": "2.4.0",
-    "@toon-format/toon": "4.4.0",
     "@types/node": "26.6.6",
     "@types/semver": "7.8.0",
     "@types/sinon": "22.0.2",
@@ -81,18 +79,6 @@
     "typescript": "npm:@typescript/typescript6@6.0.2",
     "yargs": "18.2.0",
     "zod": "4.6.7"
-  },
-  "peerDependencies": {
-    "@blackwell-systems/gcf": "^2.2.2",
-    "@toon-format/toon": "^4.1.0"
-  },
-  "peerDependenciesMeta": {
-    "@toon-format/toon": {
-      "optional": true
-    },
-    "@blackwell-systems/gcf": {
-      "optional": true
-    }
   },
   "engines": {
     "node": "^20.19.0 || ^22.12.0 || >=23"

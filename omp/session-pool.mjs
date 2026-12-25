@@ -22,7 +22,14 @@ import path from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
 
 import {publicTools} from './catalog.mjs';
+import {
+  launchEnvironment,
+  parseLaunchOptions,
+  validateLaunchOptions,
+} from './launch-options.mjs';
 import {formatThrownError, selectDiagnostic} from './scenario.mjs';
+
+export {validateLaunchOptions} from './launch-options.mjs';
 
 const native = {
   callTool,
@@ -274,162 +281,26 @@ export function managedPaths(home = os.homedir()) {
   };
 }
 
-const booleans = new Set([
-  'pageIdRouting',
-  'devtoolsComments',
-  'bringPagesToFront',
-  'usageStatistics',
-  'categoryExtensions',
-  'categoryExperimentalThirdParty',
-  'categoryExperimentalWebmcp',
-  'javascriptEvaluation',
-  'fileNavigations',
-  'allowUnrestrictedPaths',
-  'performanceCrux',
-  'sourceMaps',
-  'experimentalVision',
-  'experimentalStructuredContent',
-  'experimentalToonFormat',
-]);
-const strings = new Set([
-  'browserUrl',
-  'filesystemRoot',
-  'workspace',
-  'blockedUrlPattern',
-  'allowedUrlPattern',
-]);
-
-/** Validate without rewriting argv or the existing launcher's literal env semantics. */
-export function validateLaunchOptions(args, env = {}, timeout) {
-  if (
-    !Array.isArray(args) ||
-    args.some(
-      value => typeof value !== 'string' || /[\x00-\x1f\x7f]/.test(value),
-    ) ||
-    !object(env) ||
-    (timeout !== undefined && (!Number.isSafeInteger(timeout) || timeout < 0))
-  ) {
-    fail('BROWSER_PROFILE_UNSUPPORTED');
-  }
-  for (const [key, value] of Object.entries(env)) {
-    if (
-      !['CDM_FILESYSTEM_ROOT', 'CDM_EXTRA_ARGS'].includes(key) ||
-      typeof value !== 'string' ||
-      /[\x00-\x1f\x7f]/.test(value)
-    ) {
-      fail('BROWSER_PROFILE_UNSUPPORTED');
-    }
-  }
-  if (env.CDM_FILESYSTEM_ROOT && !path.isAbsolute(env.CDM_FILESYSTEM_ROOT)) {
-    fail('BROWSER_PROFILE_UNSUPPORTED');
-  }
-  const effective = new Map();
-  const extra = env.CDM_EXTRA_ARGS?.trim();
-  const argv = extra ? [...args, ...extra.split(/\s+/)] : args;
-  for (let index = 0; index < argv.length; index++) {
-    const match = /^--([a-zA-Z][a-zA-Z0-9]*)(?:=(.*))?$/.exec(argv[index]);
-    if (!match) {
-      fail('BROWSER_PROFILE_UNSUPPORTED');
-    }
-    const name = match[1];
-    let value = match[2];
-    if (booleans.has(name)) {
-      if (value === undefined && ['true', 'false'].includes(argv[index + 1])) {
-        value = argv[++index];
-      }
-      if (value !== undefined && value !== 'true' && value !== 'false') {
-        fail('BROWSER_PROFILE_UNSUPPORTED');
-      }
-      effective.set(name, value !== 'false');
-    } else if (name === 'idleTimeout') {
-      value ??= argv[++index];
-      // Повторяем контракт duration.ts без зависимости OMP от сборки сервера.
-      const duration =
-        typeof value === 'string' && /^(\d+)([smh])$/.exec(value);
-      const ms = duration
-        ? Number(duration[1]) * {s: 1000, m: 60000, h: 3600000}[duration[2]]
-        : 0;
-      if (!ms || ms > 2_147_483_647) {
-        fail('BROWSER_PROFILE_UNSUPPORTED');
-      }
-      effective.set(name, value);
-    } else if (strings.has(name)) {
-      value ??= argv[++index];
-      if (!value || value.startsWith('--')) {
-        fail('BROWSER_PROFILE_UNSUPPORTED');
-      }
-      if (name === 'filesystemRoot' || name === 'workspace') {
-        if (!path.isAbsolute(value)) {
-          fail('BROWSER_PROFILE_UNSUPPORTED');
-        }
-      }
-      if (name === 'browserUrl') {
-        let endpoint;
-        try {
-          endpoint = new URL(value);
-        } catch {
-          fail('BROWSER_PROFILE_UNSUPPORTED');
-        }
-        if (
-          endpoint.protocol !== 'http:' ||
-          !['127.0.0.1', 'localhost', '[::1]'].includes(endpoint.hostname) ||
-          !endpoint.port ||
-          endpoint.username ||
-          endpoint.password ||
-          endpoint.search ||
-          endpoint.hash ||
-          endpoint.pathname !== '/'
-        ) {
-          fail('BROWSER_PROFILE_UNSUPPORTED');
-        }
-      }
-      effective.set(name, value);
-    } else {
-      fail('BROWSER_PROFILE_UNSUPPORTED');
-    }
-  }
-  if (
-    !effective.has('browserUrl') ||
-    effective.get('pageIdRouting') !== true ||
-    (effective.has('blockedUrlPattern') && effective.has('allowedUrlPattern'))
-  ) {
-    fail('BROWSER_PROFILE_UNSUPPORTED');
-  }
-  return {
-    args: [...args],
-    env: {...env},
-    ...(timeout === undefined ? {} : {timeout}),
-  };
-}
-
-/** Общий выбор формата и фонового режима без изменения сохранённого профиля. */
+/** Общий разбор ограничений без изменения сохранённого профиля. */
 export function actorOptions(profile) {
-  const extra = profile.env?.CDM_EXTRA_ARGS?.trim();
-  const argv = extra ? [...profile.args, ...extra.split(/\s+/)] : profile.args;
-  const effective = new Map();
-  for (let index = 0; index < argv.length; index++) {
-    const match =
-      /^--(experimentalStructuredContent|experimentalToonFormat|bringPagesToFront)(?:=(true|false))?$/.exec(
-        argv[index],
-      );
-    if (match) {
-      const value =
-        match[2] ??
-        (['true', 'false'].includes(argv[index + 1]) ? argv[++index] : 'true');
-      effective.set(match[1], value === 'true');
-    }
-  }
-  const explicit =
-    effective.has('experimentalStructuredContent') ||
-    effective.has('experimentalToonFormat');
+  const {effective} = parseLaunchOptions(
+    profile.args.slice(1),
+    profile.env,
+    profile.timeout,
+  );
+  const explicit = effective.has('experimentalStructuredContent');
   return {
     config: explicit
       ? profile
       : {
           ...profile,
-          args: [...profile.args, '--experimentalStructuredContent=true'],
+          args: [
+            profile.args[0],
+            '--experimentalStructuredContent=true',
+            ...profile.args.slice(1),
+          ],
         },
-    structured: effective.get('experimentalStructuredContent') ?? !explicit,
+    structured: effective.get('experimentalStructuredContent') ?? true,
     background: effective.get('bringPagesToFront') === false,
   };
 }
@@ -590,16 +461,15 @@ export class BrowserSessionPool {
 
   constructor({serverConfig, expectedVersion, tools, sdk = native}) {
     this.#options = actorOptions(serverConfig);
+    const env = {
+      ...launchEnvironment(this.#options.config.env),
+      CHROME_DEVTOOLS_MCP_NATIVE_TRANSPORT: 'omp-stdio',
+    };
     this.#config = {
       ...this.#options.config,
-      env: {
-        ...this.#options.config.env,
-        CHROME_DEVTOOLS_MCP_NATIVE_TRANSPORT: 'omp-stdio',
-      },
-      envLiteralKeys: [
-        ...(this.#options.config.envLiteralKeys ?? []),
-        'CHROME_DEVTOOLS_MCP_NATIVE_TRANSPORT',
-      ],
+      env,
+      envPolicy: 'literal',
+      envLiteralKeys: Object.keys(env),
     };
     this.#version = expectedVersion;
     this.#sdk = sdk;

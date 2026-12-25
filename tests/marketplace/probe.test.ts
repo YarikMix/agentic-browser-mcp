@@ -60,7 +60,7 @@ describe('isolated plugin stdio probe', () => {
       assert.deepEqual(starts[1].argv, [...base, '--experimentalVision=true']);
       for (const start of starts) {
         assert.equal(start.extra, '');
-        assert.equal(start.filesystemRoot, undefined);
+        assert.equal(start.filesystemRoot, '');
         assert.equal(start.discovery, '1');
         assert.equal(start.statistics, '1');
         assert.equal(start.updates, '1');

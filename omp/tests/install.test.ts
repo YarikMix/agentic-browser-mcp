@@ -29,7 +29,11 @@ import {
 import {catalogKey, publicTools, readCatalog} from '../catalog.mjs';
 import {packageRelease} from '../package-release.mjs';
 import {runScenario as sourceScenario} from '../scenario.mjs';
-import {actorOptions, readManagedProfile} from '../session-pool.mjs';
+import {
+  actorOptions,
+  readManagedProfile,
+  validateLaunchOptions,
+} from '../session-pool.mjs';
 
 import {native} from './fixtures/host.ts';
 
@@ -712,6 +716,7 @@ test('release packager stamps one server identity and SDK names without shipping
     assert.deepEqual((await fs.readdir(staged)).sort(), [
       'catalog.mjs',
       'extension.mjs',
+      'launch-options.mjs',
       'package.json',
       'scenario.mjs',
       'session-pool.mjs',
@@ -794,6 +799,7 @@ test('release packager rejects bad versions and missing or duplicate source stam
     for (const name of [
       'extension.mjs',
       'session-pool.mjs',
+      'launch-options.mjs',
       'catalog.mjs',
       'scenario.mjs',
       'package.json',
@@ -1543,6 +1549,550 @@ for (const mode of [
   });
 }
 
+const noncanonicalArrayOptions = [
+  ['blocked-urlPattern', 'https://one.invalid/*', 'https://two.invalid/*'],
+  ['blockedUrl-pattern', 'https://one.invalid/*', 'https://two.invalid/*'],
+  ['allowed-urlPattern', 'https://one.invalid/*', 'https://two.invalid/*'],
+  ['allowedUrl-pattern', 'https://one.invalid/*', 'https://two.invalid/*'],
+  ['filesystem-Root', '/tmp/one', '/tmp/two'],
+].flatMap(([name, first, second]) => [
+  [`--${name}`, first, second],
+  [`--${name}=${first}`, second],
+]);
+
+for (const viaEnv of [false, true]) {
+  test(`removed and managed-only forbidden options refuse before writes (${viaEnv ? 'extra' : 'argv'})`, async () => {
+    const f = await installerFixture();
+    try {
+      const {installOmpBrowser} = await f.installer();
+      for (const option of [
+        '--workspace=/tmp/files',
+        '--allowUnrestrictedPaths=false',
+        '--allow-unrestricted-paths=0',
+        '--experimentalToonFormat=false',
+        '--experimentalDataFormat=gcf',
+        '--experimentalMemory=false',
+        '--memoryDebugging',
+        '--memoryDebugging=true',
+        '--memoryDebugging=false',
+        '--memory-debugging=false',
+        '--no-memory-debugging',
+        '--config=false',
+        '--tabOwnershipDir=0',
+        '--tabOwnershipDir=false',
+        '--config=0',
+        '--filesystemRoot=/tmp/conflicting-root',
+        '--experimentalScreencastFps=30',
+        ...noncanonicalArrayOptions,
+      ]) {
+        const options = Array.isArray(option) ? option : [option];
+        const baseArgs = Array.isArray(option)
+          ? [
+              f.route.args[0],
+              '--browserUrl=http://127.0.0.1:9333',
+              '--pageIdRouting',
+            ]
+          : f.route.args;
+        const route = {
+          ...f.route,
+          args: [...baseArgs, ...(viaEnv ? [] : options)],
+          env: {
+            ...f.route.env,
+            CDM_FILESYSTEM_ROOT: Array.isArray(option)
+              ? ''
+              : f.route.env.CDM_FILESYSTEM_ROOT,
+            CDM_EXTRA_ARGS: `${f.route.env.CDM_EXTRA_ARGS}${viaEnv ? ` ${options.join(' ')}` : ''}`,
+          },
+        };
+        await fs.writeFile(
+          nativeConfig,
+          JSON.stringify({mcpServers: {'chrome-devtools': route}}),
+        );
+        const before = await snapshot(state);
+        const config = await fs.readFile(nativeConfig);
+        for (const apply of [false, true]) {
+          await assert.rejects(
+            installOmpBrowser({...f.options, apply}, f.dependencies),
+            {code: 'OMP_BROWSER_PROFILE_UNSUPPORTED'},
+            options.join(' '),
+          );
+          assert.deepEqual(await snapshot(state), before);
+          assert.deepEqual(await fs.readFile(nativeConfig), config);
+          assert.deepEqual(f.links, []);
+        }
+      }
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+
+test('managed validation preserves canonical fps, dashed restrictions, zero timeout and literal profile identity', () => {
+  const args = [
+    '--browser-url=http://127.0.0.1:9333',
+    '--page-id-routing',
+    '--no-javascript-evaluation',
+    '--bring-pages-to-front=false',
+    '--performance-crux=false',
+    '--usage-statistics=false',
+    '--allowed-url-pattern=https://example.test/*',
+    '--filesystem-root',
+    '/tmp/explicit files',
+    '/tmp/second',
+    '--screencastFps=30',
+    '--filesystemRoot=/tmp/third',
+    '/tmp/fourth',
+    '--category-experimentalWebmcp=false',
+    '--category-experimentalThirdParty=true',
+  ];
+  const env = {
+    CDM_EXTRA_ARGS: '--devtools-comments=false\u00a0--source-maps=false',
+  };
+  assert.deepEqual(validateLaunchOptions(args, env, 0), {
+    args,
+    env,
+    timeout: 0,
+  });
+  const withoutFps = args.filter(arg => arg !== '--screencastFps=30');
+  for (const fps of ['0', '-1', '1.5', '01', '1e1', '+1', '9007199254740992']) {
+    assert.throws(
+      () =>
+        validateLaunchOptions(
+          [...withoutFps, `--screencastFps=${fps}`],
+          env,
+          0,
+        ),
+      {code: 'BROWSER_PROFILE_UNSUPPORTED'},
+      fps,
+    );
+  }
+});
+
+test('duplicate scalars within argv, within extra and across sources refuse before writes', async () => {
+  const f = await installerFixture();
+  try {
+    const {installOmpBrowser} = await f.installer();
+    for (const [name, first, last] of [
+      ['browserUrl', 'http://127.0.0.1:1', 'http://127.0.0.1:2'],
+      ['idleTimeout', '30m', '1s'],
+      ['screencastFps', '30', '1'],
+    ]) {
+      for (const source of ['argv', 'extra', 'mixed']) {
+        const args = [f.route.args[0], '--pageIdRouting'];
+        if (name !== 'browserUrl') {
+          args.push('--browserUrl=http://127.0.0.1:1');
+        }
+        const firstOption = `--${name}=${first}`;
+        const lastOption = `--${name}=${last}`;
+        if (source !== 'extra') {
+          args.push(firstOption);
+        }
+        if (source === 'argv') {
+          args.push(lastOption);
+        }
+        let extra = lastOption;
+        if (source === 'argv') {
+          extra = '';
+        } else if (source === 'extra') {
+          extra = `${firstOption} ${lastOption}`;
+        }
+        const env = {...f.route.env, CDM_EXTRA_ARGS: extra};
+        assert.throws(() => validateLaunchOptions(args.slice(1), env), {
+          code: 'BROWSER_PROFILE_UNSUPPORTED',
+        });
+        assert.throws(() => actorOptions({command: 'sh', args, env}), {
+          code: 'BROWSER_PROFILE_UNSUPPORTED',
+        });
+        const route = {...f.route, args, env};
+        await fs.writeFile(
+          nativeConfig,
+          JSON.stringify({mcpServers: {'chrome-devtools': route}}),
+        );
+        const before = await snapshot(state);
+        const config = await fs.readFile(nativeConfig);
+        for (const apply of [false, true]) {
+          await assert.rejects(
+            installOmpBrowser({...f.options, apply}, f.dependencies),
+            {code: 'OMP_BROWSER_PROFILE_UNSUPPORTED'},
+          );
+          assert.deepEqual(await snapshot(state), before);
+          assert.deepEqual(await fs.readFile(nativeConfig), config);
+          assert.deepEqual(f.links, []);
+        }
+      }
+    }
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('managed roots reject ambiguous sources without discarding same-source roots', () => {
+  const base = ['--browserUrl=http://127.0.0.1:1', '--pageIdRouting'];
+  for (const env of [
+    {CDM_FILESYSTEM_ROOT: '/tmp/environment'},
+    {CDM_EXTRA_ARGS: '--filesystemRoot=/tmp/extra'},
+    {
+      CDM_FILESYSTEM_ROOT: '/tmp/environment',
+      CDM_EXTRA_ARGS: '--filesystemRoot=/tmp/extra',
+    },
+  ]) {
+    assert.throws(
+      () => validateLaunchOptions([...base, '--filesystemRoot=/tmp/argv'], env),
+      {code: 'BROWSER_PROFILE_UNSUPPORTED'},
+    );
+  }
+  assert.throws(
+    () =>
+      validateLaunchOptions(base, {
+        CDM_FILESYSTEM_ROOT: '/tmp/environment',
+        CDM_EXTRA_ARGS: '--filesystemRoot=/tmp/extra',
+      }),
+    {code: 'BROWSER_PROFILE_UNSUPPORTED'},
+  );
+  const args = [
+    ...base,
+    '--filesystemRoot',
+    '/tmp/one',
+    '/tmp/two',
+    '--filesystemRoot=/tmp/three',
+  ];
+  assert.deepEqual(validateLaunchOptions(args), {args, env: {}});
+});
+
+test('real launcher preserves literal roots and last extra options without an accidental temporary root', async () => {
+  const f = await installation('release', undefined, 'out/Default/gen/src');
+  try {
+    const plugin = `${f.plugin} #%`;
+    await fs.rename(f.plugin, plugin);
+    f.plugin = plugin;
+    await fs.cp(
+      path.join(workspace, 'plugins/chrome-devtools/bin/run.sh'),
+      path.join(f.plugin, 'bin/run.sh'),
+    );
+    await fs.writeFile(
+      path.join(
+        f.plugin,
+        'server/out/Default/gen/src/bin/chrome-devtools-mcp.js',
+      ),
+      'console.log(JSON.stringify({args: process.argv.slice(2), discovery: process.env.CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY}));',
+    );
+    const base = ['--browserUrl=http://127.0.0.1:1', '--pageIdRouting'];
+    const root = path.join(f.root, 'explicit files');
+    const injection = path.join(f.root, 'must-not-exist');
+    for (const entry of [
+      {
+        args: ['--filesystemRoot', root],
+        env: {},
+        roots: ['--filesystemRoot', root],
+      },
+      {
+        args: [`--filesystemRoot=${root}`],
+        env: {},
+        roots: [`--filesystemRoot=${root}`],
+      },
+      {
+        args: [
+          '--filesystemRoot',
+          root,
+          '/tmp/second',
+          '--filesystemRoot=/tmp/third',
+        ],
+        env: {},
+        roots: [
+          '--filesystemRoot',
+          root,
+          '/tmp/second',
+          '--filesystemRoot=/tmp/third',
+        ],
+      },
+      {
+        args: [],
+        env: {CDM_FILESYSTEM_ROOT: root},
+        prefix: ['--filesystemRoot', root],
+        roots: [],
+      },
+      {
+        args: [],
+        env: {
+          CDM_EXTRA_ARGS:
+            '--filesystem-root=/tmp/extra\u00a0--bringPagesToFront=false',
+        },
+        roots: ['--filesystem-root=/tmp/extra', '--bringPagesToFront=false'],
+      },
+      {
+        args: [],
+        env: {
+          CDM_EXTRA_ARGS:
+            '--filesystemRoot=/tmp/one /tmp/two --filesystem-root /tmp/three',
+        },
+        roots: [
+          '--filesystemRoot=/tmp/one',
+          '/tmp/two',
+          '--filesystem-root',
+          '/tmp/three',
+        ],
+      },
+      {
+        args: [],
+        env: {},
+        prefix: [
+          '--filesystemRoot',
+          path.join(f.root, `omp-browser-${process.getuid?.()}`),
+        ],
+        roots: [],
+      },
+      {
+        args: [],
+        env: {CDM_FILESYSTEM_ROOT: '/tmp/literal $HOME * --config=false'},
+        prefix: ['--filesystemRoot', '/tmp/literal $HOME * --config=false'],
+        roots: [],
+      },
+    ]) {
+      const result = childProcess.spawnSync(
+        'sh',
+        [path.join(f.plugin, 'bin/run.sh'), ...base, ...entry.args],
+        {
+          env: {
+            PATH: process.env.PATH,
+            HOME: f.root,
+            TMPDIR: f.root,
+            CDM_EXTRA_ARGS: '',
+            ...entry.env,
+          },
+          encoding: 'utf8',
+          timeout: 5000,
+        },
+      );
+      assert.equal(result.status, 0, result.stderr);
+      assert.deepEqual(JSON.parse(result.stdout), {
+        args: [...(entry.prefix ?? []), ...base, ...entry.roots],
+        discovery: '1',
+      });
+    }
+    for (const entry of [
+      {
+        args: ['--filesystemRoot=/tmp/argv'],
+        env: {CDM_FILESYSTEM_ROOT: '/tmp/env'},
+      },
+      {
+        args: ['--filesystemRoot=/tmp/argv'],
+        env: {CDM_EXTRA_ARGS: '--filesystemRoot=/tmp/extra'},
+      },
+      {args: [], env: {CDM_EXTRA_ARGS: '--workspace=/tmp/old'}},
+      {args: ['--allowUnrestrictedPaths=false'], env: {}},
+      {args: ['--memoryDebugging=true'], env: {}},
+      {args: [], env: {CDM_EXTRA_ARGS: '--memory-debugging=false'}},
+      {args: [], env: {CDM_EXTRA_ARGS: '--tabOwnershipDir=0'}},
+      {args: ['--config=false'], env: {}},
+      {args: ['--idleTimeout=30m', '--idleTimeout=1s'], env: {}},
+      {args: [], env: {CDM_EXTRA_ARGS: '--screencastFps=30 --screencastFps=1'}},
+      {args: [], env: {CDM_EXTRA_ARGS: '--browserUrl=http://127.0.0.1:2'}},
+      {args: [], env: {CDM_EXTRA_ARGS: `$(touch ${injection})`}},
+      ...noncanonicalArrayOptions.flatMap(args => [
+        {args, env: {}},
+        {args: [], env: {CDM_EXTRA_ARGS: args.join(' ')}},
+      ]),
+    ]) {
+      const result = childProcess.spawnSync(
+        'sh',
+        [path.join(f.plugin, 'bin/run.sh'), ...base, ...entry.args],
+        {
+          env: {
+            PATH: process.env.PATH,
+            HOME: f.root,
+            TMPDIR: f.root,
+            CDM_EXTRA_ARGS: '',
+            ...entry.env,
+          },
+          encoding: 'utf8',
+          timeout: 5000,
+        },
+      );
+      assert.notEqual(result.status, 0);
+      assert.equal(result.stdout, '');
+      assert.doesNotMatch(
+        result.stderr,
+        /\/tmp\/old|\/tmp\/argv|must-not-exist/,
+      );
+    }
+    await assert.rejects(fs.lstat(injection), {code: 'ENOENT'});
+  } finally {
+    await f.cleanup();
+  }
+});
+
+for (const rootSource of ['default', 'environment']) {
+  test(`real launcher preserves split restrictions with ${rootSource} root`, async () => {
+    const f = await installation('release', undefined, 'out/Default/gen/src');
+    try {
+      await fs.cp(
+        path.join(workspace, 'plugins/chrome-devtools/bin/run.sh'),
+        path.join(f.plugin, 'bin/run.sh'),
+      );
+      await fs.writeFile(
+        path.join(
+          f.plugin,
+          'server/out/Default/gen/src/bin/chrome-devtools-mcp.js',
+        ),
+        [
+          `import yargs from ${JSON.stringify(pathToFileURL(path.join(workspace, 'node_modules/yargs/index.mjs')).href)};`,
+          'const options = yargs(process.argv.slice(2))',
+          "  .parserConfiguration({'strip-aliased': true, 'strip-dashed': true, 'dot-notation': false})",
+          '  .options({',
+          "    browserUrl: {type: 'string'}, pageIdRouting: {type: 'boolean'},",
+          "    filesystemRoot: {type: 'array', string: true},",
+          "    javascriptEvaluation: {type: 'boolean', default: true},",
+          "    bringPagesToFront: {type: 'boolean', default: true},",
+          "    performanceCrux: {type: 'boolean', default: true},",
+          "    usageStatistics: {type: 'boolean', default: true},",
+          "    fileNavigations: {type: 'boolean', default: true},",
+          "    experimentalStructuredContent: {type: 'boolean', default: false},",
+          "    devtoolsComments: {type: 'boolean', default: true},",
+          "    sourceMaps: {type: 'boolean', default: true},",
+          "    idleTimeout: {type: 'string'}, screencastFps: {type: 'number'},",
+          "    allowedUrlPattern: {type: 'array', string: true},",
+          "    blockedUrlPattern: {type: 'array', string: true},",
+          "    categoryExperimentalThirdParty: {type: 'boolean'},",
+          "    categoryExperimentalWebmcp: {type: 'boolean'},",
+          '  })',
+          '  .exitProcess(false).fail(false).parseSync();',
+          'console.log(JSON.stringify(options));',
+        ].join('\n'),
+      );
+      const root =
+        rootSource === 'environment'
+          ? path.join(f.root, 'explicit files')
+          : path.join(f.root, `omp-browser-${process.getuid?.()}`);
+      for (const [name, spellings, values] of [
+        [
+          'blockedUrlPattern',
+          ['blockedUrlPattern', 'blocked-url-pattern'],
+          ['https://one.invalid/*', 'https://two.invalid/*'],
+        ],
+        [
+          'allowedUrlPattern',
+          ['allowedUrlPattern', 'allowed-url-pattern'],
+          ['https://one.invalid/*', 'https://two.invalid/*'],
+        ],
+        [
+          'filesystemRoot',
+          ['filesystemRoot', 'filesystem-root'],
+          ['/tmp/one', '/tmp/two'],
+        ],
+      ] as const) {
+        if (name === 'filesystemRoot' && rootSource === 'environment') {
+          continue;
+        }
+        for (const spelling of spellings) {
+          for (const equals of [false, true]) {
+            for (const source of ['argv', 'extra']) {
+              const options = equals
+                ? [`--${spelling}=${values[0]}`, values[1]]
+                : [`--${spelling}`, ...values];
+              const args = [
+                '--browserUrl=http://127.0.0.1:1',
+                '--pageIdRouting',
+                ...(source === 'argv' ? options : []),
+              ];
+              const env = {
+                CDM_EXTRA_ARGS: [
+                  ...(source === 'extra' ? options : []),
+                  '--category-experimentalThirdParty=false',
+                  '--category-experimentalWebmcp=true',
+                ].join(' '),
+                CDM_FILESYSTEM_ROOT: rootSource === 'environment' ? root : '',
+              };
+              assert.deepEqual(validateLaunchOptions(args, env, 0), {
+                args,
+                env,
+                timeout: 0,
+              });
+              const result = childProcess.spawnSync(
+                'sh',
+                [path.join(f.plugin, 'bin/run.sh'), ...args],
+                {
+                  env: {
+                    PATH: process.env.PATH,
+                    HOME: f.root,
+                    TMPDIR: f.root,
+                    ...env,
+                  },
+                  encoding: 'utf8',
+                  timeout: 5000,
+                },
+              );
+              assert.equal(result.status, 0, result.stderr);
+              const parsed = JSON.parse(result.stdout);
+              assert.deepEqual(Reflect.get(parsed, name), values);
+              assert.deepEqual(
+                parsed.filesystemRoot,
+                name === 'filesystemRoot' ? values : [root],
+              );
+              assert.deepEqual(parsed._, []);
+              assert.equal(parsed.categoryExperimentalThirdParty, false);
+              assert.equal(parsed.categoryExperimentalWebmcp, true);
+            }
+          }
+        }
+      }
+      for (const entry of [
+        {name: 'javascriptEvaluation', extra: 'false', value: false},
+        {name: 'bringPagesToFront', extra: 'false', value: false},
+        {name: 'performanceCrux', extra: 'false', value: false},
+        {name: 'usageStatistics', extra: 'false', value: false},
+        {name: 'fileNavigations', extra: 'false', value: false},
+        {name: 'experimentalStructuredContent', extra: 'false', value: false},
+        {name: 'devtoolsComments', extra: 'false', value: false},
+        {name: 'sourceMaps', extra: 'false', value: false},
+        {
+          name: 'browserUrl',
+          extra: 'http://127.0.0.1:1',
+          value: 'http://127.0.0.1:1',
+        },
+        {name: 'idleTimeout', extra: '30m', value: '30m'},
+        {name: 'screencastFps', extra: '30', value: 30},
+        {
+          name: 'allowedUrlPattern',
+          extra: 'https://example.test/* https://other.test/*',
+          value: ['https://example.test/*', 'https://other.test/*'],
+        },
+      ]) {
+        const args = ['--pageIdRouting'];
+        if (entry.name !== 'browserUrl') {
+          args.push('--browserUrl=http://127.0.0.1:1');
+        }
+        args.push(`--${entry.name}`);
+        const env = {
+          CDM_EXTRA_ARGS: entry.extra,
+          CDM_FILESYSTEM_ROOT: rootSource === 'environment' ? root : '',
+        };
+        validateLaunchOptions(args, env);
+        const result = childProcess.spawnSync(
+          'sh',
+          [path.join(f.plugin, 'bin/run.sh'), ...args],
+          {
+            env: {PATH: process.env.PATH, HOME: f.root, TMPDIR: f.root, ...env},
+            encoding: 'utf8',
+            timeout: 5000,
+          },
+        );
+        assert.equal(result.status, 0, result.stderr);
+        const parsed = JSON.parse(result.stdout);
+        assert.deepEqual(
+          Reflect.get(parsed, entry.name),
+          entry.value,
+          entry.name,
+        );
+        assert.deepEqual(parsed.filesystemRoot, [root], entry.name);
+        assert.equal(parsed.pageIdRouting, true);
+        assert.deepEqual(parsed._, []);
+      }
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+
 for (const [args, extra, structured, background, added] of [
   [[], '', true, false, true],
   [
@@ -1554,7 +2104,7 @@ for (const [args, extra, structured, background, added] of [
   ],
   [['--experimentalStructuredContent=false'], '', false, false, false],
   [['--experimentalStructuredContent', 'false'], '', false, false, false],
-  [[], '--experimentalToonFormat=true', false, false, false],
+  [['--javascriptEvaluation'], 'false', true, false, true],
   [
     ['--experimentalStructuredContent=false'],
     '--experimentalStructuredContent=true --bringPagesToFront=true',
@@ -1570,13 +2120,12 @@ for (const [args, extra, structured, background, added] of [
     false,
   ],
   [
-    ['--experimentalStructuredContent=true'],
-    '--experimentalToonFormat=true',
+    ['--experimental-structured-content=true'],
+    '--experimental-structured-content=false\u00a0--bring-pages-to-front=false',
+    false,
     true,
     false,
-    false,
   ],
-  [[], '--experimentalToonFormat=false', false, false, false],
 ] as const) {
   test(`actor options respect explicit output and last extra-args value (${JSON.stringify([args, extra])})`, async () => {
     const profile = {
@@ -1603,7 +2152,11 @@ for (const [args, extra, structured, background, added] of [
     assert.deepEqual(
       options.config.args,
       added
-        ? [...profile.args, '--experimentalStructuredContent=true']
+        ? [
+            profile.args[0],
+            '--experimentalStructuredContent=true',
+            ...profile.args.slice(1),
+          ]
         : profile.args,
     );
   });
@@ -2050,8 +2603,10 @@ for (const [previousVersion, previousCommit] of [
 for (const damage of [
   'missing-catalog',
   'missing-scenario',
+  'missing-launch-options',
   'symlink-catalog',
   'symlink-scenario',
+  'symlink-launch-options',
   'browser-api',
   'missing-browser-api',
   'scenario-version',
@@ -2059,7 +2614,7 @@ for (const damage of [
   'scenario-tool',
   'scenario-namespace',
 ]) {
-  test(`new release requires both modules and rejects ${damage} without changing current`, async () => {
+  test(`new release requires runtime modules and rejects ${damage} without changing current`, async () => {
     const f = await installerFixture();
     const next = await installation('release', '1.17.0-y.1234567');
     try {
@@ -2118,7 +2673,7 @@ for (const damage of [
         const file = path.join(
           next.plugin,
           'omp',
-          damage.endsWith('catalog') ? 'catalog.mjs' : 'scenario.mjs',
+          `${damage.slice(damage.indexOf('-') + 1)}.mjs`,
         );
         const bytes = await fs.readFile(file);
         await fs.rm(file);
@@ -2473,23 +3028,29 @@ test('WebMCP opt-in preserves an option split between argv and extra args', asyn
   }
 });
 
-test('installer opt-in cannot override a WebMCP opt-out in extra arguments', async () => {
-  const f = await installerFixture();
-  try {
-    f.route.env.CDM_EXTRA_ARGS += ' --categoryExperimentalWebmcp false';
-    await fs.writeFile(
-      nativeConfig,
-      JSON.stringify({mcpServers: {'chrome-devtools': f.route}}),
-    );
-    const {installOmpBrowser} = await f.installer();
-    await assert.rejects(
-      installOmpBrowser({...f.options, enableWebMcp: true}, f.dependencies),
-      {code: 'OMP_BROWSER_PROFILE_UNSUPPORTED'},
-    );
-  } finally {
-    await f.cleanup();
-  }
-});
+for (const flag of [
+  '--categoryExperimentalWebmcp false',
+  '--category-experimentalWebmcp=false',
+  '--no-category-experimental-webmcp',
+]) {
+  test(`installer opt-in cannot override a WebMCP opt-out in extra arguments: ${flag}`, async () => {
+    const f = await installerFixture();
+    try {
+      f.route.env.CDM_EXTRA_ARGS += ` ${flag}`;
+      await fs.writeFile(
+        nativeConfig,
+        JSON.stringify({mcpServers: {'chrome-devtools': f.route}}),
+      );
+      const {installOmpBrowser} = await f.installer();
+      await assert.rejects(
+        installOmpBrowser({...f.options, enableWebMcp: true}, f.dependencies),
+        {code: 'OMP_BROWSER_PROFILE_UNSUPPORTED'},
+      );
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
 
 test('apply does not add experimental third-party category without an explicit flag', async () => {
   const f = await installerFixture();
@@ -2583,6 +3144,7 @@ for (const viaEnv of [false, true]) {
         '--categoryExperimentalWebmcp=true',
         '--devtoolsComments=false',
         '--idleTimeout=30m',
+        '--screencastFps=30',
       ];
       if (viaEnv) {
         f.route.env.CDM_EXTRA_ARGS += ` ${controls.join(' ')}`;
@@ -2619,15 +3181,22 @@ for (const viaEnv of [false, true]) {
         ['--idleTimeout=2147483s'],
         ['--idleTimeout=00030m'],
       ]) {
+        const replacesIdle = controls.some(arg =>
+          arg.startsWith('--idleTimeout'),
+        );
+        const args = replacesIdle
+          ? profile.args.filter(arg => arg !== '--idleTimeout=30m')
+          : profile.args;
+        const extra = replacesIdle
+          ? profile.env.CDM_EXTRA_ARGS.replace('--idleTimeout=30m', '')
+          : profile.env.CDM_EXTRA_ARGS;
         const changed = {
           ...profile,
-          args: [...profile.args, ...(viaEnv ? [] : controls)],
+          args: [...args, ...(viaEnv ? [] : controls)],
           env: {
             ...profile.env,
             ...(viaEnv
-              ? {
-                  CDM_EXTRA_ARGS: `${profile.env.CDM_EXTRA_ARGS} ${controls.join(' ')}`,
-                }
+              ? {CDM_EXTRA_ARGS: `${extra} ${controls.join(' ')}`}
               : {}),
           },
         };
@@ -2651,14 +3220,19 @@ for (const viaEnv of [false, true]) {
         '--idleTimeout',
         '--unknownProfileFlag=true',
       ]) {
+        const replacesIdle = invalid.startsWith('--idleTimeout');
+        const args = replacesIdle
+          ? profile.args.filter(arg => arg !== '--idleTimeout=30m')
+          : profile.args;
+        const extra = replacesIdle
+          ? profile.env.CDM_EXTRA_ARGS.replace('--idleTimeout=30m', '')
+          : profile.env.CDM_EXTRA_ARGS;
         const changed = {
           ...profile,
-          args: [...profile.args, ...(viaEnv ? [] : [invalid])],
+          args: [...args, ...(viaEnv ? [] : [invalid])],
           env: {
             ...profile.env,
-            ...(viaEnv
-              ? {CDM_EXTRA_ARGS: `${profile.env.CDM_EXTRA_ARGS} ${invalid}`}
-              : {}),
+            ...(viaEnv ? {CDM_EXTRA_ARGS: `${extra} ${invalid}`} : {}),
           },
         };
         await fs.writeFile(profileFile, JSON.stringify(changed));

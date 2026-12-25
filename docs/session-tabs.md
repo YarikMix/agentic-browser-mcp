@@ -48,6 +48,16 @@ top-level CLI TUI без явного выбора tools сначала полу
 тот же adapter/actor с прежним approval, а не второй generic MCP.
 Actors разделяют Chrome, cookies и browser-global операции, не отдельные профили.
 
+Managed actor, installer, probe и launcher используют один разбор argv и
+буквального `CDM_EXTRA_ARGS`. Только `--filesystemRoot`/`--filesystem-root`
+и `CDM_FILESYSTEM_ROOT` задают корни, без смешения источников и скрытого временного
+дополнения. Отсутствие корней сохраняет прежний временный каталог launcher.
+Managed запуск не обнаруживает сторонние config и не наследует чужие CDM-флаги
+или opt-in third party. Явные запреты JS, focus, URL, статистики и CrUX, timeout 0
+и structured=false сохраняются; последний extra имеет приоритет. Сценарий без
+structured останавливается до мутации. Удалённые алиасы и форматы не мигрируются;
+точный [контракт профиля](unified-update.md#omp) проверяется до записи и запуска.
+
 Нужны нативные loader, SessionManager и grants API OMP, а не точный номер хоста.
 Release identity сервера и пакета по-прежнему проверяется строго. Перед выпуском
 один новый пакет проверяется на standalone **19.5.0** с реальным изолированным

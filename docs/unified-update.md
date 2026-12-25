@@ -161,16 +161,44 @@ launcher, loopback endpoint, pageIdRouting, FS/URL/focus restrictions, env и ti
 `mcpServers.chrome-devtools` поддерживаемого stdio-контракта. Явный профиль не
 переопределяет конфликтующий существующий route. Unknown/foreign/lossy command,
 env и аргументы отклоняются до записи. Поддерживаются штатный local sh launcher,
-loopback HTTP endpoint и известные текущие аргументы; `--config`, `--slim`,
-`--experimentalScreencast`, `--experimentalFfmpegPath`, прежний alias fps,
-динамические env expressions и cwd override не допускаются. Каталог OMP один;
+loopback HTTP endpoint и известные текущие аргументы. `--config`,
+`--tabOwnershipDir`, `--workspace`, `--allowUnrestrictedPaths`,
+`--experimentalToonFormat`, `--experimentalDataFormat`, `--experimentalMemory`,
+`--slim`, старые video-флаги и alias fps, короткие `-u/-w/-e`, динамические
+native env expressions и cwd override не допускаются, даже с `false` или `0`.
+Внутренний сервер сохраняет явный `--config`; managed профиль его не принимает.
+Каталог OMP один;
 видео — только штатный MP4 страницы, без WebM и записи окна. Пакет со старой
 схемой записи не проходит probe и не активируется.
 
 Optional native `timeout` — целое неотрицательное безопасное число миллисекунд,
 0 отключает timeout; отсутствие не добавляет default. `CDM_FILESYSTEM_ROOT` и
-`CDM_EXTRA_ARGS` сохраняют значение и порядок применения launcher. Старый профиль
-с `--categoryExperimentalThirdParty=true` принимается. Независимая категория
+`CDM_EXTRA_ARGS` сохраняют буквальное значение и порядок: extra применяется
+последним, без shell expansion, eval, кавычек или glob. Разделители extra —
+пробельные символы, включая Unicode; путь с пробелом задаётся отдельным значением
+argv или целиком через `CDM_FILESYSTEM_ROOT`. Default или env-root вставляется
+перед непрерывным потоком args+extra, не разрывая опцию и её значение между
+источниками. Корни задаются одним источником:
+argv, extra или `CDM_FILESYSTEM_ROOT`; смешение источников отвергается, а несколько
+корней из одного источника сохраняются. Только при отсутствии явных корней launcher
+добавляет `${TMPDIR:-/tmp}/omp-browser-<uid>`. `--filesystemRoot` и серверное
+написание `--filesystem-root` равноправны, `--workspace` удалён.
+Actor и probe изолируют CDM-параметры и opt-in third party от ambient env и выставляют
+`CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY=1`; посторонний config не меняет профиль.
+Положительный канонический целый `--screencastFps=30` поддерживается, старый alias — нет.
+`--memoryDebugging` и серверное dashed написание остаются только у внутреннего
+сервера; managed профиль их не принимает даже с `false`. Удалённый alias
+`--experimentalMemory` не поддерживается. Новых memory-возможностей в OMP нет.
+Повторы скалярных `browserUrl`, `idleTimeout` и `screencastFps` запрещены внутри
+argv/extra и между ними: сервер не исполняет их как last-wins. Замените прежнее
+значение, а не добавляйте второе. Boolean-флаги по-прежнему используют последнее
+значение, URL-списки и несколько файловых корней одного источника не схлопываются.
+Для `blockedUrlPattern`, `allowedUrlPattern` и `filesystemRoot` допустимы только
+каноническое camelCase и полностью dashed написание (`blocked-url-pattern`,
+`allowed-url-pattern`, `filesystem-root`). Смешанные имена списков отклоняются
+до записи/запуска: сервер может потерять часть их значений. Смешанные имена
+boolean-категорий остаются допустимыми; исходные args/env не переписываются.
+Явный `--categoryExperimentalThirdParty=true` принимается. Независимая категория
 `--categoryExperimentalWebmcp=true` добавляет `list_webmcp_tools` и
 `execute_webmcp_tool` для обычных инструментов WebMCP. Обе категории выключены
 по умолчанию. Для WebMCP в подключённом Chrome нужен браузерный флаг
@@ -186,8 +214,8 @@ Optional native `timeout` — целое неотрицательное безо
 
 Apply повторяет preflight под private update lock, проверяет candidate и SOURCE,
 выполняет stage/publish/probe перед activate с expected prior target. Новый пакет
-обязан иметь `browserApi:1` вне `omp.extensions`, обычные `catalog.mjs` и
-`scenario.mjs` без symlink. Вшитая identity сценария и точные SDK-имена должны
+обязан иметь `browserApi:1` вне `omp.extensions`, обычные `catalog.mjs`,
+`launch-options.mjs` и `scenario.mjs` без symlink. Вшитая identity сценария и точные SDK-имена должны
 соответствовать серверу и SOURCE; development/null stamp не допускается.
 Сохраняются:
 
@@ -344,8 +372,11 @@ generation, ownership и origin верхнего документа перед �
 
 Без явного выбора формата в argv/`CDM_EXTRA_ARGS` native actor добавляет
 `--experimentalStructuredContent=true` только к запуску, не к сохранённому
-профилю. Явные `--experimentalStructuredContent=false` и
-`--experimentalToonFormat` не переписываются. При несовместимом формате одиночные
+профилю. Default вставляется перед пользовательскими аргументами, чтобы не
+разрывать значение между концом argv и началом extra. Явный
+`--experimentalStructuredContent=false` не переписывается; последнее значение
+из extra остаётся решающим, включая dashed написание. Компактные TOON/GCF
+форматы и их флаги удалены без замены. При отключённом structured одиночные
 tools работают как прежде, сценарий прекращается до new_page/ввода.
 Явное включение structured поддерживается; JSON не дублируется в TUI.
 

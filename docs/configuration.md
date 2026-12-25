@@ -69,11 +69,11 @@ The Chrome DevTools MCP server supports the following configuration option:
   - **Type:** boolean
   - **Default:** `false`
 
-- **`--browserUrl`/ `--browser-url`, `-u`**
+- **`--browserUrl`/ `--browser-url`**
   Connect to a running, debuggable Chrome instance (e.g. `http://127.0.0.1:9222`). For more details see: https://github.com/ChromeDevTools/chrome-devtools-mcp/blob/main/docs/advanced-usage.md#connecting-to-a-running-chrome-instance.
   - **Type:** string
 
-- **`--wsEndpoint`/ `--ws-endpoint`, `-w`**
+- **`--wsEndpoint`/ `--ws-endpoint`**
   WebSocket endpoint to connect to a running Chrome instance (e.g., ws://127.0.0.1:9222/devtools/browser/<id>). Alternative to --browserUrl.
   - **Type:** string
 
@@ -86,7 +86,7 @@ The Chrome DevTools MCP server supports the following configuration option:
   - **Type:** boolean
   - **Default:** `false`
 
-- **`--executablePath`/ `--executable-path`, `-e`**
+- **`--executablePath`/ `--executable-path`**
   Path to custom Chrome executable.
   - **Type:** string
 
@@ -181,7 +181,7 @@ The Chrome DevTools MCP server supports the following configuration option:
   - **Type:** boolean
   - **Default:** `false`
 
-- **`--memoryDebugging`/ `--memory-debugging`, `--experimentalMemory`**
+- **`--memoryDebugging`/ `--memory-debugging`**
   Whether to enable memory debugging tools.
   - **Type:** boolean
   - **Default:** `false`
@@ -249,12 +249,7 @@ The Chrome DevTools MCP server supports the following configuration option:
   - **Type:** boolean
   - **Default:** `false`
 
-- **`--allowUnrestrictedPaths`/ `--allow-unrestricted-paths`**
-  If set, disables the default path restriction that applies when the MCP client does not negotiate the roots capability. By default, tools that read or write local files are restricted to the OS temp directory when no roots are configured. Use this only when connecting a trusted local client that does not implement MCP roots and requires access to paths outside the temp directory.
-  - **Type:** boolean
-  - **Default:** `false`
-
-- **`--filesystemRoot`/ `--filesystem-root`, `--workspace`**
+- **`--filesystemRoot`/ `--filesystem-root`**
   A directory that filesystem tools are allowed to access. May be specified more than once.
   - **Type:** array
   - **Default:** `OS temp directory`

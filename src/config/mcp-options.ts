@@ -40,8 +40,6 @@ export interface McpArguments
   experimentalVision: boolean;
   memoryDebugging: boolean;
   experimentalStructuredContent: boolean;
-  experimentalToonFormat: boolean;
-  experimentalDataFormat?: 'default' | 'toon' | 'gcf';
   experimentalIncludeAllPages: boolean;
   experimentalInteropTools: boolean;
   screencastFps?: number;
@@ -57,7 +55,6 @@ export interface McpArguments
   clearcutIncludePidHeader: boolean;
   idleTimeout?: string;
   redactNetworkHeaders: boolean;
-  allowUnrestrictedPaths: boolean;
   filesystemRoot?: string[];
   config?: string;
   watchConfig: boolean;
@@ -135,30 +132,12 @@ export const mcpOptions: McpOptions = {
     type: 'boolean',
     default: false,
     describe: 'Whether to enable memory debugging tools.',
-    alias: 'experimentalMemory',
     reloadable: true,
   },
   experimentalStructuredContent: {
     type: 'boolean',
     default: false,
     describe: 'Whether to output structured formatted content.',
-    reloadable: true,
-  },
-  experimentalToonFormat: {
-    type: 'boolean',
-    default: false,
-    describe:
-      'Deprecated: use --experimentalDataFormat=toon instead. Whether to format structured data using TOON (requires @toon-format/toon).',
-    hidden: true,
-    reloadable: true,
-  },
-  experimentalDataFormat: {
-    type: 'string',
-    defaultDescription: 'default',
-    describe:
-      'Override format for structured data in text responses. Default uses built-in formatters. "toon" (requires @toon-format/toon) or "gcf" (requires @blackwell-systems/gcf) replace structured content with the specified encoding.',
-    choices: ['default', 'toon', 'gcf'],
-    hidden: true,
     reloadable: true,
   },
   experimentalIncludeAllPages: {
@@ -294,21 +273,9 @@ export const mcpOptions: McpOptions = {
     default: false,
     reloadable: true,
   },
-  allowUnrestrictedPaths: {
-    type: 'boolean',
-    default: false,
-    deprecated: 'Use --workspace=/ instead.',
-    describe:
-      'If set, disables the default path restriction that applies when the MCP client does not negotiate ' +
-      'the roots capability. By default, tools that read or write local files are restricted to the OS temp directory when ' +
-      'no roots are configured. Use this only when connecting a trusted local client that does not implement ' +
-      'MCP roots and requires access to paths outside the temp directory.',
-    reloadable: true,
-  },
   filesystemRoot: {
     type: 'array',
     string: true,
-    alias: 'workspace',
     default: DEFAULT_FILESYSTEM_ROOT,
     defaultDescription: 'OS temp directory',
     describe:
@@ -398,7 +365,6 @@ export const CONFLICTING_ARGS: Array<Array<keyof McpOptions>> = [
   ['autoConnect', 'isolated'],
   ['autoConnect', 'executablePath'],
   ['blockedUrlPattern', 'allowedUrlPattern'],
-  ['allowUnrestrictedPaths', 'filesystemRoot'],
   ['categoryPwa', 'autoConnect'],
   ['categoryPwa', 'browserUrl', 'wsEndpoint'],
 ];

@@ -39,7 +39,12 @@ export async function installation(
   const plugin = path.join(root, 'плагин files');
   await mkdir(path.join(plugin, 'omp'), {recursive: true});
   await mkdir(path.join(plugin, 'bin'));
-  for (const name of ['extension.mjs', 'session-pool.mjs', 'catalog.mjs']) {
+  for (const name of [
+    'extension.mjs',
+    'session-pool.mjs',
+    'catalog.mjs',
+    'launch-options.mjs',
+  ]) {
     await cp(path.join('omp', name), path.join(plugin, 'omp', name));
   }
   const operations = [

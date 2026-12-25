@@ -15,7 +15,7 @@ import {ConfigLocator} from '../src/config/ConfigLocator.js';
 import {ConfigParser} from '../src/config/ConfigParser.js';
 import {McpContext} from '../src/McpContext.js';
 import {McpPage} from '../src/McpPage.js';
-import {McpResponse, type DataFormat} from '../src/McpResponse.js';
+import {McpResponse} from '../src/McpResponse.js';
 import {ownershipStoreError} from '../src/ownership/FileLocks.js';
 import {loadState, resolveClientKey} from '../src/ownership/session-state.mjs';
 import {OwnershipError} from '../src/ownership/types.js';
@@ -1985,7 +1985,7 @@ describe('ToolHandler', () => {
       const controller = new AbortController();
       const pending = handler.handle({pageId: 1}, {signal: controller.signal});
       await settle();
-      sinon.assert.calledOnceWithExactly(responseHandle, context, 'default');
+      sinon.assert.calledOnceWithExactly(responseHandle, context);
       controller.abort();
       await assert.rejects(pending, {name: 'AbortError'});
       const paused = sinon.spy();
@@ -2641,56 +2641,6 @@ describe('ToolHandler', () => {
       sinon.assert.notCalled(handler);
     });
   });
-
-  const dataFormatCases: Array<{argv: string[]; expected: DataFormat}> = [
-    {argv: [], expected: 'default'},
-    {argv: ['--experimentalToonFormat'], expected: 'toon'},
-    {argv: ['--experimentalDataFormat=gcf'], expected: 'gcf'},
-    {
-      argv: ['--experimentalToonFormat', '--experimentalDataFormat=default'],
-      expected: 'default',
-    },
-    {
-      argv: ['--experimentalToonFormat', '--experimentalDataFormat=gcf'],
-      expected: 'gcf',
-    },
-  ];
-  for (const {argv, expected} of dataFormatCases) {
-    it(`resolves data format ${expected} from [${argv.join(' ')}]`, async () => {
-      const tool: ToolDefinition = {
-        name: 'global_tool',
-        description: 'A global tool',
-        annotations: {
-          category: ToolCategory.NAVIGATION,
-          readOnlyHint: true,
-        },
-        schema: {},
-        blockedByDialog: false,
-        concurrency: 'exclusive',
-        verifyFilesSchema: {},
-        handler: async () => undefined,
-      };
-      const mockContext = createMockMcpContext();
-      mockContext.ensureBrowser.resolves(
-        getMockBrowser({
-          process: sinon.createStubInstance(ChildProcess),
-        }),
-      );
-      const handleStub = sinon
-        .stub(McpResponse.prototype, 'handle')
-        .resolves({content: [], structuredContent: {}});
-      const config = parseConfig(argv);
-
-      await new ToolHandler(
-        tool,
-        config,
-        async () => mockContext,
-        sinon.spy(),
-      ).handle({});
-
-      sinon.assert.calledOnceWithExactly(handleStub, mockContext, expected);
-    });
-  }
 
   it('passes devToolsData and pageUrl to logger', async () => {
     const baseTool: ToolDefinition = {
@@ -4253,7 +4203,7 @@ describe('ToolHandler', () => {
         sinon.match.instanceOf(McpResponse),
         mockContext,
       );
-      sinon.assert.calledOnceWithExactly(handleStub, mockContext, 'default');
+      sinon.assert.calledOnceWithExactly(handleStub, mockContext);
     });
 
     it('defaults to concurrency none', () => {

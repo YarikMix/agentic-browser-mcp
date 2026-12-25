@@ -139,8 +139,8 @@ sequenceDiagram
   `latest.json`; отдельного checker нет. Проверки:
   [startup/help без обновлений](../tests/e2e/lazy-startup.test.ts) и
   [отказ старому checker в архиве](../tests/verify-npm-package.test.ts).
-  Ошибка компактного кодека сохраняет причину без команды установки сервера:
-  [McpResponse](../tests/McpResponse.test.ts). Eval читает только явный skill-path:
+  Компактные TOON/GCF-кодеки удалены: актуального продуктового потребителя нет.
+  Eval читает только явный skill-path:
   [подготовка prompt](../scripts/eval-prompt.mjs),
   [проверки](../tests/eval-prompt.test.ts).
 - **Запуск и состав сервера.** Единственный bin — `chrome-devtools-mcp`,
@@ -153,6 +153,12 @@ sequenceDiagram
   [состав архива](../tests/verify-npm-package.test.ts),
   [version/discovery](../tests/e2e/lazy-startup.test.ts),
   [MCP и файловые корни](../tests/index.test.ts), [roots](../tests/roots.test.ts).
+  Managed installer, actor и launcher используют
+  [один разбор профиля](../omp/launch-options.mjs), без workspace/unrestricted
+  aliases и стороннего config discovery. Extra остаётся буквальным и последним;
+  корни разных источников конфликтуют. Проверки:
+  [профиль и реальный launcher в fixture](../omp/tests/install.test.ts),
+  [ограничения actor](../omp/tests/session-pool.test.ts).
 - **Каталог и видео.** [createTools](../src/tools/tools.ts) формирует один полный
   набор; категории и явные флаги по-прежнему ограничивают доступность.
   [screencast](../src/tools/screencast.ts) пишет только MP4 viewport страницы

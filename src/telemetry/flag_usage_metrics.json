@@ -327,11 +327,13 @@
   },
   {
     "name": "experimental_toon_format_present",
-    "flagType": "boolean"
+    "flagType": "boolean",
+    "isDeprecated": true
   },
   {
     "name": "experimental_toon_format",
-    "flagType": "boolean"
+    "flagType": "boolean",
+    "isDeprecated": true
   },
   {
     "name": "screenshot_format_present",
@@ -361,7 +363,8 @@
   },
   {
     "name": "experimental_data_format_present",
-    "flagType": "boolean"
+    "flagType": "boolean",
+    "isDeprecated": true
   },
   {
     "name": "experimental_data_format",
@@ -371,15 +374,18 @@
       "EXPERIMENTAL_DATA_FORMAT_DEFAULT",
       "EXPERIMENTAL_DATA_FORMAT_TOON",
       "EXPERIMENTAL_DATA_FORMAT_GCF"
-    ]
+    ],
+    "isDeprecated": true
   },
   {
     "name": "allow_unrestricted_paths_present",
-    "flagType": "boolean"
+    "flagType": "boolean",
+    "isDeprecated": true
   },
   {
     "name": "allow_unrestricted_paths",
-    "flagType": "boolean"
+    "flagType": "boolean",
+    "isDeprecated": true
   },
   {
     "name": "category_pwa_present",

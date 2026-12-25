@@ -3,19 +3,16 @@
 // found in the LICENSE file.
 
 import assert from 'node:assert';
-import {spawnSync} from 'node:child_process';
-import {writeFileSync} from 'node:fs';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {after, describe, it} from 'node:test';
-import {pathToFileURL} from 'node:url';
 import sinon from 'sinon';
 
 import type {ParsedArguments} from '../src/config/mcp-options.js';
 import type {TargetUniverse} from '../src/devtools/DevtoolsUtils.js';
 import {ConsoleFormatter} from '../src/formatters/ConsoleFormatter.js';
 import type {McpContext} from '../src/McpContext.js';
-import {McpResponse, type DataFormat} from '../src/McpResponse.js';
+import {McpResponse} from '../src/McpResponse.js';
 import {
   parseRawTraceBuffer,
   traceResultIsSuccess,
@@ -102,62 +99,6 @@ after(() => {
 });
 
 describe('McpResponse', () => {
-  for (const [format, codec] of [
-    ['toon', '@toon-format/toon'],
-    ['gcf', '@blackwell-systems/gcf'],
-  ]) {
-    it(`preserves the unavailable ${format} codec cause without suggesting an upstream server`, () => {
-      using directory = createTempDir('codec-unavailable-');
-      const hooks = join(directory.path, 'hooks.mjs');
-      const register = join(directory.path, 'register.mjs');
-      writeFileSync(
-        hooks,
-        [
-          'export async function resolve(specifier, context, nextResolve) {',
-          `  if (specifier === ${JSON.stringify(codec)}) throw new Error('Codec unavailable for test');`,
-          '  return nextResolve(specifier, context);',
-          '}',
-        ].join('\n'),
-      );
-      writeFileSync(
-        register,
-        [
-          "import {register} from 'node:module';",
-          `register(${JSON.stringify(pathToFileURL(hooks).href)});`,
-        ].join('\n'),
-      );
-      const responseModule = pathToFileURL(
-        join(import.meta.dirname, '../src/McpResponse.js'),
-      ).href;
-      const mocksModule = pathToFileURL(
-        join(import.meta.dirname, 'mocks.js'),
-      ).href;
-      const result = spawnSync(
-        process.execPath,
-        [
-          '--import',
-          pathToFileURL(register).href,
-          '--input-type=module',
-          '--eval',
-          [
-            "import assert from 'node:assert/strict';",
-            `import {McpResponse} from ${JSON.stringify(responseModule)};`,
-            `import {createMockMcpContext, createMockServerConfig} from ${JSON.stringify(mocksModule)};`,
-            'const response = new McpResponse(createMockServerConfig());',
-            `await assert.rejects(response.handle(createMockMcpContext(), ${JSON.stringify(format)}), error => {`,
-            `  assert.ok(error.message.includes(${JSON.stringify(codec)}));`,
-            '  assert.doesNotMatch(error.message, /npx|chrome-devtools-mcp@latest|npm install/);',
-            "  assert.equal(error.cause?.message, 'Codec unavailable for test');",
-            '  return true;',
-            '});',
-          ].join('\n'),
-        ],
-        {encoding: 'utf8', timeout: 15_000},
-      );
-      assert.equal(result.status, 0, result.stderr);
-    });
-  }
-
   it('reports trusted uncertain pair failure without enumerating pages or cleanup diagnostics', async () => {
     const context = createMockMcpContext();
     const response = new McpResponse(createMockServerConfig());
@@ -306,56 +247,49 @@ describe('McpResponse', () => {
       errorCode: 'OWNERSHIP_STORE_UNAVAILABLE',
     },
   ];
-  const ownershipFormats: DataFormat[] = ['default', 'toon', 'gcf'];
   for (const ownership of ownershipViews) {
-    for (const format of ownershipFormats) {
-      it(`presents ${ownership.state} ownership in ${format} output`, async () => {
-        const page = createMockMcpPage({
-          target: createMockPuppeteerTarget({targetId: 'real-target'}),
-        });
-        Object.defineProperty(page, 'id', {value: 2});
-        page.url.returns('https://example.com/');
-        page.getTitle.returns('Page title');
-        const context = createMockMcpContext({selectedPage: page});
-        context.getPages.returns([page]);
-        context.isPageSelected.returns(true);
-        context.getPageOwnership.resolves(ownership);
-        const response = new McpResponse(createMockServerConfig());
-        response.setIncludePages(true);
-        const result = await response.handle(context, format);
-        assert.deepStrictEqual(result.structuredContent, {
-          pages: [
-            {
-              id: 2,
-              url: 'https://example.com/',
-              title: 'Page title',
-              selected: true,
-              targetId: 'real-target',
-              ownership,
-            },
-          ],
-        });
-        if (format === 'default') {
-          const text = getTextContent(result.content[0]);
-          assert.match(
-            text,
-            /Page title \(https:\/\/example\.com\/\) targetId=real-target/,
-          );
-          const owner =
-            ownership.state === 'other' ? 'other:session-b' : ownership.state;
-          assert.ok(
-            text.includes(`owner=${owner} canClose=${ownership.canClose}`),
-          );
-          if (ownership.state === 'unknown') {
-            assert.match(text, /errorCode=OWNERSHIP_STORE_UNAVAILABLE/);
-          }
-        }
-        sinon.assert.calledOnceWithExactly(context.getPageOwnership, 2);
-        sinon.assert.notCalled(context.managePageOwnership);
-        assert.equal(JSON.stringify(result).includes('resumeToken'), false);
-        assert.equal(JSON.stringify(result).includes('transferToken'), false);
+    it(`presents ${ownership.state} ownership`, async () => {
+      const page = createMockMcpPage({
+        target: createMockPuppeteerTarget({targetId: 'real-target'}),
       });
-    }
+      Object.defineProperty(page, 'id', {value: 2});
+      page.url.returns('https://example.com/');
+      page.getTitle.returns('Page title');
+      const context = createMockMcpContext({selectedPage: page});
+      context.getPages.returns([page]);
+      context.isPageSelected.returns(true);
+      context.getPageOwnership.resolves(ownership);
+      const response = new McpResponse(createMockServerConfig());
+      response.setIncludePages(true);
+      const result = await response.handle(context);
+      assert.deepStrictEqual(result.structuredContent, {
+        pages: [
+          {
+            id: 2,
+            url: 'https://example.com/',
+            title: 'Page title',
+            selected: true,
+            targetId: 'real-target',
+            ownership,
+          },
+        ],
+      });
+      const text = getTextContent(result.content[0]);
+      assert.match(
+        text,
+        /Page title \(https:\/\/example\.com\/\) targetId=real-target/,
+      );
+      const owner =
+        ownership.state === 'other' ? 'other:session-b' : ownership.state;
+      assert.ok(text.includes(`owner=${owner} canClose=${ownership.canClose}`));
+      if (ownership.state === 'unknown') {
+        assert.match(text, /errorCode=OWNERSHIP_STORE_UNAVAILABLE/);
+      }
+      sinon.assert.calledOnceWithExactly(context.getPageOwnership, 2);
+      sinon.assert.notCalled(context.managePageOwnership);
+      assert.equal(JSON.stringify(result).includes('resumeToken'), false);
+      assert.equal(JSON.stringify(result).includes('transferToken'), false);
+    });
   }
 
   it('filters only the displayed mine list and reads ownership afresh for each response', async () => {
@@ -2921,27 +2855,24 @@ describe('McpResponse heap snapshot formatting', () => {
     assert.deepStrictEqual(Reflect.get(heapData, 'classDiffStats'), totals);
   });
 
-  it('truncates class diff names in compact format', async () => {
+  it('truncates class diff names in built-in output', async () => {
     const context = createMockMcpContext();
-    const toonDiffResponse = new McpResponse(createMockServerConfig());
-    toonDiffResponse.setHeapSnapshotClassDiffs(createMockHeapSnapshotDiff(), {
+    const diffResponse = new McpResponse(createMockServerConfig());
+    diffResponse.setHeapSnapshotClassDiffs(createMockHeapSnapshotDiff(), {
       maxNameLength: 4,
     });
-    const toonDiffResult = await toonDiffResponse.handle(context, 'toon');
-    const toonDiffText = getTextContent(toonDiffResult.content[0]);
-    assert.ok(toonDiffText.includes('Test...'));
+    const diffResult = await diffResponse.handle(context);
+    const diffText = getTextContent(diffResult.content[0]);
+    assert.ok(diffText.includes('Test...'));
 
     const detailedDiff = createMockDetailedClassDiff();
-    const toonDetailedResponse = new McpResponse(createMockServerConfig());
-    toonDetailedResponse.setHeapSnapshotDetailedClassDiff(detailedDiff, {
+    const detailedResponse = new McpResponse(createMockServerConfig());
+    detailedResponse.setHeapSnapshotDetailedClassDiff(detailedDiff, {
       maxNameLength: 4,
     });
-    const toonDetailedResult = await toonDetailedResponse.handle(
-      context,
-      'toon',
-    );
-    const toonDetailedText = getTextContent(toonDetailedResult.content[0]);
-    assert.ok(toonDetailedText.includes('Test...'));
+    const detailedResult = await detailedResponse.handle(context);
+    const detailedText = getTextContent(detailedResult.content[0]);
+    assert.ok(detailedText.includes('Test...'));
   });
 
   describe('duplicate string node IDs', () => {
@@ -3026,21 +2957,21 @@ describe('McpResponse heap snapshot formatting', () => {
     assert.ok(objectText.includes('name: Object'));
   });
 
-  it('truncates object details name in compact format', async () => {
+  it('truncates object details name in built-in output', async () => {
     const context = createMockMcpContext();
-    const toonResponse = new McpResponse(createMockServerConfig());
+    const response = new McpResponse(createMockServerConfig());
     const longNameObjectInfo = {
       ...createMockObjectInfo(),
       name: 'Object_' + 'x'.repeat(150),
     };
-    toonResponse.setHeapSnapshotObjectDetails(longNameObjectInfo, {
+    response.setHeapSnapshotObjectDetails(longNameObjectInfo, {
       maxNameLength: 10,
     });
 
-    const toonResult = await toonResponse.handle(context, 'toon');
-    const toonText = getTextContent(toonResult.content[0]);
-    assert.ok(toonText.includes('### Object Details'));
-    assert.ok(toonText.includes('Object_xxx...'));
+    const result = await response.handle(context);
+    const text = getTextContent(result.content[0]);
+    assert.ok(text.includes('### Object Details'));
+    assert.ok(text.includes('Object_xxx...'));
   });
 
   it('renders the context field usage section for the filtered contexts', async () => {

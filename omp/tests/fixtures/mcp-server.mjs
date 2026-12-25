@@ -20,6 +20,14 @@ const record = event =>
 record({
   event: 'native-startup',
   marker: process.env.CHROME_DEVTOOLS_MCP_NATIVE_TRANSPORT,
+  argv: process.argv.slice(3),
+  environment: {
+    extra: process.env.CDM_EXTRA_ARGS,
+    root: process.env.CDM_FILESYSTEM_ROOT,
+    discovery: process.env.CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY,
+    thirdParty:
+      process.env.CHROME_DEVTOOLS_MCP_CATEGORY_EXPERIMENTAL_THIRD_PARTY,
+  },
 });
 const reply = (id, result) =>
   process.stdout.write(JSON.stringify({jsonrpc: '2.0', id, result}) + '\n');

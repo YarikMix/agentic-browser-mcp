@@ -11,6 +11,7 @@ import {isDeepStrictEqual} from 'node:util';
 export const OMP_RUNTIME_FILES = [
   'catalog.mjs',
   'extension.mjs',
+  'launch-options.mjs',
   'package.json',
   'scenario.mjs',
   'session-pool.mjs',
@@ -62,7 +63,7 @@ export async function inspectOmpPackage(directory, {
   if (manifest.browserApi !== 1) {
     throw new Error('Unsupported OMP browser API');
   }
-  for (const name of ['catalog.mjs', 'scenario.mjs']) {
+  for (const name of ['catalog.mjs', 'launch-options.mjs', 'scenario.mjs']) {
     await regular(name);
   }
   const source = await fs.readFile(path.join(root, 'scenario.mjs'), 'utf8');

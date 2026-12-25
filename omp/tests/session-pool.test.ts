@@ -3621,6 +3621,130 @@ test('one cancelled version waiter cannot abort the shared actor and shutdown dr
   }
 });
 
+test('actor refuses removed or conflicting options before creating a child', async () => {
+  const f = await fixture();
+  try {
+    for (const option of [
+      '--workspace=/tmp/files',
+      '--allowUnrestrictedPaths=false',
+      '--experimentalToonFormat=false',
+      '--experimentalDataFormat=toon',
+      '--config=false',
+      '--tabOwnershipDir=0',
+    ]) {
+      for (const env of [false, true]) {
+        await assert.rejects(
+          f.pool({
+            ...f.config,
+            args: [...f.config.args, ...(env ? [] : [option])],
+            env: {CDM_EXTRA_ARGS: env ? option : ''},
+          }),
+          {code: 'BROWSER_PROFILE_UNSUPPORTED'},
+        );
+        assert.deepEqual(await f.trace(), []);
+      }
+    }
+    await assert.rejects(
+      f.pool({
+        ...f.config,
+        args: [...f.config.args, '--filesystemRoot=/tmp/argv'],
+        env: {CDM_FILESYSTEM_ROOT: '/tmp/env'},
+      }),
+      {code: 'BROWSER_PROFILE_UNSUPPORTED'},
+    );
+    assert.deepEqual(await f.trace(), []);
+  } finally {
+    await f.close();
+  }
+});
+
+test('actor isolates ambient launcher flags and config discovery without rewriting explicit restrictions', async () => {
+  const f = await fixture();
+  const before = {...process.env};
+  const connect = f.bridge.connectToServer;
+  const configs: unknown[] = [];
+  f.bridge.connectToServer = async (...args) => {
+    configs.push(args[1]);
+    return await connect(...args);
+  };
+  process.env.CDM_FILESYSTEM_ROOT = '/unrelated';
+  process.env.CDM_EXTRA_ARGS = '--config=/unrelated';
+  process.env.CHROME_DEVTOOLS_MCP_CATEGORY_EXPERIMENTAL_THIRD_PARTY = '1';
+  try {
+    const config = {
+      ...f.config,
+      args: [
+        ...f.config.args,
+        '--javascript-evaluation=false',
+        '--bring-pages-to-front=false',
+        '--performance-crux=false',
+        '--usage-statistics=false',
+        '--blocked-url-pattern=private.example/*',
+        '--experimental-structured-content=false',
+      ],
+      timeout: 0,
+    };
+    const saved = structuredClone(config);
+    const pool = await f.pool(config);
+    try {
+      const result = await pool.execute(
+        'host-root',
+        'get_server_version',
+        {},
+        callContext(),
+      );
+      assert.deepEqual(config, saved);
+      assert.equal(
+        result.details.structuredContent.agentBrowser.structured,
+        false,
+      );
+      assert.equal(
+        result.details.structuredContent.agentBrowser.background,
+        true,
+      );
+      assert.equal(configs.length, 1);
+      const child = configs[0];
+      assert.ok(child && typeof child === 'object');
+      assert.deepEqual(Reflect.get(child, 'args'), config.args);
+      assert.equal(Reflect.get(child, 'timeout'), 0);
+      const env = Reflect.get(child, 'env');
+      assert.equal(env.CDM_EXTRA_ARGS, '');
+      assert.equal(env.CDM_FILESYSTEM_ROOT, '');
+      assert.equal(env.CHROME_DEVTOOLS_MCP_NO_CONFIG_DISCOVERY, '1');
+      assert.equal(
+        env.CHROME_DEVTOOLS_MCP_CATEGORY_EXPERIMENTAL_THIRD_PARTY,
+        '',
+      );
+      const startup = (await f.trace()).find(
+        entry => entry.event === 'native-startup',
+      );
+      assert.ok(startup);
+      assert.deepEqual(startup.argv, config.args.slice(1));
+      assert.deepEqual(startup.environment, {
+        extra: '',
+        root: '',
+        discovery: '1',
+        thirdParty: '',
+      });
+    } finally {
+      await pool.close();
+    }
+  } finally {
+    for (const key of [
+      'CDM_FILESYSTEM_ROOT',
+      'CDM_EXTRA_ARGS',
+      'CHROME_DEVTOOLS_MCP_CATEGORY_EXPERIMENTAL_THIRD_PARTY',
+    ]) {
+      if (before[key] === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = before[key];
+      }
+    }
+    await f.close();
+  }
+});
+
 test('scenario metadata respects explicit structured format and background choices without changing the profile', async () => {
   const f = await fixture();
   try {
@@ -3631,7 +3755,7 @@ test('scenario metadata respects explicit structured format and background choic
         background: false,
       },
       {
-        args: ['--experimentalToonFormat=true'],
+        args: ['--experimental-structured-content=false'],
         structured: false,
         background: false,
       },

@@ -70,15 +70,6 @@ export {PredefinedNetworkConditions} from 'puppeteer-core/internal/cdp/Predefine
 export * as StringUtilities from '../../../front_end/core/platform/StringUtilities.js';
 // eslint-disable-next-line no-restricted-imports
 export * as Debouncer from '../../../front_end/core/common/Debouncer.js';
-export async function getToonEncode(): Promise<(val: unknown) => string> {
-  const {encode} = await import('@toon-format/toon');
-  return encode;
-}
-export async function getGcfEncode(): Promise<(val: unknown) => string> {
-  const {encodeGeneric} = await import('@blackwell-systems/gcf');
-  return encodeGeneric;
-}
-
 let browserBundle: Promise<typeof BrowserBundle> | undefined;
 
 /**

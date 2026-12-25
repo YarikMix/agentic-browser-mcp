@@ -101,10 +101,6 @@ third_party_bundle("third_party_index_bundle") {
     # Separate files in the same directory.
     "./browser.js",
     "./lighthouse-devtools-mcp-bundle.js",
-
-    # Optional peer dependencies.
-    "@blackwell-systems/gcf",
-    "@toon-format/toon",
   ]
 }
 

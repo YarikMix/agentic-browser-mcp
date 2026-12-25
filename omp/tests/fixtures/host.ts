@@ -58,6 +58,13 @@ export interface Trace {
   pid: number;
   event?: string;
   marker?: string;
+  argv?: string[];
+  environment?: {
+    extra?: string;
+    root?: string;
+    discovery?: string;
+    thirdParty?: string;
+  };
   name?: string;
   method?: string;
   conversationId?: string;
@@ -86,9 +93,15 @@ export async function fixture() {
       return connection;
     },
   };
+  const launcher = path.join(root, 'run.sh');
+  await writeFile(
+    launcher,
+    `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(serverPath)} ${JSON.stringify(root)} "$@"\n`,
+    {mode: 0o700},
+  );
   const config = {
-    command: process.execPath,
-    args: [serverPath, root],
+    command: 'sh',
+    args: [launcher, '--browserUrl=http://127.0.0.1:1', '--pageIdRouting'],
     cwd: root,
     timeout: 5000,
   };

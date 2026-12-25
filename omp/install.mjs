@@ -30,6 +30,7 @@ import {
 } from '../marketplace/lib/transaction.mjs';
 
 import {readCatalog, publicTools, writeCatalog} from './catalog.mjs';
+import {parseLaunchOptions} from './launch-options.mjs';
 import {
   actorOptions,
   managedPaths,
@@ -362,11 +363,15 @@ async function routeProfile(route, candidate, files, current) {
       refuse('OMP_BROWSER_PROFILE_UNSUPPORTED');
     }
   }
-  return validateLaunchOptions(
-    route.args.slice(1),
-    route.env ?? {},
-    route.timeout,
-  );
+  try {
+    return validateLaunchOptions(
+      route.args.slice(1),
+      route.env ?? {},
+      route.timeout,
+    );
+  } catch {
+    refuse('OMP_BROWSER_PROFILE_UNSUPPORTED');
+  }
 }
 
 async function pluginState(target, storedProfile) {
@@ -465,24 +470,24 @@ async function preflight(options, store, files) {
   ) {
     profile = storedProfile;
   }
-  const extra = profile.env.CDM_EXTRA_ARGS?.trim().split(/\s+/) ?? [];
-  const argv = [...profile.args, ...extra];
-  const flag = argv.findLastIndex(
-    arg => arg === webMcp || arg.startsWith(`${webMcp}=`),
+  const {effective} = parseLaunchOptions(
+    profile.args,
+    profile.env,
+    profile.timeout,
   );
-  if (flag !== -1 && manifest.webMcpProfile !== true) {
+  const explicitWebMcp = effective.has('categoryExperimentalWebmcp');
+  if (explicitWebMcp && manifest.webMcpProfile !== true) {
     refuse('OMP_BROWSER_PROFILE_UNSUPPORTED');
   }
   if (options.enableWebMcp) {
     // Не перекрываем явный запрет из argv или CDM_EXTRA_ARGS.
     if (
       manifest.webMcpProfile !== true ||
-      argv[flag] === `${webMcp}=false` ||
-      (argv[flag] === webMcp && argv[flag + 1] === 'false')
+      effective.get('categoryExperimentalWebmcp') === false
     ) {
       refuse('OMP_BROWSER_PROFILE_UNSUPPORTED');
     }
-    if (flag === -1) {
+    if (!explicitWebMcp) {
       profile = withWebMcp;
     }
   }
@@ -620,11 +625,14 @@ export async function installOmpBrowser(options, dependencies = {}) {
       command: 'sh',
       args: [path.join(release.directory, 'bin/run.sh'), ...plan.profile.args],
       env: plan.profile.env,
+      ...(plan.profile.timeout === undefined
+        ? {}
+        : {timeout: plan.profile.timeout}),
     });
     const probe = await probeStdio(
       release.directory,
       config.args.slice(1),
-      Math.min(plan.profile.timeout || 30000, 30000),
+      Math.min(plan.profile.timeout ?? 30000, 30000),
       {env: config.env},
     );
     const upstream = JSON.parse(

@@ -31,26 +31,9 @@ if [ -z "$NODE" ]; then
   exit 1
 fi
 
-FS_ROOT=${CDM_FILESYSTEM_ROOT:-}
-EXTRA=${CDM_EXTRA_ARGS:-}
-
-# Дальше пути и флаги не раскрываем как шаблоны файлов.
-set -f
-
-# Явный корень профиля не заменяем временным; каталог может ещё не существовать.
-HAS_ROOT=false
-for arg in "$@"; do
-  case "$arg" in --filesystemRoot|--filesystemRoot=*) HAS_ROOT=true ;; esac
-done
-if [ -z "$FS_ROOT" ] && [ "$HAS_ROOT" = false ]; then
-  FS_ROOT="${TMPDIR:-/tmp}/omp-browser-$(id -u)"
-fi
-if [ -n "$FS_ROOT" ]; then
-  set -- "$@" --filesystemRoot "$FS_ROOT"
-fi
-
-# extraArgs — последними: при повторе флага сервер берёт последнее значение.
-# shellcheck disable=SC2086 # разбиение по пробелам и есть формат опции
-set -- "$@" $EXTRA
-
-exec "$NODE" "$SERVER" "$@"
+# Единый разбор проверяет оба источника до добавления файловых defaults.
+exec "$NODE" --input-type=module -e '
+  import {pathToFileURL} from "node:url";
+  const {launchServer} = await import(pathToFileURL(process.argv[1]).href);
+  await launchServer(process.argv.slice(2));
+' "$PLUGIN_DIR/omp/launch-options.mjs" "$SERVER" "$@"

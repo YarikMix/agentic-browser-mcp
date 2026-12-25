@@ -67,6 +67,11 @@ async function checker(
     await cp('marketplace/lib', path.join(f.root, 'marketplace/lib'), {
       recursive: true,
     });
+    await mkdir(path.join(f.root, 'omp'));
+    await cp(
+      'omp/launch-options.mjs',
+      path.join(f.root, 'omp/launch-options.mjs'),
+    );
     await mkdir(path.join(f.root, 'plugins'));
     await cp(f.plugin, path.join(f.root, 'plugins/chrome-devtools'), {
       recursive: true,
@@ -187,7 +192,12 @@ if (process.env.PATH.split(checkPath.delimiter)[0] === checkPath.join(checkPath.
       }
       const omp = path.join(plugin, 'omp');
       await mkdir(omp, {recursive: true});
-      for (const name of ['extension.mjs', 'session-pool.mjs', 'catalog.mjs']) {
+      for (const name of [
+        'extension.mjs',
+        'session-pool.mjs',
+        'launch-options.mjs',
+        'catalog.mjs',
+      ]) {
         await cp(path.join('omp', name), path.join(omp, name));
       }
       const manifest = JSON.parse(await readFile('omp/package.json', 'utf8'));
@@ -972,7 +982,11 @@ describe('OMP package launcher', () => {
           'console.log(JSON.stringify(process.argv.slice(2)));',
         );
         const root = path.join(f.root, 'explicit files');
-        const args = scenario === 'argument' ? ['--filesystemRoot', root] : [];
+        const base = ['--browserUrl=http://127.0.0.1:1', '--pageIdRouting'];
+        const args = [
+          ...base,
+          ...(scenario === 'argument' ? ['--filesystemRoot', root] : []),
+        ];
         const {promise, resolve, reject} = Promise.withResolvers<string>();
         execFile(
           'sh',
@@ -988,11 +1002,16 @@ describe('OMP package launcher', () => {
           (error, stdout) => (error ? reject(error) : resolve(stdout)),
         );
         const result = await promise;
-        assert.deepEqual(JSON.parse(result), [
+        const roots = [
           '--filesystemRoot',
           scenario === 'default'
             ? path.join(f.root, `omp-browser-${process.getuid?.()}`)
             : root,
+        ];
+        const expected =
+          scenario === 'argument' ? [...base, ...roots] : [...roots, ...base];
+        assert.deepEqual(JSON.parse(result), [
+          ...expected,
           '--bringPagesToFront=true',
         ]);
       } finally {

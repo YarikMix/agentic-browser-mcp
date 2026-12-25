@@ -63,11 +63,9 @@ describe('cli args parsing', () => {
     fileNavigations: true,
     backgroundNewPages: false,
     redactNetworkHeaders: false,
-    allowUnrestrictedPaths: false,
     filesystemRoot: DEFAULT_FILESYSTEM_ROOT,
     experimentalDevtools: false,
     experimentalVision: false,
-    experimentalToonFormat: false,
     experimentalIncludeAllPages: false,
     experimentalInteropTools: false,
     memoryDebugging: false,
@@ -105,6 +103,15 @@ describe('cli args parsing', () => {
     '--experimental-ffmpeg-path=private-value',
     '--experimentalScreencastFps=10',
     '--experimental-screencast-fps=10',
+    '--workspace=/tmp/removed',
+    '--allowUnrestrictedPaths=false',
+    '--no-allow-unrestricted-paths',
+    '--experimentalToonFormat=false',
+    '--experimental-data-format=gcf',
+    '--experimentalMemory=false',
+    '-u',
+    '-w',
+    '-e',
   ]) {
     it(`rejects the removed recording or tool mode before config access: ${flag}`, () => {
       const locator = new ConfigLocator();
@@ -126,6 +133,11 @@ describe('cli args parsing', () => {
     'experimentalScreencast',
     'experimentalFfmpegPath',
     'experimentalScreencastFps',
+    'workspace',
+    'allowUnrestrictedPaths',
+    'experimentalToonFormat',
+    'experimentalDataFormat',
+    'experimentalMemory',
   ]) {
     it(`rejects the removed config option ${option}`, () => {
       assert.throws(
@@ -394,71 +406,20 @@ describe('cli args parsing', () => {
       assert.deepStrictEqual(args.filesystemRoot, ['/tmp/one', '/tmp/two']);
     });
 
-    it('parses workspace as an alias for filesystem roots', async () => {
+    it('preserves separate root values and mixed-case category spellings', () => {
       const args = parseConfig([
-        '--workspace=/tmp/one',
-        '--workspace=/tmp/two',
+        '--filesystem-root',
+        '/tmp/one files',
+        '/tmp/two',
+        '--category-experimentalWebmcp=false',
+        '--category-experimentalThirdParty=true',
       ]);
-      assert.deepStrictEqual(args.filesystemRoot, ['/tmp/one', '/tmp/two']);
-    });
-
-    it('still accepts unrestricted paths without an explicit root', async () => {
-      const args = parseConfig(['--allow-unrestricted-paths']);
-      assert.strictEqual(args.allowUnrestrictedPaths, true);
-    });
-
-    it('rejects unrestricted paths with a direct filesystem root', async () => {
-      assert.throws(
-        () =>
-          parseConfig([
-            '--allow-unrestricted-paths',
-            '--filesystem-root=/tmp/one',
-          ]),
-        /Arguments allowUnrestrictedPaths and filesystemRoot are mutually exclusive/,
-      );
-    });
-
-    it('rejects a config unrestricted flag with an explicit workspace', async () => {
-      using testConfig = createTempFile(
-        JSON.stringify({allowUnrestrictedPaths: true}),
-        'cd4a.test.config.unrestricted-workspace.json',
-      );
-      assert.throws(
-        () =>
-          parseConfig(['--config', testConfig.path, '--workspace=/tmp/one']),
-        /Arguments allowUnrestrictedPaths and filesystemRoot are mutually exclusive/,
-      );
-    });
-
-    it('rejects a config filesystem root with a CLI unrestricted flag', async () => {
-      using testConfig = createTempFile(
-        JSON.stringify({filesystemRoot: ['/tmp/one']}),
-        'cd4a.test.config.root-unrestricted.json',
-      );
-      assert.throws(
-        () =>
-          parseConfig([
-            '--config',
-            testConfig.path,
-            '--allow-unrestricted-paths',
-          ]),
-        /Arguments allowUnrestrictedPaths and filesystemRoot are mutually exclusive/,
-      );
-    });
-
-    it('lets an explicit false override config unrestricted with a workspace', async () => {
-      using testConfig = createTempFile(
-        JSON.stringify({allowUnrestrictedPaths: true}),
-        'cd4a.test.config.unrestricted-false.json',
-      );
-      const args = parseConfig([
-        '--config',
-        testConfig.path,
-        '--no-allow-unrestricted-paths',
-        '--workspace=/tmp/one',
+      assert.deepStrictEqual(args.filesystemRoot, [
+        '/tmp/one files',
+        '/tmp/two',
       ]);
-      assert.strictEqual(args.allowUnrestrictedPaths, false);
-      assert.deepStrictEqual(args.filesystemRoot, ['/tmp/one']);
+      assert.strictEqual(args.categoryExperimentalWebmcp, false);
+      assert.strictEqual(args.categoryExperimentalThirdParty, true);
     });
 
     it('retains the default filesystem root when no explicit root is set', async () => {
@@ -1611,14 +1572,6 @@ describe('cli args parsing', () => {
       });
     }
   });
-
-  describe('dataFormat', () => {
-    it('keeps experimentalToonFormat and experimentalDataFormat separate', () => {
-      const args = parseConfig(['--experimentalToonFormat']);
-      assert.strictEqual(args.experimentalToonFormat, true);
-      assert.strictEqual(args.experimentalDataFormat, undefined);
-    });
-  });
 });
 
 describe('flag usage telemetry', () => {
@@ -1641,14 +1594,4 @@ describe('flag usage telemetry', () => {
       assert.strictEqual(usage.channel, undefined);
     });
   }
-
-  it('does not report experimentalDataFormat for legacy experimentalToonFormat', async () => {
-    const usage = computeFlagUsage(
-      parseConfig(['--experimentalToonFormat']),
-      mcpOptions,
-    );
-    assert.strictEqual(usage.experimental_toon_format, true);
-    assert.strictEqual(usage.experimental_data_format_present, false);
-    assert.strictEqual(usage.experimental_data_format, undefined);
-  });
 });

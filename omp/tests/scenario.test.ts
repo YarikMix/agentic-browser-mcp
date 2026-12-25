@@ -354,6 +354,43 @@ for (const [reconnected, uncertain] of [
   });
 }
 
+test('native dashed structured opt-out in last extra stops a scenario before mutation', async () => {
+  const f = await fixture();
+  const pool = await f.pool({
+    ...f.config,
+    args: [...f.config.args, '--experimentalStructuredContent=true'],
+    env: {CDM_EXTRA_ARGS: '--experimental-structured-content=false'},
+  });
+  try {
+    const calls: string[] = [];
+    const bridge = Object.fromEntries(
+      operations.map(name => [
+        names[name],
+        async (args: object) => {
+          calls.push(name);
+          return await pool.execute('host-root', name, args, {
+            ...callContext(),
+            tools: Object.values(names),
+          });
+        },
+      ]),
+    );
+    const report = await runScenario(bridge, plan);
+    assert.equal(report.status, 'blocked');
+    assert.equal(report.reason, 'STRUCTURED_FORMAT_REQUIRED');
+    assert.deepEqual(calls, ['get_server_version']);
+    assert.equal(
+      (await f.trace()).some(entry =>
+        ['new_page', 'fill', 'click'].includes(entry.params?.name ?? ''),
+      ),
+      false,
+    );
+  } finally {
+    await pool.close();
+    await f.close();
+  }
+});
+
 test('code-only namespace uncertainty never reports created coordinates or bypasses admission', async () => {
   for (const [meta, expectedReason] of [
     [{}, 'CALL_OUTCOME_UNKNOWN'],
