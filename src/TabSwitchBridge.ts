@@ -8,6 +8,7 @@ import {
   CdpBrowser,
   type Browser,
   type BrowserCDPSession,
+  type Connection,
   type Protocol,
 } from './third_party/browser.js';
 import {markBridgeDiagnostic} from './utils/errorHandling.js';
@@ -643,6 +644,57 @@ export class TabSwitchBridge {
     }
   }
 
+  async #openBrowserSession(
+    connection: Connection,
+    targetInfo: Protocol.Target.TargetInfo,
+    preparation: {signal: AbortSignal; deadline: number},
+    cleanupErrors: unknown[],
+  ): Promise<BrowserCDPSession> {
+    const {signal, deadline} = preparation;
+    const stopped = Promise.withResolvers<never>();
+    const abort = (): void => stopped.reject(signal.reason);
+    const timer = setTimeout(
+      () => stopped.reject(new Error('Bridge operation deadline expired')),
+      Math.max(1, deadline - Date.now()),
+    );
+    let waiting = true;
+    let acquired: BrowserCDPSession | undefined;
+    const release = (session: BrowserCDPSession): void => {
+      void connection
+        .send(
+          'Target.detachFromTarget',
+          {sessionId: session.id()},
+          {timeout: 1000},
+        )
+        .catch(error => {
+          cleanupErrors.push(error);
+        });
+    };
+    signal.addEventListener('abort', abort, {once: true});
+    try {
+      this.#check(preparation);
+      const attachment = connection.createSession(targetInfo).then(session => {
+        if (waiting) {
+          acquired = session;
+        } else {
+          release(session);
+        }
+        return session;
+      });
+      const session = await Promise.race([attachment, stopped.promise]);
+      this.#check(preparation);
+      acquired = undefined;
+      return session;
+    } finally {
+      waiting = false;
+      clearTimeout(timer);
+      signal.removeEventListener('abort', abort);
+      if (acquired) {
+        release(acquired);
+      }
+    }
+  }
+
   async #withControl<T>(
     signal: AbortSignal,
     action: (operation: Operation) => Promise<T>,
@@ -699,15 +751,26 @@ export class TabSwitchBridge {
         throw new Error('Live browser CDP connection unavailable');
       }
       this.#check(preparation);
-      ({sessionId: rootSessionId} = await connection.send(
-        'Target.attachToBrowserTarget',
+      const {targetInfo: browserTarget} = await connection.send(
+        'Target.getTargetInfo',
         undefined,
         {timeout: Math.max(1, deadline - Date.now())},
-      ));
-      root = connection.session(rootSessionId) ?? undefined;
-      if (!root) {
-        throw new Error('Browser root CDP session unavailable');
+      );
+      this.#check(preparation);
+      if (
+        browserTarget.type !== 'browser' ||
+        typeof browserTarget.targetId !== 'string' ||
+        !browserTarget.targetId.trim()
+      ) {
+        throw new Error('Live browser CDP target identity unavailable');
       }
+      root = await this.#openBrowserSession(
+        connection,
+        browserTarget,
+        preparation,
+        cleanupErrors,
+      );
+      rootSessionId = root.id();
       this.#check(preparation);
       stage = 'create-hidden-control';
       ({targetId} = await root.send(

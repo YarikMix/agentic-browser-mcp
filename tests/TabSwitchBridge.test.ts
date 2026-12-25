@@ -8,9 +8,16 @@ import {describe, it} from 'node:test';
 import vm from 'node:vm';
 import sinon from 'sinon';
 
+import {BrowserManager} from '../src/BrowserManager.js';
 import {McpResponse} from '../src/McpResponse.js';
 import {TabSwitchBridge, TabSwitchBridgeError} from '../src/TabSwitchBridge.js';
-import {CdpBrowser, type Protocol} from '../src/third_party/browser.js';
+import {
+  CdpBrowser,
+  Connection,
+  type BrowserCDPSession,
+  type ConnectionTransport,
+  type Protocol,
+} from '../src/third_party/browser.js';
 import {formatToolDiagnostic} from '../src/utils/errorHandling.js';
 
 import {
@@ -164,10 +171,17 @@ function bridgeFixture() {
   const browser = createMockPuppeteerBrowser(connection);
   const root = createMockCDPSession();
   root.id.returns('root-session');
-  connection.send
-    .withArgs('Target.attachToBrowserTarget')
-    .resolves({sessionId: 'root-session'});
-  connection.session.withArgs('root-session').returns(root);
+  connection.send.withArgs('Target.getTargetInfo', undefined).resolves({
+    targetInfo: {
+      targetId: 'live-browser',
+      type: 'browser',
+      title: '',
+      url: '',
+      attached: true,
+      canAccessOpener: false,
+    },
+  });
+  connection.createSession.resolves(root);
   const rootRelease = connection.send
     .withArgs('Target.detachFromTarget', {sessionId: 'root-session'})
     .resolves({});
@@ -314,8 +328,8 @@ describe('TabSwitchBridge', () => {
     assert.equal(pair.first.targetId, 'first-target');
     sinon.assert.notCalled(f.browser.target);
     sinon.assert.calledOnceWithMatch(
-      f.connection.send.withArgs('Target.attachToBrowserTarget'),
-      'Target.attachToBrowserTarget',
+      f.connection.send.withArgs('Target.getTargetInfo'),
+      'Target.getTargetInfo',
       undefined,
       sinon.match({timeout: sinon.match.number}),
     );
@@ -329,25 +343,25 @@ describe('TabSwitchBridge', () => {
     sinon.assert.notCalled(f.connection.dispose);
   });
 
-  it('uses a real browser-root attachment and releases that exact session in the isolated GN browser', async () => {
+  it('opens and releases the live manual root in the isolated GN Chromium fixture', async () => {
     await withBrowser(async browser => {
       assert.ok(browser instanceof CdpBrowser);
       const connection = browser._connection;
       const send = sinon.spy(connection, 'send');
-      const resolve = connection.session.bind(connection);
+      const createSession = connection.createSession.bind(connection);
       const cached = sinon
         .stub(browser, 'target')
         .throws(new Error('Cached target must not be used'));
       const cause = new Error('Stop before hidden target creation');
-      let rootId: string | undefined;
-      let queried = false;
-      const lookup = sinon.stub(connection, 'session').callsFake(id => {
-        const session = resolve(id);
-        if (session && rootId === undefined) {
-          rootId = id;
-          const rootSend = session.send.bind(session);
+      let root: BrowserCDPSession | undefined;
+      const attach = sinon
+        .stub(connection, 'createSession')
+        .callsFake(async targetInfo => {
+          assert.equal(targetInfo.type, 'browser');
+          root = await createSession(targetInfo);
+          const rootSend = root.send.bind(root);
           sinon
-            .stub(session, 'send')
+            .stub(root, 'send')
             .callThrough()
             .withArgs('Target.createTarget')
             .callsFake(async () => {
@@ -357,19 +371,15 @@ describe('TabSwitchBridge', () => {
                 {timeout: 1000},
               );
               assert.ok(targetInfos.some(info => info.type === 'page'));
-              queried = true;
               throw cause;
             });
-        }
-        return session;
-      });
+          return root;
+        });
       try {
         await assert.rejects(
           new TabSwitchBridge(browser).withObservation(
             new AbortController().signal,
-            async () => {
-              assert.fail('Observation must not begin');
-            },
+            async () => assert.fail('Observation must not begin'),
           ),
           error => {
             assert.ok(error instanceof TabSwitchBridgeError);
@@ -378,61 +388,197 @@ describe('TabSwitchBridge', () => {
             return true;
           },
         );
-        assert.equal(queried, true);
-        assert.ok(rootId);
-        assert.equal(resolve(rootId), null);
-        sinon.assert.calledOnce(send.withArgs('Target.attachToBrowserTarget'));
+        assert.ok(root);
+        assert.equal(connection.session(root.id()), null);
+        sinon.assert.calledOnce(attach);
+        sinon.assert.calledOnceWithMatch(
+          send.withArgs('Target.getTargetInfo'),
+          'Target.getTargetInfo',
+          undefined,
+          sinon.match({timeout: sinon.match.number}),
+        );
         sinon.assert.calledOnceWithExactly(
-          send.withArgs('Target.detachFromTarget', {sessionId: rootId}),
+          send.withArgs('Target.detachFromTarget', {sessionId: root.id()}),
           'Target.detachFromTarget',
-          {sessionId: rootId},
+          {sessionId: root.id()},
           {timeout: 1000},
         );
         sinon.assert.notCalled(cached);
         assert.equal(browser.connected, true);
       } finally {
-        lookup.restore();
+        attach.restore();
         cached.restore();
         send.restore();
       }
     });
   });
 
-  it('releases the returned root session ID even when Puppeteer has no session object', async () => {
+  it('keeps a committed filtered control and independent sessions isolated with the real Connection and TargetManager', async () => {
     const f = bridgeFixture();
-    f.connection.session.withArgs('root-session').returns(null);
-    await assert.rejects(
-      f.bridge.withObservation(new AbortController().signal, async () =>
-        assert.fail('No callback'),
-      ),
-      error => {
-        assert.ok(error instanceof TabSwitchBridgeError);
-        assert.equal(error.stage, 'open-browser-session');
-        assert.equal(error.effectPossible, false);
-        assert.ok(error.cause instanceof Error);
-        return true;
+    const commands: Array<{method: string; sessionId?: string}> = [];
+    const info = (targetId: string, type: string, url = '') => ({
+      targetId,
+      type,
+      url,
+      title: '',
+      attached: true,
+      canAccessOpener: false,
+    });
+    const browserInfo = info('live-browser', 'browser');
+    const controlInfo = info(
+      'hidden-control',
+      'other',
+      `${origin}/control.html`,
+    );
+    const neighborInfo = info('neighbor', 'other', 'https://neighbor.test/');
+    const filter = BrowserManager.makeTargetFilter();
+    assert.equal(filter({url: () => controlInfo.url}), false);
+    const emit = (message: object) =>
+      transport.onmessage?.(JSON.stringify(message));
+    const transport: ConnectionTransport = {
+      send(message) {
+        const command = JSON.parse(message);
+        commands.push(command);
+        void (async () => {
+          let result: unknown = {};
+          if (command.method === 'Target.getTargetInfo' && !command.sessionId) {
+            result = {targetInfo: browserInfo};
+          } else if (
+            command.method === 'Target.attachToTarget' ||
+            command.method === 'Target.attachToBrowserTarget'
+          ) {
+            const targetId = command.params?.targetId ?? browserInfo.targetId;
+            const targetInfo =
+              targetId === browserInfo.targetId ? browserInfo : controlInfo;
+            const sessionId = `${targetId}-session`;
+            emit({
+              method: 'Target.attachedToTarget',
+              sessionId: command.sessionId,
+              params: {sessionId, targetInfo, waitingForDebugger: false},
+            });
+            result = {sessionId};
+          } else if (command.method === 'Target.detachFromTarget') {
+            emit({
+              method: 'Target.detachedFromTarget',
+              sessionId: command.sessionId,
+              params: {sessionId: command.params.sessionId},
+            });
+          } else if (command.sessionId === 'live-browser-session') {
+            result = await f.root.send(command.method, command.params);
+          } else if (command.sessionId === 'hidden-control-session') {
+            if (command.method === 'Runtime.enable') {
+              emit({
+                method: 'Runtime.executionContextCreated',
+                sessionId: command.sessionId,
+                params: {
+                  context: {
+                    id: 100,
+                    uniqueId: 'control-context',
+                    origin,
+                    name: '',
+                    auxData: {frameId: f.frame.id, isDefault: true},
+                  },
+                },
+              });
+            }
+            result = await f.control.send(command.method, command.params);
+          }
+          emit({id: command.id, sessionId: command.sessionId, result});
+        })().catch(error => {
+          emit({
+            id: command.id,
+            sessionId: command.sessionId,
+            error: {message: String(error)},
+          });
+        });
       },
+      close() {},
+    };
+    const connection = new Connection(
+      '',
+      transport,
+      0,
+      1000,
+      false,
+      undefined,
+      () => undefined,
     );
-    sinon.assert.calledOnceWithExactly(
-      f.rootRelease,
-      'Target.detachFromTarget',
-      {sessionId: 'root-session'},
-      {timeout: 1000},
+    const browser = new CdpBrowser(
+      connection,
+      [],
+      null,
+      undefined,
+      undefined,
+      filter,
+      undefined,
+      false,
+      true,
+      true,
+      false,
+      undefined,
+      undefined,
+      () => undefined,
     );
-    sinon.assert.notCalled(f.root.send);
-    sinon.assert.notCalled(f.create);
+    const cached = sinon
+      .stub(browser, 'target')
+      .throws(new Error('Cached target must not be used'));
+    try {
+      await browser._attach(undefined);
+      emit({
+        method: 'Target.targetCreated',
+        params: {targetInfo: neighborInfo},
+      });
+      emit({
+        method: 'Target.attachedToTarget',
+        params: {
+          sessionId: 'neighbor-session',
+          targetInfo: neighborInfo,
+          waitingForDebugger: false,
+        },
+      });
+      const neighbor = connection.session('neighbor-session');
+      assert.ok(neighbor);
+      const targets = browser.targets();
+      assert.ok(targets.some(target => target.url() === neighborInfo.url));
+      await new TabSwitchBridge(browser).withObservation(
+        new AbortController().signal,
+        async () => {
+          const control = connection.session('hidden-control-session');
+          assert.ok(control);
+          assert.equal(control.detached, false);
+          assert.equal(connection.session('neighbor-session'), neighbor);
+          assert.deepEqual(browser.targets(), targets);
+          assert.equal(
+            commands.some(
+              command =>
+                command.method === 'Target.setAutoAttach' &&
+                command.sessionId === 'live-browser-session',
+            ),
+            false,
+          );
+        },
+      );
+      assert.equal(connection.session('live-browser-session'), null);
+      assert.equal(connection.session('hidden-control-session'), null);
+      assert.equal(connection.session('neighbor-session'), neighbor);
+      assert.equal(neighbor.detached, false);
+      assert.deepEqual(browser.targets(), targets);
+      sinon.assert.notCalled(cached);
+    } finally {
+      browser._detach();
+      browser._targetManager().dispose();
+      connection.dispose();
+    }
   });
 
   it('does not create a hidden target after cancellation during root attachment', async () => {
     const f = bridgeFixture();
     const controller = new AbortController();
     const cause = new Error('Cancelled during attachment');
-    f.connection.send
-      .withArgs('Target.attachToBrowserTarget')
-      .callsFake(async () => {
-        controller.abort(cause);
-        return {sessionId: 'root-session'};
-      });
+    f.connection.createSession.callsFake(async () => {
+      controller.abort(cause);
+      return f.root;
+    });
     await assert.rejects(
       f.bridge.withObservation(controller.signal, async () =>
         assert.fail('No callback'),
@@ -448,10 +594,73 @@ describe('TabSwitchBridge', () => {
     sinon.assert.notCalled(f.root.send);
   });
 
+  for (const targetInfo of [
+    {targetId: 'not-browser', type: 'page'},
+    {targetId: '', type: 'browser'},
+  ]) {
+    it(`refuses invalid live browser identity ${JSON.stringify(targetInfo)} before attachment`, async () => {
+      const f = bridgeFixture();
+      f.connection.send
+        .withArgs('Target.getTargetInfo', undefined)
+        .resolves({targetInfo});
+      await assert.rejects(
+        f.bridge.createPair(new AbortController().signal),
+        error => {
+          assert.ok(error instanceof TabSwitchBridgeError);
+          assert.equal(error.stage, 'open-browser-session');
+          return true;
+        },
+      );
+      sinon.assert.notCalled(f.connection.createSession);
+      sinon.assert.notCalled(f.root.send);
+    });
+  }
+
+  for (const stop of ['abort', 'deadline']) {
+    it(`releases a late manual root once without blocking ${stop} or leaking its timer`, async () => {
+      const clock = sinon.useFakeTimers();
+      try {
+        const f = bridgeFixture();
+        const controller = new AbortController();
+        const pending = Promise.withResolvers<BrowserCDPSession>();
+        const entered = Promise.withResolvers<void>();
+        f.connection.createSession.callsFake(() => {
+          entered.resolve();
+          return pending.promise;
+        });
+        const failure = assert.rejects(
+          f.bridge.createPair(controller.signal),
+          error => {
+            assert.ok(error instanceof TabSwitchBridgeError);
+            assert.equal(error.stage, 'open-browser-session');
+            assert.equal(error.effectPossible, false);
+            return true;
+          },
+        );
+        await entered.promise;
+        if (stop === 'abort') {
+          controller.abort(new Error('Cancelled while attaching'));
+        } else {
+          await clock.tickAsync(5000);
+        }
+        await failure;
+        sinon.assert.notCalled(f.rootRelease);
+        assert.equal(clock.countTimers(), 0);
+        pending.resolve(f.root);
+        await clock.tickAsync(0);
+        sinon.assert.calledOnce(f.rootRelease);
+        sinon.assert.notCalled(f.root.send);
+        assert.equal(clock.countTimers(), 0);
+      } finally {
+        clock.restore();
+      }
+    });
+  }
+
   it('preserves a root attachment failure before observation without retry', async () => {
     const f = bridgeFixture();
     const cause = new Error('Root attachment failed');
-    f.connection.send.withArgs('Target.attachToBrowserTarget').rejects(cause);
+    f.connection.createSession.rejects(cause);
     await assert.rejects(
       f.bridge.withObservation(new AbortController().signal, async () =>
         assert.fail('No callback'),
@@ -464,9 +673,7 @@ describe('TabSwitchBridge', () => {
         return true;
       },
     );
-    sinon.assert.calledOnce(
-      f.connection.send.withArgs('Target.attachToBrowserTarget'),
-    );
+    sinon.assert.calledOnce(f.connection.createSession);
     sinon.assert.notCalled(f.rootRelease);
     sinon.assert.notCalled(f.root.send);
   });

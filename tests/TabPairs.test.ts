@@ -276,6 +276,48 @@ describe('TabPairs', () => {
     sinon.assert.notCalled(f.first.pptrPage.close);
   });
 
+  for (const change of ['origin', 'closed']) {
+    it(`retains A and refuses B when A becomes ${change} during the final bridge verification`, async () => {
+      const f = pairFixture();
+      f.bridge.verify.onSecondCall().callsFake(async () => {
+        if (change === 'origin') {
+          f.first.navigate('https://other.test/late');
+        } else {
+          f.a.isClosed.returns(true);
+        }
+      });
+      await assert.rejects(f.open(), error => {
+        assert.ok(error instanceof TabOperationError);
+        assert.equal(error.tabOperation.stage, 'check-first');
+        return true;
+      });
+      sinon.assert.calledOnce(f.first.pptrPage.goto);
+      sinon.assert.notCalled(f.second.pptrPage.goto);
+      sinon.assert.notCalled(f.first.pptrPage.close);
+    });
+  }
+
+  it('refuses B when A changes origin as the final B marker check completes', async () => {
+    const f = pairFixture();
+    const session = await f.second.pptrPage.createCDPSession();
+    f.second.pptrPage.createCDPSession.resolves(session);
+    const frameTree = session.send.withArgs('Page.getFrameTree');
+    const response = await session.send('Page.getFrameTree');
+    frameTree.callsFake(async () => {
+      if (f.first.pptrPage.goto.called) {
+        f.first.navigate('https://other.test/late');
+      }
+      return response;
+    });
+    await assert.rejects(f.open(), error => {
+      assert.ok(error instanceof TabOperationError);
+      assert.equal(error.tabOperation.stage, 'check-first');
+      return true;
+    });
+    sinon.assert.notCalled(f.second.pptrPage.goto);
+    sinon.assert.notCalled(f.first.pptrPage.close);
+  });
+
   it('reports check-second after B redirects outside its origin without closing either started page', async () => {
     const f = pairFixture();
     f.second.pptrPage.goto.callsFake(async () => {

@@ -490,6 +490,11 @@ export class TabPairs {
                       native.first.tabId,
                       operationSignal,
                     );
+                    await this.#checkOrigins(
+                      [first],
+                      [firstUrl.origin],
+                      operationSignal,
+                    );
                     operationSignal.throwIfAborted();
                     stage = 'navigate-second';
                     await this.#navigate(second, secondUrl, operationSignal);
