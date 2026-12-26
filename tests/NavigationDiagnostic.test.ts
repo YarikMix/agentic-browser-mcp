@@ -11,7 +11,7 @@ import {
   classifyNavigationNetError,
 } from '../src/NavigationDiagnostic.js';
 import {
-  createMockCDPSession,
+  createMockBrowserCDPSession,
   createMockPuppeteerPage,
   createMockMcpPage,
   createMockMcpContext,
@@ -25,7 +25,7 @@ import {listPages, navigatePage} from '../src/tools/pages.js';
 function fixture() {
   const page = createMockPuppeteerPage();
   page.isClosed.returns(false);
-  const session = createMockCDPSession();
+  const session = createMockBrowserCDPSession();
   const observation = new NavigationObservation(
     {
       operation: 'navigate_page',

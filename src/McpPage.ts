@@ -25,7 +25,7 @@ import {TextSnapshot} from './TextSnapshot.js';
 import {
   CdpFrame,
   CDPSessionEvent,
-  type CDPSession,
+  type BrowserCDPSession,
   type Locator,
   type Dialog,
   type ElementHandle,
@@ -235,7 +235,11 @@ export class McpPage implements ContextPage {
   #networkCollector?: NetworkCollector;
   #consoleCollector?: ConsoleCollector;
   #navigationObservation?: NavigationObservation;
-  #navigationSource?: {frame: CdpFrame; session: CDPSession; frameId: string};
+  #navigationSource?: {
+    frame: CdpFrame;
+    session: BrowserCDPSession;
+    frameId: string;
+  };
 
   #locatorClass: typeof Locator;
   #navigationTimeout: number;
@@ -971,7 +975,7 @@ export class McpPage implements ContextPage {
       !source ||
       this.#disposed ||
       this.isClosed() ||
-      source.frame !== this.pptrPage.mainFrame() ||
+      !Object.is(source.frame, this.pptrPage.mainFrame()) ||
       source.frame._id !== source.frameId ||
       source.frame._client() !== source.session
     ) {

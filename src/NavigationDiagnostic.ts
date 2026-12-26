@@ -3,7 +3,7 @@
 // found in the LICENSE file.
 
 import type {
-  CDPSession,
+  BrowserCDPSession,
   CDPSessionEvent,
   HTTPResponse,
   Page,
@@ -287,8 +287,8 @@ export interface NavigationOptions {
   ownershipRevision?: string;
 }
 interface Source {
-  page: Page;
-  session: CDPSession;
+  page: Pick<Page, 'on' | 'off' | 'url'>;
+  session: Pick<BrowserCDPSession, 'on' | 'off'>;
   disconnectedEvent: typeof CDPSessionEvent.Disconnected;
   frameId: string;
   loaderId: string;

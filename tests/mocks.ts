@@ -376,7 +376,7 @@ export function createMockPuppeteerPage(): MockPuppeteerPage {
       cdpListener.emit(eventName, data);
     },
   };
-  const frameSession = createMockCDPSession({targetId: '<mock>'});
+  const frameSession = createMockBrowserCDPSession();
   frameSession.on.callsFake((name, handler) => {
     cdpSession.on(name, handler);
     return frameSession;
