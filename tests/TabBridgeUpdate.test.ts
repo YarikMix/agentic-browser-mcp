@@ -18,11 +18,11 @@ import {TabSwitchBridge} from '../src/TabSwitchBridge.js';
 import {
   BrowserConnection,
   CdpBrowser,
-  CdpExtension,
   type ConnectionTransport,
 } from '../src/third_party/browser.js';
 
 import {
+  createMockExtension,
   createMockPuppeteerBrowser,
   createMockPuppeteerConnection,
 } from './mocks.js';
@@ -64,7 +64,6 @@ function updateFixture() {
   const connection = createMockPuppeteerConnection();
   const browser = createMockPuppeteerBrowser(connection);
   browser.wsEndpoint.returns(endpoint);
-  const extension = sinon.createStubInstance(CdpExtension);
   const metadata = {
     id,
     name: 'Agentic Browser Tab Switch',
@@ -72,11 +71,7 @@ function updateFixture() {
     path: verifiedPath,
     enabled: true,
   };
-  sinon.stub(extension, 'id').get(() => id);
-  sinon.stub(extension, 'version').get(() => metadata.version);
-  sinon.stub(extension, 'path').get(() => metadata.path);
-  sinon.stub(extension, 'enabled').get(() => metadata.enabled);
-  sinon.stub(extension, 'name').get(() => 'Agentic Browser Tab Switch');
+  const extension = createMockExtension(metadata);
   const inventory = connection.send.withArgs('Extensions.getExtensions');
   inventory.onFirstCall().resolves({extensions: []});
   inventory.onSecondCall().resolves({extensions: []});
@@ -294,7 +289,7 @@ describe('TabBridgeUpdate', () => {
       );
       const load = sinon
         .stub(browser, 'installExtension')
-        .resolves(f.extension);
+        .rejects(new Error('Unexpected bridge install'));
       f.connect.resolves({browser, disconnect: f.disconnect});
       f.state.checkExisting.resolves();
       try {
@@ -513,9 +508,7 @@ describe('TabBridgeUpdate', () => {
         f.inventory.onThirdCall().resolves({extensions: []});
       }
       if (failure === 'wrong load ID') {
-        const other = sinon.createStubInstance(CdpExtension);
-        sinon.stub(other, 'id').get(() => 'other');
-        f.load.resolves(other);
+        f.load.resolves(createMockExtension({id: 'other'}));
       }
       const result = await f.run();
       assert.equal(result.status, 'uncertain');
