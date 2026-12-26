@@ -201,14 +201,13 @@ async function bridgeScope(store, release, plan, action) {
   await store.readRelease(release.releaseId);
   await inspectTabBridgeModules(release.directory);
   // Модуль выбирается только из проверенного опубликованного выпуска, не checkout.
-  const integration = await import(
-    pathToFileURL(
-      path.join(
-        release.directory,
-        'server/out/Default/gen/src/TabBridgeUpdate.js',
-      ),
-    ).href
-  );
+  const integrationUrl = pathToFileURL(
+    path.join(
+      release.directory,
+      'server/out/Default/gen/src/TabBridgeUpdate.js',
+    ),
+  ).href;
+  const integration = await import(integrationUrl);
   let completed = false;
   let entered = false;
   let bridge;

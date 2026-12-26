@@ -610,10 +610,10 @@ export class InstalledTabBridgeState {
       fail();
     }
     const {bytes: profileBytes, value: profile} = await this.#profile();
-    const {parseLaunchOptions, readManagedLauncher} = await import(
-      pathToFileURL(path.join(this.releaseDirectory, 'omp/launch-options.mjs'))
-        .href
-    );
+    const url = pathToFileURL(
+      path.join(this.releaseDirectory, 'omp/launch-options.mjs'),
+    ).href;
+    const {parseLaunchOptions, readManagedLauncher} = await import(url);
     const {effective} = parseLaunchOptions(
       profile.args,
       profile.env,
