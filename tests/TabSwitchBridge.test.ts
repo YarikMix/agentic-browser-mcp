@@ -987,6 +987,98 @@ describe('TabSwitchBridge', () => {
     sinon.assert.calledOnceWithExactly(f.update, 12, {active: true});
   });
 
+  const refusalFallbacks: Array<{
+    name: string;
+    refusal: string;
+    reason: string;
+    evidence?: unknown;
+  }> = [
+    {
+      name: 'without evidence',
+      refusal: 'WINDOW_FOCUSED',
+      reason: 'window-focused',
+    },
+    {
+      name: 'with malformed evidence',
+      refusal: 'WINDOW_FOCUSED',
+      reason: 'window-focused',
+      evidence: {
+        method: 'verify',
+        chromeCall: false,
+        effect: false,
+        reason: 'window-minimized',
+        events: 'invalid',
+        eventsTruncated: false,
+      },
+    },
+    {
+      name: 'with an unknown evidence reason',
+      refusal: 'WINDOW_FOCUSED',
+      reason: 'window-focused',
+      evidence: {
+        method: 'verify',
+        chromeCall: false,
+        effect: false,
+        reason: 'unknown',
+        events: [],
+        eventsTruncated: false,
+      },
+    },
+    {
+      name: 'with an unrecognized refusal code',
+      refusal: 'UNRECOGNIZED_REFUSAL',
+      reason: 'unknown',
+    },
+  ];
+  for (const {name, refusal, reason, evidence} of refusalFallbacks) {
+    it(`retains only the available closed refusal reason ${name}`, async () => {
+      const f = bridgeFixture();
+      const signal = new AbortController().signal;
+      const pair = await f.bridge.createPair(signal);
+      const diagnostics = new TabDiagnostics('switch');
+      f.control.send
+        .withArgs(
+          'Runtime.evaluate',
+          sinon.match.has(
+            'expression',
+            sinon.match(/^globalThis\.tabSwitchControl\.verify\(/),
+          ),
+        )
+        .resolves({
+          result: {
+            type: 'object',
+            value: {
+              ok: false,
+              reason: refusal,
+              effectPossible: false,
+              evidence,
+            },
+          },
+        });
+      await assert.rejects(
+        f.bridge.withObservation(
+          signal,
+          async () => await f.bridge.verify(pair, 11, signal),
+          diagnostics,
+        ),
+        error => {
+          assert.ok(error instanceof TabSwitchBridgeError);
+          assert.equal(error.stage, 'verify');
+          assert.equal(error.refusalReason, refusal);
+          assert.equal(error.effectPossible, false);
+          return true;
+        },
+      );
+      const d = diagnostics.finish('refused');
+      assert.equal(d.reason, reason);
+      assert.equal(d.bridge?.reason, reason);
+      assert.equal(d.dispatch, false);
+      assert.equal(d.observed, undefined);
+      sinon.assert.notCalled(f.update);
+      sinon.assert.notCalled(f.remove);
+    });
+  }
+
   it('does not derive a typed pair refusal from API error text', async () => {
     const f = bridgeFixture();
     const signal = new AbortController().signal;
@@ -1503,6 +1595,50 @@ describe('TabSwitchBridge', () => {
       );
       sinon.assert.notCalled(marker.detach);
     }
+  });
+
+  it('counts a failed native rollback once without replacing the marker binding failure', async () => {
+    const f = bridgeFixture();
+    const signal = new AbortController().signal;
+    const diagnostics = new TabDiagnostics('open');
+    const primary = new Error('Marker evaluation failed');
+    const rollback = new TypeError('PRIVATE rollback failure');
+    f.markers[0].send.withArgs('Runtime.evaluate').rejects(primary);
+    const discard = f.control.send.withArgs(
+      'Runtime.evaluate',
+      sinon.match.has(
+        'expression',
+        sinon.match(/^globalThis\.tabSwitchControl\.discard\(/),
+      ),
+    );
+    discard.rejects(rollback);
+    await assert.rejects(
+      f.bridge.withObservation(
+        signal,
+        async () => await f.bridge.createPair(signal),
+        diagnostics,
+      ),
+      error => {
+        assert.ok(error instanceof TabSwitchBridgeError);
+        assert.equal(error.stage, 'bind-marker');
+        assert.ok(error.cause instanceof TabSwitchBridgeError);
+        assert.equal(error.cause.cause, primary);
+        assert.deepEqual(error.cleanupErrors, [rollback]);
+        return true;
+      },
+    );
+    const d = diagnostics.finish('uncertain');
+    assert.deepEqual(d.cleanup, {
+      count: 1,
+      errors: [{kind: 'bridge', type: 'type', count: 1}],
+    });
+    assert.doesNotMatch(JSON.stringify(d), /PRIVATE|rollback failure/);
+    sinon.assert.calledOnce(discard);
+    sinon.assert.calledOnce(f.create);
+    sinon.assert.calledOnce(f.rootRelease);
+    sinon.assert.notCalled(f.markers[1].send);
+    sinon.assert.notCalled(f.update);
+    sinon.assert.notCalled(f.remove);
   });
 
   it('keeps the marker evaluation cause when its parent-session release also fails', async () => {

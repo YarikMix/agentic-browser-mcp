@@ -109,6 +109,23 @@ function nativeIds(value: unknown): value is {
   );
 }
 
+const refusalReasons: Record<string, TabDiagnosticReason> = {
+  INVALID_OPERATION: 'unavailable',
+  INVALID_MARKER: 'marker-changed',
+  INCOMPATIBLE_CONTROL: 'bridge-incompatible',
+  CANCELLED: 'cancelled',
+  DEADLINE: 'deadline',
+  INVALID_PAIR: 'membership-changed',
+  WINDOW_CHANGED: 'window-changed',
+  WINDOW_FOCUSED: 'window-focused',
+  WINDOW_MINIMIZED: 'window-minimized',
+  PAIR_CHANGED: 'pair-unavailable',
+  EXTERNAL_CHANGE: 'pair-unavailable',
+  ACTIVATION_UNCONFIRMED: 'activation-unconfirmed',
+  MARKER_CHANGED: 'marker-changed',
+  API_FAILED: 'api-failed',
+};
+
 function remoteException(details: Protocol.Runtime.ExceptionDetails): Error {
   return new Error(details.exception?.description ?? details.text, {
     cause: details,
@@ -220,6 +237,7 @@ export class TabSwitchBridge {
             });
             unresolvedMarkers = 0;
           } catch (error) {
+            operation.diagnostic?.cleanup(error, 'bridge');
             cleanupErrors.push(error);
           }
         }
@@ -370,13 +388,23 @@ export class TabSwitchBridge {
       ) {
         unresolvedMarkers = Math.min(2, new Set(tabIds).size);
       }
+      let diagnosticReason = evidence?.reason ?? 'unknown';
+      if (
+        diagnosticReason === 'unknown' &&
+        Object.hasOwn(refusalReasons, reason)
+      ) {
+        diagnosticReason = refusalReasons[reason] ?? 'unknown';
+      }
+      if (operation.diagnostic?.data.bridge) {
+        operation.diagnostic.data.bridge.reason = diagnosticReason;
+      }
       throw new TabSwitchBridgeError(reason, {
         cause,
         stage: operation.stage,
         refusalReason: effectPossible === false ? reason : undefined,
         effectPossible: operation.effectPossible,
         unresolvedMarkers,
-        diagnosticReason: evidence?.reason ?? 'unknown',
+        diagnosticReason,
       });
     }
     this.#check(operation);
