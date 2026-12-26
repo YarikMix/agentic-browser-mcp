@@ -4,6 +4,16 @@
 
 import {randomUUID} from 'node:crypto';
 
+import {
+  markTabFailure,
+  readBridgeEvidence,
+  tabData,
+  tabFailureReason,
+  type TabDiagnostics,
+  type TabDiagnosticReason,
+  type TabBridgeStage as BridgeStage,
+} from './TabDiagnostics.js';
+
 import type {
   CdpBrowser,
   BrowserCDPSession,
@@ -25,23 +35,6 @@ export interface NativePair {
   readonly second: {readonly tabId: number; readonly targetId: string};
 }
 
-type BridgeStage =
-  | 'preflight'
-  | 'open-browser-session'
-  | 'create-hidden-control'
-  | 'inspect-hidden-control'
-  | 'attach-hidden-control'
-  | 'wait-hidden-control'
-  | 'evaluate-hidden-control'
-  | 'validate-hidden-control'
-  | 'create'
-  | 'activate'
-  | 'verify'
-  | 'discard'
-  | 'finish'
-  | 'bind-marker'
-  | 'inspect-pair';
-
 export class TabSwitchBridgeError extends Error {
   readonly stage: BridgeStage;
   readonly refusalReason?: string;
@@ -58,12 +51,19 @@ export class TabSwitchBridgeError extends Error {
       effectPossible?: boolean;
       unresolvedMarkers?: number;
       cleanupErrors?: readonly unknown[];
+      diagnosticReason?: TabDiagnosticReason;
     } = {},
   ) {
     super(`Tab switch bridge [${options.stage ?? 'preflight'}]: ${reason}`, {
       cause: options.cause,
     });
     markBridgeDiagnostic(this);
+    markTabFailure(
+      this,
+      options.diagnosticReason ??
+        tabFailureReason(options.cause) ??
+        'bridge-unavailable',
+    );
     this.stage = options.stage ?? 'preflight';
     this.refusalReason = options.refusalReason;
     this.effectPossible = options.effectPossible ?? false;
@@ -73,6 +73,7 @@ export class TabSwitchBridgeError extends Error {
 }
 
 interface Operation {
+  diagnostic?: TabDiagnostics;
   root: BrowserCDPSession;
   control: BrowserCDPSession;
   controlContextUniqueId: string;
@@ -134,6 +135,7 @@ export class TabSwitchBridge {
   async withObservation<T>(
     signal: AbortSignal,
     action: () => Promise<T>,
+    diagnostic?: TabDiagnostics,
   ): Promise<T> {
     return await this.#withControl(
       signal,
@@ -148,6 +150,7 @@ export class TabSwitchBridge {
         }
       },
       true,
+      diagnostic,
     );
   }
 
@@ -158,7 +161,10 @@ export class TabSwitchBridge {
       try {
         created = await this.#invoke(operation, 'create', {markers});
         if (!nativeIds(created)) {
-          throw new Error('Invalid native pair response');
+          throw markTabFailure(
+            new Error('Invalid native pair response'),
+            'invalid-response',
+          );
         }
         const first = await this.#bindMarker(
           operation,
@@ -223,6 +229,7 @@ export class TabSwitchBridge {
           effectPossible: operation.effectPossible,
           unresolvedMarkers,
           cleanupErrors,
+          diagnosticReason: tabFailureReason(cause),
         });
       }
     });
@@ -273,14 +280,19 @@ export class TabSwitchBridge {
 
   #requirePair(pair: NativePair): void {
     if (!this.#pairs.has(pair)) {
-      throw new TabSwitchBridgeError('pair is not bound to this browser');
+      throw new TabSwitchBridgeError('pair is not bound to this browser', {
+        diagnosticReason: 'pair-unavailable',
+      });
     }
   }
 
   #check(operation: Pick<Operation, 'signal' | 'deadline'>): void {
     operation.signal.throwIfAborted();
     if (Date.now() >= operation.deadline) {
-      throw new Error('Bridge operation deadline expired');
+      throw markTabFailure(
+        new Error('Bridge operation deadline expired'),
+        'deadline',
+      );
     }
   }
 
@@ -290,6 +302,7 @@ export class TabSwitchBridge {
     input: Record<string, unknown>,
   ): Promise<unknown> {
     operation.stage = method;
+    operation.diagnostic?.bridgeStage(method);
     this.#check(operation);
     operation.deadline = Date.now() + 5000;
     const mutates =
@@ -297,6 +310,9 @@ export class TabSwitchBridge {
     const priorEffectPossible = operation.effectPossible;
     if (mutates) {
       operation.effectPossible = true;
+    }
+    if (method === 'create' || method === 'activate') {
+      operation.diagnostic?.dispatched();
     }
     const {result, exceptionDetails} = await operation.control.send(
       'Runtime.evaluate',
@@ -316,45 +332,55 @@ export class TabSwitchBridge {
     if (exceptionDetails) {
       throw remoteException(exceptionDetails);
     }
-    if (!record(response) || typeof response.ok !== 'boolean') {
-      throw new Error('Invalid control response');
+    const ok = tabData(response, 'ok');
+    if (typeof ok !== 'boolean') {
+      throw markTabFailure(
+        new Error('Invalid control response'),
+        'invalid-response',
+      );
     }
-    if (!response.ok) {
-      if (mutates && response.effectPossible === false) {
+    const evidenceValue = tabData(response, 'evidence');
+    const evidence = readBridgeEvidence(evidenceValue, method);
+    operation.diagnostic?.receiveBridge(evidence, operation.stage);
+    if (!ok) {
+      const effectPossible = tabData(response, 'effectPossible');
+      if (mutates && effectPossible === false) {
         operation.effectPossible = priorEffectPossible;
       }
+      const responseReason = tabData(response, 'reason');
       const reason =
-        typeof response.reason === 'string' && /^[A-Z_]+$/.test(response.reason)
-          ? response.reason
+        typeof responseReason === 'string' && /^[A-Z_]+$/.test(responseReason)
+          ? responseReason
           : 'CONTROL_REFUSED';
       let cause: Error | undefined;
-      if (
-        record(response.cause) &&
-        typeof response.cause.message === 'string'
-      ) {
-        cause = new Error(response.cause.message, {cause: response.cause});
+      const remoteCause = tabData(response, 'cause');
+      const message = tabData(remoteCause, 'message');
+      if (typeof message === 'string') {
+        cause = new Error(message, {cause: remoteCause});
       }
       let unresolvedMarkers =
         method === 'create' && operation.effectPossible ? 2 : 0;
+      const partial = tabData(response, 'partial');
+      const tabIds = tabData(partial, 'tabIds');
       if (
         unresolvedMarkers &&
-        record(response.partial) &&
-        positiveId(response.partial.windowId) &&
-        Array.isArray(response.partial.tabIds) &&
-        response.partial.tabIds.every(positiveId)
+        positiveId(tabData(partial, 'windowId')) &&
+        Array.isArray(tabIds) &&
+        tabIds.every(positiveId)
       ) {
-        unresolvedMarkers = Math.min(2, new Set(response.partial.tabIds).size);
+        unresolvedMarkers = Math.min(2, new Set(tabIds).size);
       }
       throw new TabSwitchBridgeError(reason, {
         cause,
         stage: operation.stage,
-        refusalReason: response.effectPossible === false ? reason : undefined,
+        refusalReason: effectPossible === false ? reason : undefined,
         effectPossible: operation.effectPossible,
         unresolvedMarkers,
+        diagnosticReason: evidence?.reason ?? 'unknown',
       });
     }
     this.#check(operation);
-    return response.value;
+    return tabData(response, 'value');
   }
 
   async #attach(
@@ -394,6 +420,7 @@ export class TabSwitchBridge {
     windowId: number,
   ): Promise<string> {
     operation.stage = 'bind-marker';
+    operation.diagnostic?.bridgeStage('bind-marker');
     this.#check(operation);
     const url = `${TAB_SWITCH_MARKER_URL}#${marker}`;
     const {targetInfos} = await operation.root.send(
@@ -408,7 +435,10 @@ export class TabSwitchBridge {
     );
     const [target] = matches;
     if (matches.length !== 1 || !target) {
-      throw new Error('Marker target is not unique');
+      throw markTabFailure(
+        new Error('Marker target is not unique'),
+        'marker-changed',
+      );
     }
     const session = await this.#attach(
       operation.root,
@@ -439,7 +469,10 @@ export class TabSwitchBridge {
         identity.tabId !== tabId ||
         identity.windowId !== windowId
       ) {
-        throw new Error('Marker native identity does not match');
+        throw markTabFailure(
+          new Error('Marker native identity does not match'),
+          'marker-changed',
+        );
       }
       const {targetInfo} = await operation.root.send(
         'Target.getTargetInfo',
@@ -449,7 +482,10 @@ export class TabSwitchBridge {
         {timeout: Math.max(1, operation.deadline - Date.now())},
       );
       if (targetInfo.type !== 'page' || targetInfo.url !== url) {
-        throw new Error('Marker document changed during binding');
+        throw markTabFailure(
+          new Error('Marker document changed during binding'),
+          'marker-changed',
+        );
       }
       this.#check(operation);
       return target.targetId;
@@ -471,6 +507,7 @@ export class TabSwitchBridge {
           throw new TabSwitchBridgeError('marker session cleanup failed', {
             stage: 'bind-marker',
             effectPossible: operation.effectPossible,
+            diagnosticReason: 'cleanup-failed',
           });
         }
       }
@@ -479,6 +516,7 @@ export class TabSwitchBridge {
 
   async #checkTargets(operation: Operation, pair: NativePair): Promise<void> {
     operation.stage = 'inspect-pair';
+    operation.diagnostic?.bridgeStage('inspect-pair');
     this.#check(operation);
     const {targetInfos} = await operation.root.send(
       'Target.getTargets',
@@ -492,7 +530,10 @@ export class TabSwitchBridge {
         info => info.targetId === member.targetId && info.type === 'page',
       );
       if (matches.length !== 1) {
-        throw new Error('Bound pair target no longer exists');
+        throw markTabFailure(
+          new Error('Bound pair target no longer exists'),
+          'target-unavailable',
+        );
       }
     }
     this.#check(operation);
@@ -520,7 +561,10 @@ export class TabSwitchBridge {
         throw invalid;
       }
       if (Date.now() >= deadline) {
-        throw new Error('Hidden control document deadline expired');
+        throw markTabFailure(
+          new Error('Hidden control document deadline expired'),
+          'deadline',
+        );
       }
     };
     const remaining = (): number => Math.max(1, deadline - Date.now());
@@ -565,7 +609,13 @@ export class TabSwitchBridge {
       );
     };
     const timer = setTimeout(
-      () => fail(new Error('Hidden control document deadline expired')),
+      () =>
+        fail(
+          markTabFailure(
+            new Error('Hidden control document deadline expired'),
+            'deadline',
+          ),
+        ),
       remaining(),
     );
     control.on('Page.frameNavigated', onFrame);
@@ -621,7 +671,10 @@ export class TabSwitchBridge {
         identity.href !== TAB_SWITCH_CONTROL_URL ||
         identity.documentUrl !== TAB_SWITCH_CONTROL_URL
       ) {
-        throw new Error('Hidden control isolated document identity mismatch');
+        throw markTabFailure(
+          new Error('Hidden control isolated document identity mismatch'),
+          'bridge-identity',
+        );
       }
       check();
       const {frameTree} = await control.send('Page.getFrameTree', undefined, {
@@ -656,7 +709,13 @@ export class TabSwitchBridge {
     const stopped = Promise.withResolvers<never>();
     const abort = (): void => stopped.reject(signal.reason);
     const timer = setTimeout(
-      () => stopped.reject(new Error('Bridge operation deadline expired')),
+      () =>
+        stopped.reject(
+          markTabFailure(
+            new Error('Bridge operation deadline expired'),
+            'deadline',
+          ),
+        ),
       Math.max(1, deadline - Date.now()),
     );
     let waiting = true;
@@ -701,10 +760,14 @@ export class TabSwitchBridge {
     signal: AbortSignal,
     action: (operation: Operation) => Promise<T>,
     observationScope = false,
+    diagnostic?: TabDiagnostics,
   ): Promise<T> {
     signal.throwIfAborted();
     if (this.#observationOperation) {
       const operation = this.#observationOperation;
+      if (observationScope || operation.signal !== signal) {
+        throw new TabSwitchBridgeError('another bridge operation is active');
+      }
       operation.deadline = Date.now() + 5000;
       return await action(operation);
     }
@@ -723,6 +786,12 @@ export class TabSwitchBridge {
     let targetId: string | undefined;
     let operation: Operation | undefined;
     let stage: BridgeStage = 'open-browser-session';
+    const setStage = (next: BridgeStage): void => {
+      stage = next;
+      diagnostic?.bridgeStage(next);
+    };
+    setStage(stage);
+    let failedStage: BridgeStage | undefined;
     let completed: {value: T} | undefined;
     let actionStarted = false;
     let primary: unknown;
@@ -771,7 +840,7 @@ export class TabSwitchBridge {
       );
       rootSessionId = root.id();
       this.#check(preparation);
-      stage = 'create-hidden-control';
+      setStage('create-hidden-control');
       ({targetId} = await root.send(
         'Target.createTarget',
         {
@@ -782,7 +851,7 @@ export class TabSwitchBridge {
         {timeout: Math.max(1, deadline - Date.now())},
       ));
       this.#check(preparation);
-      stage = 'inspect-hidden-control';
+      setStage('inspect-hidden-control');
       const {targetInfo} = await root.send(
         'Target.getTargetInfo',
         {targetId},
@@ -792,10 +861,10 @@ export class TabSwitchBridge {
       );
       this.#checkControlTarget(targetInfo, targetId, true);
       this.#check(preparation);
-      stage = 'attach-hidden-control';
+      setStage('attach-hidden-control');
       control = await this.#attach(root, targetId, deadline, cleanupErrors);
       this.#check(preparation);
-      stage = 'wait-hidden-control';
+      setStage('wait-hidden-control');
       controlContextUniqueId = await this.#waitForControlDocument(
         control,
         signal,
@@ -811,7 +880,7 @@ export class TabSwitchBridge {
       );
       this.#checkControlTarget(committedTarget.targetInfo, targetId);
       this.#check(preparation);
-      stage = 'evaluate-hidden-control';
+      setStage('evaluate-hidden-control');
       const {result, exceptionDetails} = await control.send(
         'Runtime.evaluate',
         {
@@ -833,10 +902,13 @@ export class TabSwitchBridge {
         throw remoteException(exceptionDetails);
       }
       this.#check(preparation);
-      stage = 'validate-hidden-control';
+      setStage('validate-hidden-control');
       const hello: unknown = result.value;
       if (!record(hello)) {
-        throw new Error('Hidden extension control returned no identity');
+        throw markTabFailure(
+          new Error('Hidden extension control returned no identity'),
+          'invalid-response',
+        );
       }
       const expected = {
         id: TAB_SWITCH_EXTENSION_ID,
@@ -847,11 +919,17 @@ export class TabSwitchBridge {
         hasTab: false,
       };
       for (const [field, value] of Object.entries(expected)) {
-        if (hello[field] !== value) {
-          throw new Error(`Hidden extension control mismatch: ${field}`);
+        if (tabData(hello, field) !== value) {
+          throw markTabFailure(
+            new Error(`Hidden extension control mismatch: ${field}`),
+            field === 'version' || field === 'protocol'
+              ? 'bridge-incompatible'
+              : 'bridge-identity',
+          );
         }
       }
       operation = {
+        diagnostic,
         root,
         control,
         controlContextUniqueId,
@@ -868,8 +946,19 @@ export class TabSwitchBridge {
       completed = {value: await action(operation)};
       this.#check(operation);
     } catch (error) {
+      failedStage =
+        error instanceof TabSwitchBridgeError
+          ? error.stage
+          : (operation?.stage ?? stage);
       primary = error;
+      diagnostic?.fail(
+        error,
+        signal.aborted
+          ? (tabFailureReason(signal.reason) ?? 'cancelled')
+          : undefined,
+      );
     } finally {
+      diagnostic?.phase('cleanup', 1000);
       signal.removeEventListener('abort', cancel);
       await cancellation;
       if (operation) {
@@ -882,7 +971,7 @@ export class TabSwitchBridge {
           primary = error;
         } finally {
           try {
-            await operation.control.send(
+            const teardown = await operation.control.send(
               'Runtime.evaluate',
               {
                 expression: 'globalThis.tabSwitchControl.dispose()',
@@ -891,6 +980,7 @@ export class TabSwitchBridge {
               },
               {timeout: 1000},
             );
+            operation.diagnostic?.receiveTeardown(teardown.result.value);
           } catch (error) {
             cleanupErrors.push(error);
           }
@@ -937,6 +1027,22 @@ export class TabSwitchBridge {
       this.#busy = false;
     }
     if (primary || cleanupErrors.length) {
+      let reason = tabFailureReason(primary) ?? 'cleanup-failed';
+      if (signal.aborted) {
+        reason = tabFailureReason(signal.reason) ?? 'cancelled';
+      } else if (primary && !tabFailureReason(primary)) {
+        reason = 'bridge-unavailable';
+      }
+      diagnostic?.bridgeStage(failedStage ?? operation?.stage ?? stage);
+      if (
+        diagnostic?.data.bridge &&
+        (!actionStarted || primary instanceof TabSwitchBridgeError || !primary)
+      ) {
+        diagnostic.data.bridge.reason ??= reason;
+      }
+      for (const error of cleanupErrors) {
+        diagnostic?.cleanup(error, 'bridge');
+      }
       if (
         observationScope &&
         actionStarted &&
@@ -958,6 +1064,7 @@ export class TabSwitchBridge {
             ? 2
             : original?.unresolvedMarkers,
         cleanupErrors: [...(original?.cleanupErrors ?? []), ...cleanupErrors],
+        diagnosticReason: reason,
       });
     }
     if (!completed) {
@@ -984,11 +1091,14 @@ export class TabSwitchBridge {
       } else if (info.url === 'about:blank') {
         document = 'initial-blank';
       }
-      throw new Error(
-        `Hidden control target identity mismatch: ${info.type}, ${document}`,
-        {
-          cause: info,
-        },
+      throw markTabFailure(
+        new Error(
+          `Hidden control target identity mismatch: ${info.type}, ${document}`,
+          {
+            cause: info,
+          },
+        ),
+        'bridge-identity',
       );
     }
   }

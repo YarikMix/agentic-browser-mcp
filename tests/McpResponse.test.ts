@@ -13,6 +13,7 @@ import type {TargetUniverse} from '../src/devtools/DevtoolsUtils.js';
 import {ConsoleFormatter} from '../src/formatters/ConsoleFormatter.js';
 import type {McpContext} from '../src/McpContext.js';
 import {McpResponse} from '../src/McpResponse.js';
+import {TabDiagnostics} from '../src/TabDiagnostics.js';
 import {
   parseRawTraceBuffer,
   traceResultIsSuccess,
@@ -99,6 +100,26 @@ after(() => {
 });
 
 describe('McpResponse', () => {
+  it('serializes only locally captured tab evidence and never reads an injected getter', async () => {
+    const diagnostics = new TabDiagnostics('open');
+    diagnostics.phase('navigate-first', 20000);
+    const failure = new Error('Navigation failed');
+    diagnostics.attach(failure, 'uncertain');
+    Object.defineProperty(failure, 'tabDiagnostic', {
+      get() {
+        throw new Error('SECRET');
+      },
+    });
+    const response = new McpResponse(createMockServerConfig());
+    response.setError(failure);
+    const result = await response.handle(createMockMcpContext());
+    const d = Reflect.get(result.structuredContent, 'tabDiagnostic');
+    assert.equal(d.operation, 'open');
+    assert.equal(d.stage, 'navigate-first');
+    assert.match(getTextContent(result.content[0]), /"tabDiagnostic":/);
+    assert.doesNotMatch(JSON.stringify(d), /SECRET|Navigation failed/);
+  });
+
   it('reports trusted uncertain pair failure without enumerating pages or cleanup diagnostics', async () => {
     const context = createMockMcpContext();
     const response = new McpResponse(createMockServerConfig());

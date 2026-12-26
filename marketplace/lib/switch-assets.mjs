@@ -17,7 +17,7 @@ export async function inspectSwitchAssets(directory, expectedId) {
   assert.deepEqual(Object.keys(manifest).sort(), ['key', 'manifest_version', 'name', 'version']);
   assert.equal(manifest.manifest_version, 3);
   assert.equal(manifest.name, 'Agentic Browser Tab Switch');
-  assert.equal(manifest.version, '1.1');
+  assert.equal(manifest.version, '1.2');
   assert.equal(typeof manifest.key, 'string');
   const digest = createHash('sha256').update(Buffer.from(manifest.key, 'base64')).digest();
   const id = [...digest.subarray(0, 16)].map(byte =>

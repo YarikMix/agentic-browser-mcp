@@ -4,6 +4,16 @@
 
 import {randomUUID} from 'node:crypto';
 
+import {
+  markTabFailure,
+  readVisibilityEvidence,
+  tabData,
+  tabFailureReason,
+  type TabDiagnostics,
+  type TabDiagnosticReason,
+  type TabSide,
+  type TabVisibilityEvidence,
+} from './TabDiagnostics.js';
 import type {Frame, Page, Protocol} from './third_party/browser.js';
 
 export interface TabVisibilityObservation {
@@ -21,6 +31,7 @@ export async function observeTabVisibility(
   page: Page,
   initial: 'visible' | 'hidden',
   signal: AbortSignal,
+  diagnostic?: {diagnostics: TabDiagnostics; side: TabSide},
 ): Promise<TabVisibilityObservation> {
   signal.throwIfAborted();
   const session = await page.createCDPSession();
@@ -38,8 +49,34 @@ export async function observeTabVisibility(
   let invalid: Error | undefined;
   let contextLost = false;
   let disposed = false;
-  const fail = (error: Error): void => {
-    invalid ??= error;
+  let observationStage: NonNullable<TabVisibilityEvidence['lostAt']> =
+    'prepare';
+  let evidence: TabVisibilityEvidence = {
+    initial,
+    expected: initial === 'visible' ? 'hidden' : 'visible',
+    current: 'unknown',
+    armed: false,
+    confirmed: false,
+    count: 0,
+    events: [],
+    truncated: false,
+  };
+  const capture = (value?: unknown): void => {
+    const next = readVisibilityEvidence(value);
+    if (next) {
+      next.sampledAt = observationStage;
+      next.reason = evidence.reason ?? next.reason;
+      next.lostAt = evidence.lostAt ?? next.lostAt;
+      evidence = next;
+    }
+    evidence.confirmed = confirmed;
+    diagnostic?.diagnostics.visibility(diagnostic.side, {...evidence});
+  };
+  const fail = (error: Error, reason: TabDiagnosticReason): void => {
+    evidence.reason ??= reason;
+    evidence.lostAt ??= observationStage;
+    capture();
+    invalid ??= markTabFailure(error, reason);
     failure.resolve(invalid);
   };
   const check = (): void => {
@@ -65,7 +102,24 @@ export async function observeTabVisibility(
   };
   const lost = (): void => {
     contextLost = true;
-    fail(new Error('Visibility document or execution context changed'));
+    fail(
+      new Error('Visibility document or execution context changed'),
+      'context-lost',
+    );
+  };
+  const lostDocument = (): void => {
+    contextLost = true;
+    fail(
+      new Error('Visibility document or execution context changed'),
+      'document-changed',
+    );
+  };
+  const onClose = (): void => {
+    contextLost = true;
+    fail(
+      new Error('Visibility document or execution context changed'),
+      'target-unavailable',
+    );
   };
   const onFrame = ({frame: next}: Protocol.Page.FrameNavigatedEvent): void => {
     if (
@@ -73,12 +127,12 @@ export async function observeTabVisibility(
       !next.parentId &&
       (frame.id !== next.id || frame.loaderId !== next.loaderId)
     ) {
-      lost();
+      lostDocument();
     }
   };
   const onDetached = (event: Protocol.Page.FrameDetachedEvent): void => {
     if (event.frameId === frame?.id) {
-      lost();
+      lostDocument();
     }
   };
   const onContext = (
@@ -99,15 +153,22 @@ export async function observeTabVisibility(
   };
   const onNavigation = (current: Frame): void => {
     if (page.mainFrame() === current) {
-      lost();
+      lostDocument();
     }
   };
   const onDialog = (): void =>
-    fail(new Error('A dialog interrupted visibility observation'));
+    fail(new Error('A dialog interrupted visibility observation'), 'dialog');
   const onAbort = (): void =>
-    fail(new Error('Visibility observation cancelled', {cause: signal.reason}));
+    fail(
+      new Error('Visibility observation cancelled', {cause: signal.reason}),
+      'cancelled',
+    );
   const timer = setTimeout(
-    () => fail(new Error('Visibility confirmation timed out after 5000ms')),
+    () =>
+      fail(
+        new Error('Visibility confirmation timed out after 5000ms'),
+        'visibility-timeout',
+      ),
     5000,
   );
   session.on('Page.frameNavigated', onFrame);
@@ -116,13 +177,14 @@ export async function observeTabVisibility(
   session.on('Runtime.executionContextDestroyed', onDestroyed);
   session.on('Runtime.executionContextsCleared', lost);
   session.on('Page.javascriptDialogOpening', onDialog);
-  page.on('close', lost);
+  page.on('close', onClose);
   page.on('framenavigatednewdocument', onNavigation);
   signal.addEventListener('abort', onAbort, {once: true});
 
   const call = async (
     method: 'assertInitial' | 'arm' | 'confirm',
   ): Promise<void> => {
+    observationStage = method === 'assertInitial' ? 'initial' : method;
     check();
     if (!installed || !context) {
       throw new Error('Visibility observer is unavailable');
@@ -139,10 +201,17 @@ export async function observeTabVisibility(
         remaining(),
       ),
     );
-    if (result.exceptionDetails) {
-      throw new Error('Visibility evidence rejected', {
-        cause: result.exceptionDetails,
-      });
+    const reply: unknown = result.result.value;
+    capture(tabData(reply, 'evidence'));
+    if (result.exceptionDetails || tabData(reply, 'ok') !== true) {
+      evidence.lostAt ??= observationStage;
+      capture();
+      throw markTabFailure(
+        new Error('Visibility evidence rejected', {
+          cause: result.exceptionDetails ?? tabData(reply, 'cause'),
+        }),
+        evidence.reason ?? 'invalid-response',
+      );
     }
     check();
     const current = await guarded(
@@ -152,18 +221,20 @@ export async function observeTabVisibility(
       current.frameTree.frame.id !== frame?.id ||
       current.frameTree.frame.loaderId !== frame?.loaderId
     ) {
-      lost();
+      lostDocument();
     }
     check();
     if (method === 'confirm') {
       confirmed = true;
     }
+    capture();
   };
   const dispose = async (): Promise<void> => {
     if (disposed) {
       return;
     }
     disposed = true;
+    observationStage = 'dispose';
     const errors: unknown[] = [];
     try {
       if (context && !contextLost) {
@@ -173,13 +244,27 @@ export async function observeTabVisibility(
             'Runtime.evaluate',
             {
               uniqueContextId: context.uniqueId,
-              expression: `try { globalThis[${key}]?.dispose(${confirmed}); } finally { delete globalThis[${key}]; }`,
+              expression: `(async () => {try { return await globalThis[${key}]?.dispose(${confirmed}); } finally { delete globalThis[${key}]; }})()`,
               returnByValue: true,
+              awaitPromise: true,
             },
             {timeout: 1000},
           );
-          if (result.exceptionDetails) {
-            errors.push(result.exceptionDetails);
+          const reply: unknown = result.result.value;
+          capture(tabData(reply, 'evidence'));
+          if (
+            result.exceptionDetails ||
+            (installed && tabData(reply, 'ok') !== true)
+          ) {
+            errors.push(
+              result.exceptionDetails ??
+                markTabFailure(
+                  new Error('Visibility evidence rejected during cleanup', {
+                    cause: tabData(reply, 'cause'),
+                  }),
+                  evidence.reason ?? 'invalid-response',
+                ),
+            );
           }
         } catch (error) {
           errors.push(error);
@@ -200,12 +285,13 @@ export async function observeTabVisibility(
       session.off('Runtime.executionContextDestroyed', onDestroyed);
       session.off('Runtime.executionContextsCleared', lost);
       session.off('Page.javascriptDialogOpening', onDialog);
-      page.off('close', lost);
+      page.off('close', onClose);
       page.off('framenavigatednewdocument', onNavigation);
       contexts.clear();
       context = undefined;
       frame = undefined;
     }
+    capture();
     if (invalid) {
       errors.push(invalid);
     }
@@ -221,7 +307,10 @@ export async function observeTabVisibility(
     );
     frame = tree.frameTree.frame;
     if (!frame.loaderId) {
-      throw new Error('Visibility document identity is unavailable');
+      throw markTabFailure(
+        new Error('Visibility document identity is unavailable'),
+        'document-changed',
+      );
     }
     await guarded(session.send('Runtime.enable', undefined, remaining()));
     const worldName = 'agentic-tab-visibility';
@@ -240,7 +329,10 @@ export async function observeTabVisibility(
       context.auxData.frameId !== frame.id ||
       context.auxData.isDefault !== false
     ) {
-      throw new Error('Visibility isolated execution identity is unavailable');
+      throw markTabFailure(
+        new Error('Visibility isolated execution identity is unavailable'),
+        'context-lost',
+      );
     }
     // Установка может успеть до отмены; ждём ответ и чистим по известному ключу.
     const result = await session.send(
@@ -251,15 +343,24 @@ export async function observeTabVisibility(
         expression: `globalThis[${JSON.stringify(observerKey)}] = (() => {
         const initial = ${JSON.stringify(initial)};
         const final = initial === 'visible' ? 'hidden' : 'visible';
-        if (document.visibilityState !== initial) {throw new Error('Wrong initial visibility');}
         const done = Promise.withResolvers();
-        let armed = false, count = 0, invalid;
+        let armed = false, count = 0, invalid, reason, confirmed = false;
+        const events = [];
+        const reject = (code, message) => {reason ??= code; invalid ??= message;};
+        const state = () => ['visible', 'hidden'].includes(document.visibilityState) ? document.visibilityState : 'unknown';
+        const snapshot = () => ({initial, expected: final, current: state(), armed, confirmed,
+          count: Math.min(255, count), events, truncated: count > 16, ...(reason ? {reason} : {})});
+        const run = async action => {
+          try {await action(); return {ok: true, evidence: snapshot()};}
+          catch (error) {return {ok: false, evidence: snapshot(), cause: {name: error.name, message: error.message}};}
+        };
         const listener = event => {
           count++;
-          if (!armed) {invalid ??= 'Visibility changed before arming';}
-          if (!event.isTrusted) {invalid ??= 'Visibility event is not trusted';}
+          if (events.length < 16) {events.push({order: Math.min(255, count), state: state(), trusted: event.isTrusted === true, armed});}
+          if (!armed) {reject('early-event', 'Visibility changed before arming');}
+          if (!event.isTrusted) {reject('untrusted-event', 'Visibility event is not trusted');}
           if (count !== 1 || document.visibilityState !== final) {
-            invalid ??= 'Unexpected visibility transition';
+            reject('unexpected-transition', 'Unexpected visibility transition');
           }
           done.resolve();
         };
@@ -267,25 +368,30 @@ export async function observeTabVisibility(
         const check = () => {if (invalid) {throw new Error(invalid);}};
         const assertInitial = () => {
           check();
-          if (count || document.visibilityState !== initial) {throw new Error('Initial visibility changed');}
+          if (count || document.visibilityState !== initial) {
+            reject('initial-visibility', 'Initial visibility changed'); check();
+          }
         };
         return {
-          assertInitial,
-          arm() {assertInitial(); armed = true;},
-          async confirm() {
-            if (!armed) {throw new Error('Visibility observer is not armed');}
+          assertInitial() {return run(assertInitial);},
+          arm() {return run(() => {assertInitial(); armed = true;});},
+          confirm() {return run(async () => {
+            if (!armed) {reject('early-event', 'Visibility observer is not armed'); check();}
             await done.promise;
             check();
-            if (count !== 1 || document.visibilityState !== final) {throw new Error('Final visibility mismatch');}
-          },
-          dispose(confirmed) {
+            if (count !== 1 || document.visibilityState !== final) {
+              reject('unexpected-transition', 'Final visibility mismatch'); check();
+            }
+            confirmed = true;
+          });},
+          dispose(confirmed) {return run(() => {
             document.removeEventListener('visibilitychange', listener);
             done.resolve();
             check();
             if (confirmed && (count !== 1 || document.visibilityState !== final)) {
-              throw new Error('Visibility changed during cleanup');
+              reject('unexpected-transition', 'Visibility changed during cleanup'); check();
             }
-          }
+          });}
         };
       })(); true`,
       },
@@ -305,6 +411,9 @@ export async function observeTabVisibility(
       dispose,
     };
   } catch (cause) {
+    evidence.reason ??= tabFailureReason(cause) ?? 'unknown';
+    evidence.lostAt ??= observationStage;
+    capture();
     try {
       await dispose();
     } catch (cleanup) {

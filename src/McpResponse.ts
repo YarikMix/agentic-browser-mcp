@@ -31,6 +31,7 @@ import {SnapshotFormatter} from './formatters/SnapshotFormatter.js';
 import {WebAuthnFormatter} from './formatters/WebAuthnFormatter.js';
 import type {McpContext} from './McpContext.js';
 import type {McpPage} from './McpPage.js';
+import {getTabDiagnostic, type TabDiagnostic} from './TabDiagnostics.js';
 import {OwnershipError} from './ownership/types.js';
 import type {
   DuplicateStringGroup,
@@ -114,6 +115,7 @@ export class McpResponse implements Response {
   #tabPair?: TabPairReceipt;
   #tabSwitch?: TabSwitchReceipt;
   #tabOperation?: TabOperationError['tabOperation'];
+  #tabDiagnostic?: TabDiagnostic;
   #screenshotFilePath?: string;
   #hasSensitiveFields?: boolean;
   #errorCode?: ResponseErrorCode;
@@ -214,6 +216,14 @@ export class McpResponse implements Response {
 
   get tabOperation(): TabOperationError['tabOperation'] | undefined {
     return this.#tabOperation;
+  }
+
+  get tabDiagnostic(): TabDiagnostic | undefined {
+    return this.#tabDiagnostic;
+  }
+
+  setTabDiagnostic(value: TabDiagnostic | undefined): void {
+    this.#tabDiagnostic = value;
   }
 
   setTabPair(value: TabPairReceipt): void {
@@ -377,6 +387,7 @@ export class McpResponse implements Response {
   setError(error: unknown, stage = 'execution'): void {
     this.#diagnostic = formatToolDiagnostic(error, stage);
     this.#error = new Error(this.#diagnostic.message, {cause: error});
+    this.#tabDiagnostic = getTabDiagnostic(error);
     if (error instanceof TabOperationError) {
       this.#tabOperation = error.tabOperation;
       this.appendResponseLine(
@@ -1079,6 +1090,7 @@ export class McpResponse implements Response {
       tabPair?: TabPairReceipt;
       tabSwitch?: TabSwitchReceipt;
       tabOperation?: TabOperationError['tabOperation'];
+      tabDiagnostic?: TabDiagnostic;
       errorCode?: string;
       tabId?: string;
       networkRequest?: object;
@@ -2023,6 +2035,10 @@ Call ${handleDialog(this.#config.resolved).name} to handle it before continuing.
     }
 
     if (data.errorMessage) {
+      if (this.#tabDiagnostic) {
+        structuredContent.tabDiagnostic = this.#tabDiagnostic;
+        response.push(JSON.stringify({tabDiagnostic: this.#tabDiagnostic}));
+      }
       response.push(data.errorMessage);
       structuredContent.errorMessage = data.errorMessage;
       structuredContent.diagnostic = this.#diagnostic;

@@ -8,6 +8,7 @@ import sinon from 'sinon';
 
 import type {ParsedArguments} from '../src/config/mcp-options.js';
 import {OwnershipError} from '../src/ownership/types.js';
+import {getTabDiagnostic} from '../src/TabDiagnostics.js';
 import {TabPairs} from '../src/TabPairs.js';
 import {
   TabSwitchBridge,
@@ -162,6 +163,123 @@ function pairFixture(options: Partial<ParsedArguments> = {}) {
 }
 
 describe('TabPairs', () => {
+  it('reports the preserved reverse proof without dispatching a wrong-from activation', async () => {
+    const f = pairFixture();
+    await f.open();
+    f.first.emit('hidden');
+    f.second.emit('visible');
+    await assert.rejects(
+      f.pairs.switch(
+        {fromPageId: 101, pageId: 102},
+        new AbortController().signal,
+      ),
+      error => {
+        const d = getTabDiagnostic(error);
+        assert.ok(d);
+        assert.equal(d.pair, 'preserved');
+        assert.equal(d.dispatch, false);
+        assert.equal(d.expected?.active, 'first');
+        assert.equal(d.observed?.active, 'second');
+        assert.equal(d.reason, 'wrong-source');
+        return true;
+      },
+    );
+    sinon.assert.notCalled(f.bridge.activate);
+    assert.equal(f.selected(), 101);
+    await f.pairs.switch(
+      {fromPageId: 102, pageId: 101},
+      new AbortController().signal,
+    );
+    sinon.assert.calledOnce(f.bridge.activate);
+  });
+
+  it('keeps dispatch separate from unknown Chrome execution after a lost activation response', async () => {
+    const f = pairFixture();
+    await f.open();
+    f.bridge.activate.rejects(
+      new TabSwitchBridgeError('lost', {effectPossible: true}),
+    );
+    await assert.rejects(
+      f.pairs.switch(
+        {fromPageId: 101, pageId: 102},
+        new AbortController().signal,
+      ),
+      error => {
+        assert.ok(error instanceof TabOperationError);
+        const d = getTabDiagnostic(error);
+        assert.ok(d);
+        assert.equal(d.status, 'uncertain');
+        assert.equal(d.dispatch, true);
+        assert.equal(d.chromeCall, 'unknown');
+        assert.equal(d.effect, 'unknown');
+        assert.equal(d.pair, 'invalidated');
+        return true;
+      },
+    );
+    sinon.assert.calledOnce(f.bridge.activate);
+    assert.equal(f.selected(), 101);
+  });
+
+  it('retains a document read failure when detaching that session also fails', async () => {
+    const f = pairFixture();
+    await f.open();
+    const primary = new Error('Document read failed');
+    f.first.pptrPage.createCDPSession.callsFake(async () => {
+      const session = createMockCDPSession();
+      session.send.withArgs('Page.getFrameTree').rejects(primary);
+      session.detach.rejects(new TypeError('PRIVATE release failure'));
+      return session;
+    });
+    await assert.rejects(
+      f.pairs.switch(
+        {fromPageId: 101, pageId: 102},
+        new AbortController().signal,
+      ),
+      error => {
+        assert.equal(error, primary);
+        const d = getTabDiagnostic(error);
+        assert.ok(d);
+        assert.equal(d.stage, 'document');
+        assert.equal(d.cleanup?.errors[0].kind, 'release');
+        assert.equal(d.cleanup?.errors[0].type, 'type');
+        assert.doesNotMatch(JSON.stringify(d), /PRIVATE/);
+        return true;
+      },
+    );
+    sinon.assert.notCalled(f.bridge.activate);
+    assert.equal(f.selected(), 101);
+  });
+
+  it('isolates queued failure evidence from an earlier activation and its cleanup', async () => {
+    const f = pairFixture();
+    await f.open();
+    f.bridge.activate.rejects(
+      new TabSwitchBridgeError('lost', {effectPossible: true}),
+    );
+    const failures = await Promise.allSettled([
+      f.pairs.switch(
+        {fromPageId: 101, pageId: 102},
+        new AbortController().signal,
+      ),
+      f.pairs.switch(
+        {fromPageId: 102, pageId: 101},
+        new AbortController().signal,
+      ),
+    ]);
+    const diagnostics = failures.map(result => {
+      assert.equal(result.status, 'rejected');
+      assert.ok('reason' in result);
+      const d = getTabDiagnostic(result.reason);
+      assert.ok(d);
+      return d;
+    });
+    assert.equal(diagnostics[0].dispatch, true);
+    assert.equal(diagnostics[1].dispatch, false);
+    assert.equal(diagnostics[1].reason, 'pair-unavailable');
+    assert.equal(diagnostics[1].visibility, undefined);
+    sinon.assert.calledOnce(f.bridge.activate);
+  });
+
   for (const [timeout, expectedTimeout] of [
     [10000, 20000],
     [45000, 45000],
@@ -204,6 +322,13 @@ describe('TabPairs', () => {
         assert.ok(error instanceof TabOperationError);
         assert.equal(error.cause, cause);
         assert.equal(error.tabOperation.stage, `navigate-${member}`);
+        const d = getTabDiagnostic(error);
+        assert.ok(d);
+        assert.equal(d.stage, `navigate-${member}`);
+        assert.equal(
+          d.navigation?.[member === 'first' ? 'first' : 'second']?.state,
+          'started',
+        );
         assert.deepEqual(
           error.tabOperation.survivingPageIds,
           member === 'first' ? [101] : [101, 102],
@@ -245,6 +370,10 @@ describe('TabPairs', () => {
         assert.ok(error instanceof TabOperationError);
         assert.equal(error.cause, cause);
         assert.equal(error.tabOperation.stage, `navigate-${member}`);
+        const d = getTabDiagnostic(error);
+        assert.ok(d);
+        assert.equal(d.reason, 'cancelled');
+        assert.equal(d.stage, `navigate-${member}`);
         return true;
       });
       sinon.assert.calledOnce(document.pptrPage.goto);
@@ -1221,6 +1350,13 @@ describe('TabPairs', () => {
         {fromPageId: 101, pageId: 102},
         AbortSignal.abort(new Error('cancelled')),
       ),
+      error => {
+        const d = getTabDiagnostic(error);
+        assert.ok(d);
+        assert.equal(d.reason, 'cancelled');
+        assert.equal(d.dispatch, false);
+        return true;
+      },
     );
     sinon.assert.notCalled(f.bridge.activate);
     await f.pairs.switch(
@@ -1289,6 +1425,16 @@ describe('TabPairs', () => {
           }
           assert.ok(error instanceof TabOperationError);
           assert.equal(error.tabOperation.status, 'uncertain');
+          const d = getTabDiagnostic(error);
+          assert.ok(d);
+          if (failure === 'untrusted') {
+            assert.equal(d.visibility?.first?.reason, 'untrusted-event');
+            assert.equal(d.visibility?.first?.events[0].trusted, false);
+            assert.equal(d.visibility?.second?.events[0].trusted, true);
+          }
+          if (failure === 'timeout') {
+            assert.equal(d.reason, 'deadline');
+          }
           return true;
         });
         if (failure === 'timeout') {
@@ -1708,6 +1854,11 @@ describe('TabPairs', () => {
       assert.equal(error.cause, cause);
       assert.equal(error.tabOperation.unresolvedMarkers, 1);
       assert.equal(error.cleanupErrors.length, 1);
+      const d = getTabDiagnostic(error);
+      assert.ok(d);
+      assert.equal(d.stage, 'navigate-first');
+      assert.equal(d.cleanup?.count, 1);
+      assert.equal(d.cleanup?.errors[0].kind, 'marker');
       return true;
     });
     sinon.assert.notCalled(f.second.pptrPage.close);

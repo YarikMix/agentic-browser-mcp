@@ -12,6 +12,7 @@ import type {ReadonlyServerConfig} from './config/ServerConfig.js';
 import type {McpContext} from './McpContext.js';
 import type {McpPage} from './McpPage.js';
 import type {McpResponse} from './McpResponse.js';
+import {earlyTabDiagnostic} from './TabDiagnostics.js';
 import {ClearcutLogger} from './telemetry/ClearcutLogger.js';
 import type {Browser} from './third_party/browser.js';
 import {
@@ -243,14 +244,28 @@ function formatValidationError(toolName: string, error: zod.ZodError): Error {
   );
 }
 
-function errorResult(error: unknown, stage: string): CallToolResult {
+function errorResult(
+  error: unknown,
+  stage: string,
+  toolName: string,
+): CallToolResult {
   const diagnostic = formatToolDiagnostic(error, stage);
   const code = getToolErrorCode(error);
+  const tabDiagnostic = earlyTabDiagnostic(toolName, stage);
   return {
-    content: [{type: 'text', text: diagnostic.message}],
+    content: [
+      {
+        type: 'text',
+        text: [
+          ...(tabDiagnostic ? [JSON.stringify({tabDiagnostic})] : []),
+          diagnostic.message,
+        ].join('\n'),
+      },
+    ],
     structuredContent: {
       errorMessage: diagnostic.message,
       diagnostic,
+      ...(tabDiagnostic ? {tabDiagnostic} : {}),
       ...(code ? {errorCode: code} : {}),
     },
     isError: true,
@@ -382,6 +397,9 @@ export class ToolHandler {
     } catch (err) {
       signal.throwIfAborted();
       response.setError(err, stage);
+      response.setTabDiagnostic(
+        response.tabDiagnostic ?? earlyTabDiagnostic(tool.name, stage),
+      );
     }
     signal.throwIfAborted();
     return await response.handle(context);
@@ -415,6 +433,9 @@ export class ToolHandler {
       response.setError(
         isCookieTool(tool) ? new Error('COOKIE_OPERATION_FAILED') : error,
         'connection',
+      );
+      response.setTabDiagnostic(
+        response.tabDiagnostic ?? earlyTabDiagnostic(tool.name, 'connection'),
       );
       return await response.handle(context);
     }
@@ -490,6 +511,9 @@ export class ToolHandler {
     } catch (err) {
       signal.throwIfAborted();
       response.setError(err, stage);
+      response.setTabDiagnostic(
+        response.tabDiagnostic ?? earlyTabDiagnostic(tool.name, stage),
+      );
     }
     signal.throwIfAborted();
     if (!response.error && !isCookieTool(tool)) {
@@ -548,7 +572,7 @@ export class ToolHandler {
       createResponse = await raceWithSignal(loadResponseFactory(), signal);
     } catch (error) {
       signal.throwIfAborted();
-      return errorResult(error, 'setup');
+      return errorResult(error, 'setup', this.#tool.name);
     }
     const tabListAdmission = context.captureTabListAdmission();
     try {
@@ -559,7 +583,7 @@ export class ToolHandler {
         context.assertTabListCurrent(tabListAdmission);
       }
     } catch (error) {
-      return errorResult(error, 'admission');
+      return errorResult(error, 'admission', this.#tool.name);
     }
     let queueGuard: Disposable | undefined;
     try {
@@ -567,7 +591,7 @@ export class ToolHandler {
     } catch (err) {
       signal.throwIfAborted();
       // The queue was disposed while the call waited, e.g. the page closed.
-      return errorResult(err, 'queue');
+      return errorResult(err, 'queue', this.#tool.name);
     }
     using guard = new DisposableStack();
     guard.use(queueGuard);
@@ -580,7 +604,11 @@ export class ToolHandler {
     }
 
     if (this.#disabledReason) {
-      return errorResult(new Error(this.#disabledReason), 'availability');
+      return errorResult(
+        new Error(this.#disabledReason),
+        'availability',
+        this.#tool.name,
+      );
     }
 
     const tool = this.#tool;
@@ -595,11 +623,12 @@ export class ToolHandler {
               )
             : formatValidationError(tool.name, parseResult.error),
           'validation',
+          tool.name,
         );
       }
       params = parseResult.data;
     } catch (error) {
-      return errorResult(error, 'validation');
+      return errorResult(error, 'validation', tool.name);
     }
 
     const startTime = Date.now();
@@ -652,6 +681,9 @@ export class ToolHandler {
           ...(response.tabOperation
             ? {tabOperation: response.tabOperation}
             : {}),
+          ...(response.tabDiagnostic
+            ? {tabDiagnostic: response.tabDiagnostic}
+            : {}),
           ...(response.reconnected ? {reconnected: true} : {}),
         };
       }
@@ -674,6 +706,9 @@ export class ToolHandler {
                 response.tabOperation
                   ? JSON.stringify({tabOperation: response.tabOperation})
                   : undefined,
+                response.tabDiagnostic
+                  ? JSON.stringify({tabDiagnostic: response.tabDiagnostic})
+                  : undefined,
                 diagnostic.message,
               ]
                 .filter(Boolean)
@@ -690,6 +725,9 @@ export class ToolHandler {
             ...(response.tabOperation
               ? {tabOperation: response.tabOperation}
               : {}),
+            ...(response.tabDiagnostic
+              ? {tabDiagnostic: response.tabDiagnostic}
+              : {}),
             ...(response.reconnected ? {reconnected: true} : {}),
           },
           isError: true,
@@ -698,6 +736,7 @@ export class ToolHandler {
       return errorResult(
         isCookieTool(tool) ? new Error('COOKIE_OPERATION_FAILED') : err,
         'response',
+        tool.name,
       );
     } finally {
       void ClearcutLogger.get()?.logToolInvocation({

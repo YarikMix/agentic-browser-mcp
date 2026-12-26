@@ -10,6 +10,7 @@ import sinon from 'sinon';
 
 import {BrowserManager} from '../src/BrowserManager.js';
 import {McpResponse} from '../src/McpResponse.js';
+import {TabDiagnostics} from '../src/TabDiagnostics.js';
 import {TabSwitchBridge, TabSwitchBridgeError} from '../src/TabSwitchBridge.js';
 import {
   BrowserConnection,
@@ -106,7 +107,7 @@ function controlFixture() {
     chrome: {
       runtime: {
         id: extensionId,
-        getManifest: () => ({version: '1.1'}),
+        getManifest: () => ({version: '1.2'}),
         getURL: (path: string) => `${origin}/${path}`,
       },
       tabs: {
@@ -278,7 +279,7 @@ function bridgeFixture() {
         value: {
           href: f.tabs[index].url,
           id: extensionId,
-          version: '1.1',
+          version: '1.2',
           tabId: f.tabs[index].id,
           windowId: 7,
         },
@@ -324,6 +325,172 @@ function bridgeFixture() {
 }
 
 describe('TabSwitchBridge', () => {
+  it('refuses a second observation scope without mixing evidence or creating another pair', async () => {
+    const f = bridgeFixture();
+    const signal = new AbortController().signal;
+    const first = new TabDiagnostics('open');
+    const second = new TabDiagnostics('open');
+    await f.bridge.withObservation(
+      signal,
+      async () => {
+        await f.bridge.createPair(signal);
+        await assert.rejects(
+          f.bridge.withObservation(
+            new AbortController().signal,
+            async () => {
+              await f.bridge.createPair(new AbortController().signal);
+            },
+            second,
+          ),
+        );
+      },
+      first,
+    );
+    assert.equal(first.finish('refused').dispatch, true);
+    assert.equal(second.finish('refused').dispatch, false);
+    assert.equal(second.finish('refused').bridge, undefined);
+    sinon.assert.calledOnce(f.create);
+    sinon.assert.notCalled(f.update);
+  });
+
+  it('reports transport dispatch without inventing an update call after response loss', async () => {
+    const f = bridgeFixture();
+    const signal = new AbortController().signal;
+    const pair = await f.bridge.createPair(signal);
+    const diagnostics = new TabDiagnostics('switch');
+    f.control.send
+      .withArgs(
+        'Runtime.evaluate',
+        sinon.match.has(
+          'expression',
+          sinon.match(/^globalThis\.tabSwitchControl\.activate\(/),
+        ),
+      )
+      .callsFake(async (_method, params) => {
+        assert.ok(params && 'expression' in params);
+        await f.evaluate(params.expression);
+        throw new Error('Response lost');
+      });
+    await assert.rejects(
+      f.bridge.withObservation(
+        signal,
+        async () => {
+          await f.bridge.activate(pair, 11, 12, signal);
+        },
+        diagnostics,
+      ),
+    );
+    const d = diagnostics.finish('uncertain');
+    assert.equal(d.dispatch, true);
+    assert.equal(d.chromeCall, 'unknown');
+    assert.equal(d.effect, 'unknown');
+    sinon.assert.calledOnceWithExactly(f.update, 12, {active: true});
+  });
+
+  it('collects latched native events through existing teardown without masking the primary error', async () => {
+    const f = bridgeFixture();
+    const signal = new AbortController().signal;
+    const pair = await f.bridge.createPair(signal);
+    const diagnostics = new TabDiagnostics('switch');
+    const primary = new Error('Primary document failure');
+    await assert.rejects(
+      f.bridge.withObservation(
+        signal,
+        async () => {
+          await f.bridge.verify(pair, 11, signal);
+          f.events.onCreated.emit({id: 91, windowId: 7});
+          diagnostics.phase('document');
+          diagnostics.fail(primary, 'document-changed');
+          throw primary;
+        },
+        diagnostics,
+      ),
+      error => error === primary,
+    );
+    const d = diagnostics.finish('refused');
+    assert.equal(d.reason, 'document-changed');
+    assert.equal(d.bridge?.reason, 'external-created');
+    assert.equal(d.bridge?.events?.[0].type, 'created');
+    assert.equal(d.bridge?.events?.[0].side, 'other');
+    sinon.assert.notCalled(f.update);
+    sinon.assert.notCalled(f.remove);
+  });
+
+  it('filters nested hostile browser evidence without changing a typed refusal', async () => {
+    const f = bridgeFixture();
+    const signal = new AbortController().signal;
+    const pair = await f.bridge.createPair(signal);
+    const diagnostics = new TabDiagnostics('switch');
+    let getterCalls = 0;
+    const snapshot = {
+      active: 'second',
+      tabCount: 2,
+      firstPresent: true,
+      secondPresent: true,
+      focused: false,
+      minimized: false,
+    };
+    Object.defineProperty(snapshot, 'url', {
+      get() {
+        getterCalls++;
+        throw new Error('SECRET');
+      },
+    });
+    const evidence = {
+      method: 'verify',
+      chromeCall: false,
+      effect: false,
+      reason: 'active-mismatch',
+      snapshot,
+      events: [
+        {
+          scope: 'pair',
+          type: 'activated',
+          side: 'other',
+          order: 1,
+          afterDispatch: false,
+          secret: 'SECRET',
+        },
+      ],
+      eventsTruncated: false,
+    };
+    f.control.send
+      .withArgs(
+        'Runtime.evaluate',
+        sinon.match.has(
+          'expression',
+          sinon.match(/^globalThis\.tabSwitchControl\.verify\(/),
+        ),
+      )
+      .resolves({
+        result: {
+          type: 'object',
+          value: {
+            ok: false,
+            reason: 'PAIR_CHANGED',
+            effectPossible: false,
+            evidence,
+          },
+        },
+      });
+    await f.bridge.withObservation(
+      signal,
+      async () => {
+        await assert.rejects(f.bridge.verify(pair, 11, signal), error => {
+          assert.ok(error instanceof TabSwitchBridgeError);
+          assert.equal(error.refusalReason, 'PAIR_CHANGED');
+          return true;
+        });
+      },
+      diagnostics,
+    );
+    const d = diagnostics.finish('refused');
+    assert.equal(d.observed?.active, 'second');
+    assert.equal(getterCalls, 0);
+    assert.doesNotMatch(JSON.stringify(d), /SECRET|url|tabId|windowId/);
+    sinon.assert.notCalled(f.update);
+  });
+
   it('attaches to the live root connection without consulting a stale cached browser target', async () => {
     const f = bridgeFixture();
     f.browser.target.throws(new Error('Stale peer browser target'));
@@ -1191,8 +1358,8 @@ describe('TabSwitchBridge', () => {
               value: {
                 id: extensionId,
                 href: `${origin}/control.html`,
-                version: '1.1',
-                protocol: 2,
+                version: '1.2',
+                protocol: 3,
                 api: true,
                 hasTab: true,
               },
@@ -1529,7 +1696,7 @@ describe('TabSwitchBridge', () => {
         value: {
           href: f.tabs[1].url,
           id: extensionId,
-          version: '1.1',
+          version: '1.2',
           tabId: 11,
           windowId: 7,
         },
@@ -1607,8 +1774,8 @@ describe('TabSwitchBridge', () => {
             value: {
               id: extensionId,
               href: `${origin}/control.html`,
-              version: mismatch === 'version' ? '1.0' : '1.1',
-              protocol: mismatch === 'protocol' ? 1 : 2,
+              version: mismatch === 'version' ? '1.1' : '1.2',
+              protocol: mismatch === 'protocol' ? 2 : 3,
               api: mismatch !== 'api',
               hasTab: false,
             },
@@ -1641,8 +1808,8 @@ describe('TabSwitchBridge', () => {
           value: {
             id: 'another-extension',
             href: `${origin}/control.html`,
-            version: '1.1',
-            protocol: 2,
+            version: '1.2',
+            protocol: 3,
             api: true,
             hasTab: false,
           },
@@ -1782,9 +1949,101 @@ describe('closed tab switch controller', () => {
       const result = await f.call('activate', f.request);
       assert.equal(result.ok, false);
       assert.equal(result.effectPossible, false);
+      assert.equal(result.evidence.chromeCall, false);
+      assert.equal(result.evidence.effect, false);
+      const reasons: Record<string, string> = {
+        'extra-tab': 'membership-changed',
+        minimized: 'window-minimized',
+        focused: 'window-focused',
+        from: 'active-mismatch',
+        deadline: 'deadline',
+      };
+      assert.equal(result.evidence.reason, reasons[invalid]);
       sinon.assert.notCalled(f.update);
     });
   }
+
+  const externalEvents = [
+    ['external-removed', 'second'],
+    ['external-attached', 'first'],
+    ['external-detached', 'second'],
+    ['external-moved', 'first'],
+    ['external-replaced', 'second'],
+    ['external-loading', 'first'],
+    ['external-discarded', 'second'],
+    ['external-activation', 'other'],
+    ['external-focus', 'unknown'],
+    ['external-window-removed', 'unknown'],
+    ['external-minimized', 'unknown'],
+  ];
+  for (const [reason, side] of externalEvents) {
+    it(`retains ${reason} and its safe side without dispatching`, async () => {
+      const f = controlFixture();
+      f.get.onFirstCall().callsFake(async () => {
+        switch (reason) {
+          case 'external-removed':
+            f.events.onRemoved.emit(12, {windowId: 7});
+            break;
+          case 'external-attached':
+            f.events.onAttached.emit(11, {newWindowId: 7});
+            break;
+          case 'external-detached':
+            f.events.onDetached.emit(12, {oldWindowId: 7});
+            break;
+          case 'external-moved':
+            f.events.onMoved.emit(11, {windowId: 7});
+            break;
+          case 'external-replaced':
+            f.events.onReplaced.emit(99, 12);
+            break;
+          case 'external-loading':
+            f.events.onUpdated.emit(11, {status: 'loading'});
+            break;
+          case 'external-discarded':
+            f.events.onUpdated.emit(12, {discarded: true});
+            break;
+          case 'external-activation':
+            f.events.onActivated.emit({tabId: 99, windowId: 7});
+            break;
+          case 'external-focus':
+            f.windowEvents.onFocusChanged.emit(7);
+            break;
+          case 'external-window-removed':
+            f.windowEvents.onRemoved.emit(7);
+            break;
+          case 'external-minimized':
+            f.windowEvents.onBoundsChanged.emit({id: 7, state: 'minimized'});
+            break;
+        }
+        return f.window;
+      });
+      const result = await f.call('activate', f.request);
+      assert.equal(result.ok, false);
+      assert.equal(result.evidence.reason, reason);
+      assert.equal(result.evidence.events[0].side, side);
+      assert.equal(result.evidence.chromeCall, false);
+      assert.equal(result.evidence.effect, false);
+      assert.doesNotMatch(JSON.stringify(result.evidence), /tabId|windowId/);
+      sinon.assert.notCalled(f.update);
+    });
+  }
+
+  it('retains at most sixteen native events and preserves the first interference reason', async () => {
+    const f = controlFixture();
+    f.get.onFirstCall().callsFake(async () => {
+      for (let index = 0; index < 17; index++) {
+        f.events.onCreated.emit({id: 13, windowId: 7});
+      }
+      return f.window;
+    });
+    const result = await f.call('activate', f.request);
+    assert.equal(result.ok, false);
+    assert.equal(result.evidence.reason, 'external-created');
+    assert.equal(result.evidence.events.length, 16);
+    assert.equal(result.evidence.eventsTruncated, true);
+    assert.equal(result.evidence.events[0].side, 'other');
+    sinon.assert.notCalled(f.update);
+  });
 
   it('checks the deadline again after the final asynchronous inspection', async () => {
     const clock = sinon.useFakeTimers({
