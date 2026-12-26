@@ -433,6 +433,67 @@ test('dynamic pair commands retain grants and confirmed native receipts', async 
 });
 
 for (const structured of [false, true]) {
+  test(`registered navigation delivers verified evidence structured=${structured}`, async () => {
+    // Динамический импорт ниже проверяет границу загрузки после native SDK fixture
+    const f = await fixture();
+    const host = await agentFixture();
+    const pool = await f.pool({
+      ...f.config,
+      args: [...f.config.args, `--experimentalStructuredContent=${structured}`],
+    });
+    try {
+      const {registerBrowserTools} = await import('../extension.mjs');
+      const name = native.createMCPToolName('chrome-devtools', 'new_page');
+      const {session} = await sdk.createAgentSession({
+        ...host.options,
+        cacheWarming: 'off',
+        agentRegistry: new sdk.AgentRegistry(),
+        toolNames: [name],
+        extensions: [api => registerBrowserTools(api, pool, f.tools)],
+      });
+      try {
+        const tool = session.getToolByName(name);
+        assert.ok(tool);
+        const expected = {
+          operation: 'new_page',
+          mode: 'url',
+          outcome: 'uncertain',
+          stage: 'response',
+          reason: 'load-timeout',
+        };
+        await f.control({
+          responseTool: 'new_page',
+          response: {
+            isError: true,
+            content: [{type: 'text', text: 'original cause'}],
+            structuredContent: {
+              navigationDiagnostic: expected,
+              diagnostic: {stage: 'tool', message: 'original cause'},
+            },
+          },
+        });
+        const result = await tool.execute(
+          'navigation',
+          {url: 'https://example.test/'},
+          new AbortController().signal,
+        );
+        assert.deepEqual(
+          result.details.structuredContent.navigationDiagnostic,
+          expected,
+        );
+        assert.match(JSON.stringify(result.content), /original cause/);
+      } finally {
+        await session.dispose();
+      }
+    } finally {
+      await pool.close();
+      await host.close();
+      await f.close();
+    }
+  });
+}
+
+for (const structured of [false, true]) {
   test(`registered pair tools deliver bounded diagnostics structured=${structured}`, async () => {
     const f = await fixture();
     const host = await agentFixture();

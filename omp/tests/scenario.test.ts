@@ -12,12 +12,16 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 import {registerBrowserTools} from '../extension.mjs';
-import {runScenario as unstampedScenario} from '../scenario.mjs';
+import {
+  runScenario as unstampedScenario,
+  selectNavigationDiagnostic,
+} from '../scenario.mjs';
 
 import {
   agentFixture,
   callContext,
   fixture,
+  fixtureDirectory,
   native,
   sdk,
   startHost,
@@ -265,6 +269,340 @@ function browserFixture(
   );
   return {bridge, calls, clicked};
 }
+
+const navigationTimeout = {
+  operation: 'new_page',
+  mode: 'url',
+  outcome: 'uncertain',
+  stage: 'response',
+  reason: 'load-timeout',
+  attempted: true,
+  requests: 1,
+  elapsedMs: 10,
+  timeoutMs: 10,
+};
+
+for (const namespace of [false, true]) {
+  for (const expected of [
+    {
+      operation: 'new_page',
+      mode: 'url',
+      outcome: 'http-error',
+      stage: 'post-action',
+      reason: 'http',
+      httpStatus: 404,
+    },
+    {
+      operation: 'new_page',
+      mode: 'url',
+      outcome: 'cleanup-warning',
+      stage: 'cleanup',
+      reason: 'cleanup-failed',
+      cleanupFailed: true,
+    },
+  ]) {
+    test(`scenario retains successful navigation exception ${expected.outcome} namespace=${namespace}`, async () => {
+      const f = browserFixture({
+        namespace,
+        reply: ({name}) =>
+          name === 'new_page'
+            ? {
+                data: {
+                  navigationDiagnostic: expected,
+                  createdPage: {id: 7, targetId: 'owned-target'},
+                },
+              }
+            : undefined,
+      });
+      const report = await runScenario(f.bridge, plan);
+      assert.deepEqual(report.navigationDiagnostic, expected);
+      assert.equal(report.status, 'passed');
+    });
+  }
+}
+
+for (const namespace of [false, true]) {
+  test(`navigation timeout retained without follow-up calls namespace=${namespace}`, async () => {
+    const f = browserFixture({
+      namespace,
+      reply: ({name}) =>
+        name === 'new_page'
+          ? {
+              data: {
+                navigationDiagnostic: navigationTimeout,
+                createdPage: {id: 7, targetId: 'owned-target'},
+                diagnostic: {
+                  stage: 'tool',
+                  message: 'TimeoutError: original cause',
+                },
+              },
+              error: 'NAVIGATION_FAILED',
+            }
+          : undefined,
+    });
+    const report = await runScenario(f.bridge, plan);
+    assert.deepEqual(report.navigationDiagnostic, navigationTimeout);
+    assert.deepEqual(report.page, {id: 7, targetId: 'owned-target'});
+    assert.equal(report.error.message, 'TimeoutError: original cause');
+    assert.deepEqual(
+      f.calls.map(call => call.name),
+      ['get_server_version', 'list_pages', 'new_page'],
+    );
+  });
+  test(`navigation namespace throw preserves cause without text facts namespace=${namespace}`, async () => {
+    const f = browserFixture({
+      namespace,
+      reply: ({name}) =>
+        name === 'new_page'
+          ? {
+              thrown: new Error(
+                'original cause\n{"navigationDiagnostic":{"reason":"dns"}}',
+              ),
+            }
+          : undefined,
+    });
+    const report = await runScenario(f.bridge, plan);
+    assert.equal(report.navigationDiagnostic, undefined);
+    assert.match(report.error.message, /original cause/);
+    assert.equal(f.calls.at(-1)?.name, 'new_page');
+  });
+}
+
+test('navigation wire projection rejects invalid facts without getters', () => {
+  const full = {
+    ...navigationTimeout,
+    stage: 'post-action',
+    observation: 'available',
+    responseMs: 86400000,
+    beforeUnload: 'dismissed',
+    selectionRestoreFailed: true,
+    truncated: true,
+    httpStatus: 200,
+    committed: true,
+    domContentLoaded: true,
+    loaded: true,
+    sameDocument: true,
+    documentState: 'requested',
+    fromCache: false,
+    fromServiceWorker: true,
+    connectionReused: false,
+    timing: {
+      proxyMs: 0,
+      dnsMs: 0,
+      connectMs: 1,
+      tlsMs: 1,
+      sendMs: 0,
+      waitMs: 1,
+      ttfbMs: 2,
+      downloadMs: 86400000,
+    },
+    resources: {
+      pending: {
+        document: 0,
+        stylesheet: 65535,
+        image: 1,
+        media: 0,
+        font: 0,
+        script: 1,
+        xhr: 1,
+        fetch: 1,
+        other: 1,
+      },
+      failed: {},
+      incomplete: false,
+    },
+    events: [
+      {stage: 'dispatch', elapsedMs: 0},
+      {stage: 'request', elapsedMs: 1},
+    ],
+    redirects: [{httpStatus: 302, origin: 'other-origin', elapsedMs: 0}],
+  };
+  assert.deepEqual(selectNavigationDiagnostic(full, 'new_page'), full);
+  let getterCalls = 0;
+  const getter = Object.defineProperty({}, 'operation', {
+    enumerable: true,
+    get() {
+      getterCalls++;
+      return 'SECRET_getter';
+    },
+  });
+  const invalid = [
+    getter,
+    Object.assign(Object.create({secret: 'SECRET_proto'}), navigationTimeout),
+    {...navigationTimeout, operation: 'navigate_page'},
+    {...navigationTimeout, mode: 'reload'},
+    {...navigationTimeout, secret: 'SECRET_extra'},
+    {...navigationTimeout, requests: 65536},
+    {...navigationTimeout, timeoutMs: -1},
+    {...navigationTimeout, elapsedMs: 0.5},
+    {...navigationTimeout, responseMs: Infinity},
+    {...navigationTimeout, netError: 'net::ERR_SECRET'},
+    {...navigationTimeout, blockedReason: 'SECRET_reason'},
+    {...navigationTimeout, loaded: false},
+    {...navigationTimeout, cleanupFailed: false},
+    {...navigationTimeout, httpStatus: 600},
+    {
+      ...navigationTimeout,
+      events: Array(33).fill({stage: 'request', elapsedMs: 0}),
+    },
+    {
+      ...navigationTimeout,
+      redirects: Array(9).fill({
+        httpStatus: 302,
+        origin: 'unknown',
+        elapsedMs: 0,
+      }),
+    },
+    {...navigationTimeout, late: {state: 'pending'}},
+    {
+      ...navigationTimeout,
+      outcome: 'http-error',
+      reason: 'http',
+      httpStatus: 200,
+    },
+    {
+      ...navigationTimeout,
+      outcome: 'cleanup-warning',
+      reason: 'cleanup-failed',
+    },
+    {...navigationTimeout, attempted: false, requests: 1},
+  ];
+  const nestedGetter = Object.defineProperty({}, 'dnsMs', {
+    enumerable: true,
+    get() {
+      getterCalls++;
+      return 'SECRET_nested';
+    },
+  });
+  const getterEvents = Object.defineProperty(
+    [{stage: 'request', elapsedMs: 0}],
+    '0',
+    {
+      get() {
+        getterCalls++;
+        return 'SECRET_event';
+      },
+    },
+  );
+  invalid.push(
+    {...navigationTimeout, timing: nestedGetter},
+    {...navigationTimeout, events: getterEvents},
+  );
+  for (const value of invalid)
+    assert.equal(selectNavigationDiagnostic(value, 'new_page'), undefined);
+  assert.equal(getterCalls, 0);
+  const late = {
+    ...navigationTimeout,
+    late: {
+      state: 'complete',
+      elapsedMs: 20,
+      netError: 'net::ERR_NAME_NOT_RESOLVED',
+      canceled: false,
+    },
+  };
+  assert.deepEqual(selectNavigationDiagnostic(late, 'new_page', true), late);
+  assert.equal(
+    selectNavigationDiagnostic(
+      {...navigationTimeout, late: {state: 'pending', httpStatus: 200}},
+      'new_page',
+      true,
+    ),
+    undefined,
+  );
+});
+
+test('navigation typed catalogs and bounded late deltas survive independently', () => {
+  for (const [reason, code] of [
+    ['dns', 'NAME_NOT_RESOLVED'],
+    ['proxy', 'TUNNEL_CONNECTION_FAILED'],
+    ['tls', 'CERT_AUTHORITY_INVALID'],
+    ['connection', 'INTERNET_DISCONNECTED'],
+    ['network-timeout', 'TIMED_OUT'],
+    ['blocked', 'BLOCKED_BY_RESPONSE'],
+    ['aborted', 'ABORTED'],
+  ]) {
+    const expected = {
+      ...navigationTimeout,
+      outcome: 'failed',
+      reason,
+      netError: `net::ERR_${code}`,
+      canceled: false,
+    };
+    assert.deepEqual(
+      selectNavigationDiagnostic(expected, 'new_page'),
+      expected,
+    );
+  }
+  for (const mode of ['url', 'back', 'forward', 'reload', 'unknown']) {
+    const expected = {...navigationTimeout, operation: 'navigate_page', mode};
+    assert.deepEqual(
+      selectNavigationDiagnostic(expected, 'navigate_page'),
+      expected,
+    );
+  }
+  for (const value of [
+    {...navigationTimeout, timing: {dnsMs: -1}},
+    {...navigationTimeout, loaded: true, stage: 'commit'},
+    {
+      ...navigationTimeout,
+      resources: {pending: {image: 65536}, failed: {}, incomplete: false},
+    },
+    {...navigationTimeout, events: [{stage: 'setup', elapsedMs: 0}]},
+    {
+      ...navigationTimeout,
+      events: [
+        {stage: 'request', elapsedMs: 2},
+        {stage: 'response', elapsedMs: 1},
+      ],
+    },
+    {
+      ...navigationTimeout,
+      redirects: [{httpStatus: 302, origin: 'SECRET_origin', elapsedMs: 1}],
+    },
+    {...navigationTimeout, timing: {dnsMs: 1}, connectionReused: true},
+    {...navigationTimeout, netError: 'net::ERR_NAME_NOT_RESOLVED'},
+    {...navigationTimeout, late: {state: 'complete'}},
+    {...navigationTimeout, late: {state: 'updated', elapsedMs: 9}},
+    {
+      ...navigationTimeout,
+      events: Array(32).fill({stage: 'request', elapsedMs: 1}),
+      late: {
+        state: 'updated',
+        elapsedMs: 11,
+        events: [{stage: 'request', elapsedMs: 11}],
+      },
+    },
+  ])
+    assert.equal(
+      selectNavigationDiagnostic(value, 'new_page', true),
+      undefined,
+    );
+  const maximum = {
+    ...navigationTimeout,
+    requests: 65535,
+    elapsedMs: 86400000,
+    responseMs: 86400000,
+    timeoutMs: 0,
+    truncated: true,
+    events: Array(32).fill({stage: 'request', elapsedMs: 86400000}),
+    redirects: Array(8).fill({
+      httpStatus: 100,
+      origin: 'unknown',
+      elapsedMs: 0,
+    }),
+  };
+  assert.deepEqual(selectNavigationDiagnostic(maximum, 'new_page'), maximum);
+  for (const state of ['pending', 'updated', 'complete']) {
+    let late: object = {state};
+    if (state === 'updated') late = {state, elapsedMs: 20, httpStatus: 200};
+    if (state === 'complete') late = {state, elapsedMs: 20, loaded: true};
+    const expected = {...navigationTimeout, late};
+    assert.deepEqual(
+      selectNavigationDiagnostic(expected, 'new_page', true),
+      expected,
+    );
+  }
+});
 
 function secretFree(report: object) {
   assert.doesNotMatch(
@@ -796,6 +1134,11 @@ for (const experimentalStructuredContent of [false, true]) {
           targetId: 'target-A',
           isClosed: () => false,
           getDialog() {},
+          beginNavigation: () =>
+            new runtime.NavigationObservation({
+              operation: 'new_page',
+              mode: 'url',
+            }),
           getLatestConsoleMessageId: () => 0,
           getConsoleDataAfter: () => [],
           waitForEventsAfterAction: (action: () => Promise<void>) => action(),
@@ -814,6 +1157,7 @@ for (const experimentalStructuredContent of [false, true]) {
           consumeReconnectNotice: () => reconnected,
           getSelectedMcpPage: () => selected,
           newPage: async () => created,
+          getNavigationOwnershipRevision() {},
           selectPage: (page: typeof previous) => {
             selected = page;
           },
@@ -868,14 +1212,8 @@ for (const experimentalStructuredContent of [false, true]) {
           assert.equal(selected, previous);
           assert.equal(closed, 0);
           assert.equal(snapshots, 0);
-          if (!experimentalStructuredContent) {
-            assert.deepEqual(Object.keys(data).sort(), [
-              'createdPage',
-              'diagnostic',
-              'errorMessage',
-              ...(reconnected ? ['reconnected'] : []),
-            ]);
-          }
+          assert.equal(data.navigationDiagnostic.operation, 'new_page');
+          assert.equal(data.navigationDiagnostic.attempted, true);
         } finally {
           runtime.McpResponse.prototype.handle = originalHandle;
         }
@@ -1925,13 +2263,15 @@ test('real SDK Eval runs a single-cell installed import through tool and namespa
   });
   const home = process.env.HOME;
   assert.ok(home);
+  const scenarioHome = await fixtureDirectory('scenario-home-');
+  process.env.HOME = scenarioHome;
   const installed = path.join(
-    home,
+    scenarioHome,
     '.local/share/agentic-browser-omp/current/omp',
   );
-  await mkdir(installed, {recursive: true});
-  await writeFile(path.join(installed, 'scenario.mjs'), stamped);
   try {
+    await mkdir(installed, {recursive: true});
+    await writeFile(path.join(installed, 'scenario.mjs'), stamped);
     for (const namespace of [false, true]) {
       for (const fail of [false, true]) {
         await f.control({scenario: {fail, spoofConsole: true}});
@@ -2026,9 +2366,13 @@ test('real SDK Eval runs a single-cell installed import through tool and namespa
       }
     }
   } finally {
-    await pool.close();
-    await host.close();
-    await f.close();
-    await rm(installed, {recursive: true, force: true});
+    try {
+      await pool.close();
+      await host.close();
+      await f.close();
+    } finally {
+      process.env.HOME = home;
+      await rm(scenarioHome, {recursive: true, force: true});
+    }
   }
 });

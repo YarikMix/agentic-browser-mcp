@@ -28,7 +28,12 @@ import {
   readManagedLauncher,
   validateLaunchOptions,
 } from './launch-options.mjs';
-import {formatThrownError, selectDiagnostic} from './scenario.mjs';
+import {
+  formatThrownError,
+  ownData,
+  selectDiagnostic,
+  selectNavigationDiagnostic,
+} from './scenario.mjs';
 
 export {validateLaunchOptions} from './launch-options.mjs';
 
@@ -849,6 +854,46 @@ function safeFailure(tool, code, trusted, result) {
   return {code: confirmedCode, text: message, diagnostic};
 }
 
+// Удаляем только служебные строки, не извлекая из текста факты или полномочия
+function withoutNavigationText(value) {
+  if (typeof value !== 'string') return value;
+  return value
+    .split('\n')
+    .filter(
+      line =>
+        !/^\s*\{\s*"navigationDiagnostic"\s*:/.test(line) &&
+        !line.startsWith('Navigation diagnostic for pageId='),
+    )
+    .join('\n');
+}
+
+function navigationDataCopy(value) {
+  const copy = {};
+  if (!object(value)) return copy;
+  for (const key of Object.keys(value)) {
+    if (key === 'navigationDiagnostic') continue;
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (descriptor && Object.hasOwn(descriptor, 'value')) {
+      Object.defineProperty(copy, key, {
+        value: descriptor.value,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
+    }
+  }
+  return copy;
+}
+
+function navigationContent(content) {
+  if (!Array.isArray(content)) return content;
+  return content.map(part =>
+    ownData(part, 'type') === 'text'
+      ? {type: 'text', text: withoutNavigationText(ownData(part, 'text'))}
+      : part,
+  );
+}
+
 export class BrowserSessionPool {
   #config;
   #version;
@@ -903,8 +948,181 @@ export class BrowserSessionPool {
   }
 
   #result(result, entry, callContext, toolName, tabCurrent = true) {
+    const localFailure = poolFailures.has(result);
+    const original = ownData(ownData(result, 'details'), 'structuredContent');
+    const reconnected = ownData(original, 'reconnected') === true;
+    const current =
+      tabCurrent &&
+      !reconnected &&
+      ownData(original, 'errorCode') !== 'BROWSER_CALL_UNCERTAIN' &&
+      !poolFailures.has(result);
+    let navigationDiagnostic;
+    if (['new_page', 'navigate_page'].includes(toolName) && current) {
+      navigationDiagnostic = selectNavigationDiagnostic(
+        ownData(original, 'navigationDiagnostic'),
+        toolName,
+      );
+      if (
+        navigationDiagnostic &&
+        !(result.isError === true || result.details?.isError === true) &&
+        !['http-error', 'cleanup-warning'].includes(
+          navigationDiagnostic.outcome,
+        )
+      )
+        navigationDiagnostic = undefined;
+    }
+    if (
+      ['new_page', 'navigate_page'].includes(toolName) &&
+      (localFailure || !current)
+    ) {
+      let stage = 'admission';
+      let outcome = 'refused';
+      let reason = 'unavailable';
+      const code = ownData(original, 'errorCode');
+      if (!tabCurrent || reconnected) {
+        stage = 'connection';
+        outcome = 'uncertain';
+      } else if (code === 'BROWSER_CALL_UNCERTAIN') {
+        stage = 'delivery';
+        outcome = 'uncertain';
+        reason = 'unknown';
+      } else if (code === 'INVALID_BROWSER_ARGUMENTS') {
+        stage = 'validation';
+        reason = 'invalid-input';
+      } else if (setupCodes.has(code)) stage = 'setup';
+      else if (code === 'BROWSER_POOL_CLOSED') stage = 'availability';
+      navigationDiagnostic = {
+        operation: toolName,
+        mode: 'unknown',
+        outcome,
+        stage,
+        reason,
+      };
+    }
+    const structuredCopy = navigationDataCopy(original);
+    if (typeof structuredCopy.errorMessage === 'string')
+      structuredCopy.errorMessage = withoutNavigationText(
+        structuredCopy.errorMessage,
+      );
+    if (object(structuredCopy.diagnostic)) {
+      structuredCopy.diagnostic = navigationDataCopy(structuredCopy.diagnostic);
+      if (typeof structuredCopy.diagnostic.message === 'string')
+        structuredCopy.diagnostic.message = withoutNavigationText(
+          structuredCopy.diagnostic.message,
+        );
+    }
+    const pages = ownData(original, 'pages');
+    const lateLines = [];
+    if (Array.isArray(pages)) {
+      structuredCopy.pages = [];
+      for (let index = 0; index < pages.length; index++) {
+        const row = ownData(pages, String(index));
+        const copy = navigationDataCopy(row);
+        const id = ownData(row, 'id');
+        const targetId = ownData(row, 'targetId');
+        const owner = ownData(row, 'ownership');
+        if (object(owner)) copy.ownership = navigationDataCopy(owner);
+        const minimal =
+          !this.#options.structured &&
+          object(row) &&
+          Object.getPrototypeOf(row) === Object.prototype &&
+          Reflect.ownKeys(row).every(key =>
+            ['id', 'targetId', 'navigationDiagnostic'].includes(key),
+          );
+        const mine =
+          object(owner) &&
+          Object.getPrototypeOf(owner) === Object.prototype &&
+          ownData(owner, 'state') === 'self' &&
+          (!Object.hasOwn(owner, 'ownerSessionId') ||
+            (typeof ownData(owner, 'ownerSessionId') === 'string' &&
+              ownData(owner, 'ownerSessionId') === entry?.sessionId));
+        if (
+          current &&
+          toolName === 'list_pages' &&
+          callContext.explicitMine &&
+          result.isError !== true &&
+          result.details?.isError !== true &&
+          (minimal ||
+            (object(row) &&
+              Object.getPrototypeOf(row) === Object.prototype &&
+              mine)) &&
+          Number.isSafeInteger(id) &&
+          id >= 0 &&
+          typeof targetId === 'string' &&
+          targetId.length > 0 &&
+          !/[\s\x00-\x1f\x7f]/.test(targetId)
+        ) {
+          const candidate = ownData(row, 'navigationDiagnostic');
+          const report = selectNavigationDiagnostic(
+            candidate,
+            ownData(candidate, 'operation'),
+            true,
+          );
+          if (report?.late) {
+            copy.navigationDiagnostic = report;
+            lateLines.push(
+              `Navigation diagnostic for pageId=${id} targetId=${targetId}`,
+              JSON.stringify({navigationDiagnostic: report}),
+            );
+          }
+        }
+        structuredCopy.pages.push(copy);
+      }
+    }
+    const rawContent = navigationContent(ownData(result.details, 'rawContent'));
+    let incomingContent = result.content;
+    // SDK добавляет ровно один JSON-слот после своих raw-блоков, не читаем getters
+    if (object(original) && Array.isArray(rawContent)) {
+      let blocks = 0;
+      let hasText = false;
+      let firstImage = false;
+      for (const part of rawContent) {
+        const type = ownData(part, 'type');
+        const resource = ownData(part, 'resource');
+        const image =
+          type === 'image' ||
+          (type === 'resource' &&
+            ownData(resource, 'blob') !== undefined &&
+            !ownData(resource, 'text') &&
+            ['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(
+              ownData(resource, 'mimeType'),
+            ));
+        if (image) {
+          if (!blocks && !hasText) firstImage = true;
+          blocks += 1 + (hasText ? 1 : 0);
+          hasText = false;
+        } else if (type === 'text')
+          hasText ||= Boolean(ownData(part, 'text')?.length);
+        else if (['audio', 'resource', 'resource_link'].includes(type))
+          hasText = true;
+      }
+      blocks = Math.max(1, blocks + (hasText ? 1 : 0));
+      if (result.isError && firstImage) blocks++;
+      const last = incomingContent?.at(-1);
+      const tail = ownData(last, 'text');
+      if (
+        incomingContent?.length === blocks + 1 &&
+        ownData(last, 'type') === 'text' &&
+        typeof tail === 'string' &&
+        tail.startsWith('```json\n{') &&
+        tail.endsWith('\n```')
+      )
+        incomingContent = incomingContent.slice(0, -1);
+    }
+    result = {
+      ...result,
+      content: navigationContent(incomingContent),
+      details: {
+        ...result.details,
+        ...(rawContent ? {rawContent} : {}),
+        structuredContent: structuredCopy,
+      },
+    };
+    if (localFailure) poolFailures.add(result);
     if (
       (callContext.generationBound ||
+        toolName === 'new_page' ||
+        toolName === 'navigate_page' ||
         toolName === 'open_tab_pair' ||
         toolName === 'switch_tab') &&
       (result.isError === true || result.details?.isError === true)
@@ -1005,55 +1223,22 @@ export class BrowserSessionPool {
       object(structured) &&
       Object.hasOwn(structured, 'tabDiagnostic');
     let content = result.content;
-    const raw = result.details?.rawContent;
-    if (object(structured) && Array.isArray(raw)) {
-      // Хвост SDK отличаем по происхождению блоков, а не по тексту страницы.
-      let blocks = 0;
-      let text = false;
-      let firstImage = false;
-      for (const part of raw) {
-        const image =
-          part.type === 'image' ||
-          (part.type === 'resource' &&
-            part.resource.blob !== undefined &&
-            !part.resource.text &&
-            ['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(
-              part.resource.mimeType,
-            ));
-        if (image) {
-          if (!blocks && !text) {
-            firstImage = true;
-          }
-          blocks += 1 + (text ? 1 : 0);
-          text = false;
-        } else if (part.type === 'text') {
-          text ||= part.text.length > 0;
-        } else if (['audio', 'resource', 'resource_link'].includes(part.type)) {
-          text = true;
-        }
-      }
-      blocks = Math.max(1, blocks + (text ? 1 : 0));
-      if (result.isError && firstImage) {
-        blocks++;
-      }
-      const last = content.at(-1);
-      if (
-        content.length === blocks + 1 &&
-        last?.type === 'text' &&
-        // Для успеха пары лишний слот SDK удаляем без чтения запрещённого поля.
-        (omitTabDiagnostic
-          ? last.text.startsWith('```json\n{') && last.text.endsWith('\n```')
-          : last.text ===
-            '```json\n' + JSON.stringify(structured, null, 2) + '\n```')
-      ) {
-        content = content.slice(0, -1);
-      }
-    }
     if (omitTabDiagnostic) {
       const descriptors = Object.getOwnPropertyDescriptors(structured);
       delete descriptors.tabDiagnostic;
       structured = Object.defineProperties({}, descriptors);
     }
+    const navigationLines = [
+      ...(navigationDiagnostic ? [JSON.stringify({navigationDiagnostic})] : []),
+      ...lateLines,
+    ];
+    if (navigationLines.length)
+      content = [
+        ...(content ?? []),
+        {type: 'text', text: navigationLines.join('\n')},
+      ];
+    if (navigationDiagnostic)
+      structured.navigationDiagnostic = navigationDiagnostic;
     return {
       ...result,
       content,
@@ -1209,6 +1394,7 @@ export class BrowserSessionPool {
       ) {
         fail('BROWSER_BOOTSTRAP_FAILED');
       }
+      entry.sessionId = result.sessionId;
     } catch (error) {
       const reason = setupFailures.has(error)
         ? error
@@ -1266,6 +1452,8 @@ export class BrowserSessionPool {
   execute(conversationId, toolName, params, callContext) {
     callContext = {
       ...callContext,
+      explicitMine:
+        toolName === 'list_pages' && ownData(params, 'ownership') === 'mine',
       generationBound:
         object(params) && Object.hasOwn(params, 'browserGeneration'),
     };
@@ -1411,6 +1599,8 @@ export class BrowserSessionPool {
       );
       const definition = this.#sdk.customToolToDefinition(bridge);
       const sentGeneration = entry.generation;
+      callContext.explicitMine =
+        toolName === 'list_pages' && ownData(params, 'ownership') === 'mine';
       callStarted = true;
       const result = await definition.execute(
         callContext.toolCallId,

@@ -391,6 +391,37 @@ CrUX «не запрошен» отличается от «нет данных»
   unknown/дочерний frame или detach не превращается в hasSensitiveFields:false.
   Прямой snapshot без opt-in сохраняет прежнюю стоимость и поведение.
 
+### Диагностика new_page и navigate_page
+
+**Контракт:** [поля и обезличенные примеры](troubleshooting.md#как-читать-navigationdiagnostic)
+
+- [NavigationDiagnostic](../src/NavigationDiagnostic.ts) ограничивает факты
+  основным frame, запросом и loader текущей операции, не сопоставлением URL
+  [McpPage](../src/McpPage.ts) владеет наблюдением, handlers сохраняют реальный
+  HTTP-ответ, первую причину и единственную очистку initScript
+- Не превращать HTTP 400–599 в MCP error без самостоятельного исключения
+  Обычный успех не получает отчёта, cleanup-warning не меняет `isError`
+  Таймаут ожидания не доказывает DNS или сетевой timeout
+- Только явный mine-list может вернуть первоначальную причину с `late`
+  Срок фиксирован: до 60 секунд от отказа, без продления чтением
+  Новый переход, target, смена владения туда-обратно, disconnect или dispose
+  инвалидируют запись, а не разрешают повтор
+- [Нативный пул](../omp/session-pool.mjs) независимо проверяет собственные
+  data-поля, каталоги, диапазоны, пересечения и поколение
+  Минимальные строки structured=false `{id,targetId,navigationDiagnostic}`
+  допустимы только из успешного явного mine-list текущего соединения
+  Полные строки дополнительно требуют ownership=self без чужого ownerSessionId
+  SDK JSON удаляется без сериализации getters, текст не восстанавливает факты
+- [Сценарий](../omp/scenario.mjs) использует тот же фильтр без runtime-импортов
+  Он сохраняет `report.navigationDiagnostic` и `report.page`, если они доступны
+  в проверенном ответе создания, и не выполняет следующие шаги после отказа
+  Namespace throw сохраняет исходное сообщение, но не создаёт данные из текста
+- Проверки: [протокольные факты](../tests/NavigationDiagnostic.test.ts),
+  [handlers](../tests/tools/pages.test.ts), [доставка](../tests/ToolHandler.test.ts),
+  [пул](../omp/tests/session-pool.test.ts), [сценарий](../omp/tests/scenario.test.ts),
+  [регистрация](../omp/tests/extension.test.ts), [упаковка](../omp/tests/install.test.ts)
+  GN/browser — только Actions, browserless OMP не подтверждает живое поведение
+
 ### Схемы сторонних инструментов
 
 `execute_3p_developer_tool` принимает draft-07 схемы с `required` внутри

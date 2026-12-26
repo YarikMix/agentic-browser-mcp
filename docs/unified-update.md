@@ -637,6 +637,32 @@ tool прекращает также оставшуюся диагностику
 своя страница, наблюдения и явные пропуски. Успешного click недостаточно без
 финального wait; фоновые HTTP 500 сами по себе не отменяют успешную UI-проверку.
 
+#### Navigation evidence без новых действий
+
+Одиночные `new_page` и `navigate_page` сохраняют проверенный
+`details.structuredContent.navigationDiagnostic` и одну компактную JSON-строку
+как при structured=true, так и при structured=false
+Не парсите строку как источник полномочий или кода ошибки
+Для создания сценарий при доступном structured ответе сохраняет
+`report.navigationDiagnostic`, включая HTTP-ошибку или cleanup-warning при
+успешном MCP-статусе
+Отказ по-прежнему останавливает сценарий без следующего шага, снимка или
+специального mine-list ради диагностики
+Оба моста используют один закрытый фильтр, standalone модуль не зависит от
+checkout или серверных исходников
+При namespace throw доступны исходная ошибка и cause, не восстановленные
+из текста структурированные факты
+
+Поздний отчёт возможен только при отдельно разрешённом обычном чтении
+`list_pages {"ownership":"mine"}` точной своей страницы, без новой навигации
+При structured=false сервер возвращает минимальные diagnostic-bearing строки,
+не полную структуру страниц, поэтому сценарий по-прежнему требует structured=true
+Поколение, собственность и origin проверяются независимо от диагностических фактов
+[Значения, пределы, приватность и примеры](troubleshooting.md#как-читать-navigationdiagnostic)
+Проверки: [пул](../omp/tests/session-pool.test.ts),
+[сценарий](../omp/tests/scenario.test.ts), [native](../omp/tests/extension.test.ts),
+[шесть runtime-файлов и standalone import](../omp/tests/install.test.ts)
+
 #### Карточки и граница TUI
 
 Безопасные compact operation/page/status/image labels поддерживаются в terminal

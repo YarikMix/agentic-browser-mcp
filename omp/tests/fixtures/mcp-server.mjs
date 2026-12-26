@@ -66,6 +66,11 @@ const tools = [
   },
   tool('list_pages', {ownership: {enum: ['mine', 'all']}}),
   tool('new_page', {url: {type: 'string'}, timeout: {type: 'number'}}),
+  tool('navigate_page', {
+    pageId: {type: 'integer'},
+    type: {enum: ['url', 'back', 'forward', 'reload']},
+    url: {type: 'string'},
+  }),
   tool('open_tab_pair', {
     firstUrl: {type: 'string'},
     secondUrl: {type: 'string'},

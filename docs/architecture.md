@@ -113,6 +113,37 @@ structured, подделки, границы и потерю транспорт�
 Проверьте его по UI или сети. При неизвестном исходе не повторяйте активацию:
 [проверьте уцелевшие вкладки](troubleshooting.md#пара-вкладок-недоступна-или-переключение-не-подтверждено).
 
+## Диагностика основного перехода
+
+[NavigationDiagnostic](../src/NavigationDiagnostic.ts) наблюдает основной документ
+на существующем соединении страницы, а [McpPage](../src/McpPage.ts) владеет одной
+ограниченной записью операции
+[Обработчики](../src/tools/pages.ts) сохраняют первичный отказ, HTTP-ответ и
+исключительное предупреждение cleanup, [McpResponse](../src/McpResponse.ts) и
+[ToolHandler](../src/ToolHandler.ts) доставляют `navigationDiagnostic` в обоих
+structured режимах
+Обычный успех не расширяется, HTTP 400–599 сам по себе не меняет `isError`
+
+[Пул](../omp/session-pool.mjs) проверяет закрытый wire-контракт в
+[standalone scenario](../omp/scenario.mjs), не импортируя сервер и не расширяя
+шесть runtime-файлов OMP
+Текст и SDK JSON-хвост не являются источником машинных фактов
+Первичный снимок неизменен, новые факты допускаются только под `late` в явном
+`list_pages {"ownership":"mine"}` того же поколения и точной собственной строки
+Сценарий сохраняет `report.navigationDiagnostic` создания и останавливается на
+ошибке без дополнительных diagnostic calls
+[Поля и примеры](troubleshooting.md#как-читать-navigationdiagnostic) не дают
+разрешения на повтор или обход ownership/origin
+
+Проверки: [наблюдение и пределы](../tests/NavigationDiagnostic.test.ts),
+[серверный ответ](../tests/McpResponse.test.ts),
+[оба structured режима](../tests/ToolHandler.test.ts),
+[пул и SDK-хвост](../omp/tests/session-pool.test.ts),
+[два моста и остановка](../omp/tests/scenario.test.ts),
+[нативная регистрация](../omp/tests/extension.test.ts) и
+[standalone поставка](../omp/tests/install.test.ts)
+GN и браузерные проверки выполняются только в Actions
+
 ## Где менять и проверять
 
 - **Таймаут клика.** В [input](../src/tools/input.ts) отделите подготовку

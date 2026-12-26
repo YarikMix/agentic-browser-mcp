@@ -313,6 +313,452 @@ export function selectDiagnostic(data, content, defaultStage) {
   };
 }
 
+// Независимая проверка wire-контракта; модуль остаётся standalone в Eval
+const navigationChoice =
+  (...allowed) =>
+  value =>
+    allowed.includes(value) ? value : undefined;
+const navigationInteger =
+  (maximum, minimum = 0) =>
+  value =>
+    Number.isInteger(value) && value >= minimum && value <= maximum
+      ? value
+      : undefined;
+const navigationBoolean = value =>
+  typeof value === 'boolean' ? value : undefined;
+const navigationTrue = navigationChoice(true);
+const navigationTime = navigationInteger(86400000);
+const navigationCount = navigationInteger(65535);
+const navigationStatus = navigationInteger(599, 100);
+const navigationNetErrors = {
+  dns: [
+    'NAME_NOT_RESOLVED',
+    'NAME_RESOLUTION_FAILED',
+    'DNS_TIMED_OUT',
+    'DNS_SERVER_FAILED',
+    'DNS_MALFORMED_RESPONSE',
+    'DNS_SECURE_RESOLVER_HOSTNAME_RESOLUTION_FAILED',
+  ],
+  proxy: [
+    'PROXY_CONNECTION_FAILED',
+    'TUNNEL_CONNECTION_FAILED',
+    'NO_SUPPORTED_PROXIES',
+    'PROXY_AUTH_REQUESTED',
+    'PROXY_AUTH_UNSUPPORTED',
+    'SOCKS_CONNECTION_FAILED',
+    'SOCKS_CONNECTION_HOST_UNREACHABLE',
+  ],
+  tls: [
+    'SSL_PROTOCOL_ERROR',
+    'SSL_VERSION_OR_CIPHER_MISMATCH',
+    'SSL_CLIENT_AUTH_CERT_NEEDED',
+    'SSL_PINNED_KEY_NOT_IN_CERT_CHAIN',
+    'CERT_COMMON_NAME_INVALID',
+    'CERT_DATE_INVALID',
+    'CERT_AUTHORITY_INVALID',
+    'CERT_CONTAINS_ERRORS',
+    'CERT_NO_REVOCATION_MECHANISM',
+    'CERT_UNABLE_TO_CHECK_REVOCATION',
+    'CERT_REVOKED',
+    'CERT_INVALID',
+    'CERT_WEAK_SIGNATURE_ALGORITHM',
+    'CERT_NON_UNIQUE_NAME',
+    'CERT_WEAK_KEY',
+    'CERT_NAME_CONSTRAINT_VIOLATION',
+    'CERT_VALIDITY_TOO_LONG',
+    'CERTIFICATE_TRANSPARENCY_REQUIRED',
+  ],
+  connection: [
+    'CONNECTION_CLOSED',
+    'CONNECTION_RESET',
+    'CONNECTION_REFUSED',
+    'CONNECTION_ABORTED',
+    'CONNECTION_FAILED',
+    'INTERNET_DISCONNECTED',
+    'ADDRESS_UNREACHABLE',
+    'NETWORK_CHANGED',
+    'NETWORK_ACCESS_DENIED',
+  ],
+  'network-timeout': ['CONNECTION_TIMED_OUT', 'TIMED_OUT'],
+  blocked: [
+    'BLOCKED_BY_CLIENT',
+    'BLOCKED_BY_ADMINISTRATOR',
+    'BLOCKED_BY_RESPONSE',
+  ],
+  aborted: ['ABORTED'],
+};
+const navigationNetReasons = new Map(
+  Object.entries(navigationNetErrors).flatMap(([reason, codes]) =>
+    codes.map(code => [`net::ERR_${code}`, reason]),
+  ),
+);
+
+export function ownData(value, key) {
+  try {
+    const descriptor = value && Object.getOwnPropertyDescriptor(value, key);
+    return descriptor && Object.hasOwn(descriptor, 'value')
+      ? descriptor.value
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function navigationRecord(required, optional = {}) {
+  return value => {
+    try {
+      if (!object(value) || Object.getPrototypeOf(value) !== Object.prototype)
+        return;
+      const result = {};
+      for (const key of Reflect.ownKeys(value)) {
+        if (
+          typeof key !== 'string' ||
+          (!Object.hasOwn(required, key) && !Object.hasOwn(optional, key))
+        )
+          return;
+        const descriptor = Object.getOwnPropertyDescriptor(value, key);
+        if (!descriptor.enumerable || !Object.hasOwn(descriptor, 'value'))
+          return;
+        const selected = (required[key] ?? optional[key])(descriptor.value);
+        if (selected === undefined) return;
+        result[key] = selected;
+      }
+      if (Object.keys(required).some(key => !Object.hasOwn(result, key)))
+        return;
+      return result;
+    } catch {
+      return undefined;
+    }
+  };
+}
+
+function navigationArray(maximum, select) {
+  return value => {
+    if (
+      !Array.isArray(value) ||
+      Object.getPrototypeOf(value) !== Array.prototype
+    )
+      return;
+    const length = ownData(value, 'length');
+    if (!Number.isInteger(length) || length > maximum) return;
+    if (
+      Reflect.ownKeys(value).some(
+        key =>
+          key !== 'length' &&
+          (typeof key !== 'string' ||
+            !/^(0|[1-9][0-9]*)$/.test(key) ||
+            Number(key) >= length),
+      )
+    )
+      return;
+    const result = [];
+    for (let index = 0; index < length; index++) {
+      const item = select(ownData(value, String(index)));
+      if (item === undefined) return;
+      result.push(item);
+    }
+    return result;
+  };
+}
+const navigationTiming = navigationRecord(
+  {},
+  Object.fromEntries(
+    [
+      'proxyMs',
+      'dnsMs',
+      'connectMs',
+      'tlsMs',
+      'sendMs',
+      'waitMs',
+      'ttfbMs',
+      'downloadMs',
+    ].map(key => [key, navigationTime]),
+  ),
+);
+const navigationCounts = navigationRecord(
+  {},
+  Object.fromEntries(
+    [
+      'document',
+      'stylesheet',
+      'image',
+      'media',
+      'font',
+      'script',
+      'xhr',
+      'fetch',
+      'other',
+    ].map(key => [key, navigationCount]),
+  ),
+);
+const navigationFacts = {
+  httpStatus: navigationStatus,
+  netError: navigationChoice(...navigationNetReasons.keys()),
+  canceled: navigationBoolean,
+  blockedReason: navigationChoice(
+    'other',
+    'csp',
+    'mixed-content',
+    'origin',
+    'inspector',
+    'subresource-filter',
+    'content-type',
+    'coep-frame-resource-needs-coep-header',
+    'coop-sandboxed-iframe-cannot-navigate-to-coop-page',
+    'corp-not-same-origin',
+    'corp-not-same-origin-after-defaulted-to-same-origin-by-coep',
+    'corp-not-same-origin-after-defaulted-to-same-origin-by-dip',
+    'corp-not-same-origin-after-defaulted-to-same-origin-by-coep-and-dip',
+    'corp-not-same-site',
+    'sri-message-signature-mismatch',
+  ),
+  committed: navigationTrue,
+  domContentLoaded: navigationTrue,
+  loaded: navigationTrue,
+  sameDocument: navigationTrue,
+  documentState: navigationChoice(
+    'blank',
+    'browser-error',
+    'requested',
+    'same-origin',
+    'other-origin',
+    'unknown',
+  ),
+  fromCache: navigationBoolean,
+  fromServiceWorker: navigationBoolean,
+  connectionReused: navigationBoolean,
+  timing: navigationTiming,
+  resources: navigationRecord({
+    pending: navigationCounts,
+    failed: navigationCounts,
+    incomplete: navigationBoolean,
+  }),
+};
+const navigationSequences = {
+  events: navigationArray(
+    32,
+    navigationRecord({
+      stage: navigationChoice(
+        'dispatch',
+        'request',
+        'response',
+        'commit',
+        'domcontentloaded',
+        'load',
+      ),
+      elapsedMs: navigationTime,
+    }),
+  ),
+  redirects: navigationArray(
+    8,
+    navigationRecord({
+      httpStatus: navigationStatus,
+      origin: navigationChoice('same-origin', 'other-origin', 'unknown'),
+      elapsedMs: navigationTime,
+    }),
+  ),
+};
+const navigationLate = navigationRecord(
+  {state: navigationChoice('pending', 'updated', 'complete')},
+  {
+    ...navigationFacts,
+    ...navigationSequences,
+    elapsedMs: navigationTime,
+    requests: navigationCount,
+    truncated: navigationTrue,
+  },
+);
+const navigationReport = navigationRecord(
+  {
+    operation: navigationChoice('new_page', 'navigate_page'),
+    mode: navigationChoice('url', 'back', 'forward', 'reload', 'unknown'),
+    outcome: navigationChoice(
+      'refused',
+      'failed',
+      'uncertain',
+      'http-error',
+      'cleanup-warning',
+    ),
+    stage: navigationChoice(
+      'setup',
+      'availability',
+      'queue',
+      'validation',
+      'admission',
+      'connection',
+      'page-initialization',
+      'creation',
+      'init-script',
+      'dispatch',
+      'response',
+      'commit',
+      'domcontentloaded',
+      'load',
+      'post-action',
+      'cleanup',
+      'delivery',
+      'unknown',
+    ),
+    reason: navigationChoice(
+      'unavailable',
+      'invalid-input',
+      'creation-failed',
+      'script-failed',
+      'dns',
+      'proxy',
+      'tls',
+      'connection',
+      'network-timeout',
+      'blocked',
+      'aborted',
+      'http',
+      'load-timeout',
+      'closed',
+      'disconnected',
+      'superseded',
+      'post-action-failed',
+      'cleanup-failed',
+      'unknown',
+    ),
+  },
+  {
+    ...navigationFacts,
+    ...navigationSequences,
+    attempted: navigationBoolean,
+    observation: navigationChoice('available', 'incomplete', 'unavailable'),
+    requests: navigationCount,
+    elapsedMs: navigationTime,
+    responseMs: navigationTime,
+    timeoutMs: navigationTime,
+    beforeUnload: navigationChoice('accepted', 'dismissed'),
+    cleanupFailed: navigationTrue,
+    selectionRestoreFailed: navigationTrue,
+    truncated: navigationTrue,
+    late: navigationLate,
+  },
+);
+
+export function selectNavigationDiagnostic(
+  value,
+  operation,
+  allowLate = false,
+) {
+  const report = navigationReport(value);
+  if (
+    !report ||
+    report.operation !== operation ||
+    (operation === 'new_page' && !['url', 'unknown'].includes(report.mode)) ||
+    (report.late && !allowLate)
+  )
+    return;
+  if (
+    report.outcome === 'http-error' &&
+    (report.reason !== 'http' ||
+      !(report.httpStatus >= 400) ||
+      report.stage !== 'post-action')
+  )
+    return;
+  if (
+    report.outcome === 'cleanup-warning' &&
+    (report.reason !== 'cleanup-failed' ||
+      report.cleanupFailed !== true ||
+      report.stage !== 'cleanup' ||
+      report.httpStatus >= 400)
+  )
+    return;
+  if (
+    report.attempted === false &&
+    (report.requests > 0 ||
+      report.httpStatus !== undefined ||
+      report.netError !== undefined ||
+      report.committed ||
+      report.loaded ||
+      report.domContentLoaded)
+  )
+    return;
+  if (report.outcome === 'refused' && report.attempted === true) return;
+  if (
+    (report.loaded &&
+      ['response', 'commit', 'domcontentloaded', 'load'].includes(
+        report.stage,
+      )) ||
+    (report.domContentLoaded &&
+      ['response', 'commit', 'domcontentloaded'].includes(report.stage)) ||
+    (report.committed && ['response', 'commit'].includes(report.stage))
+  )
+    return;
+  if (
+    report.netError &&
+    report.reason !== navigationNetReasons.get(report.netError) &&
+    report.reason !== 'unknown'
+  )
+    return;
+  if (
+    report.elapsedMs !== undefined &&
+    report.responseMs !== undefined &&
+    report.responseMs < report.elapsedMs
+  )
+    return;
+  for (const facts of [report, report.late]) {
+    if (!facts) continue;
+    if (
+      facts.connectionReused &&
+      facts.timing &&
+      ['dnsMs', 'connectMs', 'tlsMs'].some(key =>
+        Object.hasOwn(facts.timing, key),
+      )
+    )
+      return;
+    for (const key of ['events', 'redirects']) {
+      let previous = -1;
+      for (const item of facts[key] ?? []) {
+        if (
+          item.elapsedMs < previous ||
+          (facts.elapsedMs !== undefined && item.elapsedMs > facts.elapsedMs)
+        )
+          return;
+        previous = item.elapsedMs;
+      }
+    }
+  }
+  if (report.late) {
+    const late = report.late;
+    if (!['failed', 'uncertain'].includes(report.outcome)) return;
+    if (
+      late.state === 'pending' &&
+      Object.keys(late).some(key => !['state', 'truncated'].includes(key))
+    )
+      return;
+    if (
+      late.state === 'complete' &&
+      !late.netError &&
+      !late.loaded &&
+      late.canceled === undefined
+    )
+      return;
+    if (
+      late.elapsedMs !== undefined &&
+      report.elapsedMs !== undefined &&
+      late.elapsedMs < report.elapsedMs
+    )
+      return;
+    for (const [key, limit] of [
+      ['events', 32],
+      ['redirects', 8],
+    ]) {
+      if ((report[key]?.length ?? 0) + (late[key]?.length ?? 0) > limit) return;
+      if (
+        late[key]?.some(
+          item =>
+            report.elapsedMs !== undefined && item.elapsedMs < report.elapsedMs,
+        )
+      )
+        return;
+    }
+  }
+  return report;
+}
+
 function failureDiagnostic(operation, data, stage = 'tool', response) {
   const diagnostic = selectDiagnostic(
     data,
@@ -551,6 +997,22 @@ export async function runScenario(tools, input) {
     }
     if (data.reconnected === true) {
       stop('blocked', 'BROWSER_GENERATION_MISMATCH');
+    }
+    if (name === 'new_page') {
+      const navigationDiagnostic = selectNavigationDiagnostic(
+        ownData(data, 'navigationDiagnostic'),
+        name,
+      );
+      if (
+        navigationDiagnostic &&
+        (value.error ||
+          data.errorCode !== undefined ||
+          ['http-error', 'cleanup-warning'].includes(
+            navigationDiagnostic.outcome,
+          ))
+      ) {
+        report.navigationDiagnostic = navigationDiagnostic;
+      }
     }
     if (value.error || data.errorCode !== undefined) {
       if (data.errorCode === 'BROWSER_CALL_UNCERTAIN') {
