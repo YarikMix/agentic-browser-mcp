@@ -44,6 +44,7 @@ type BridgeStage =
 
 export class TabSwitchBridgeError extends Error {
   readonly stage: BridgeStage;
+  readonly refusalReason?: string;
   readonly effectPossible: boolean;
   readonly unresolvedMarkers: number;
   readonly cleanupErrors: readonly unknown[];
@@ -53,6 +54,7 @@ export class TabSwitchBridgeError extends Error {
     options: {
       cause?: unknown;
       stage?: BridgeStage;
+      refusalReason?: string;
       effectPossible?: boolean;
       unresolvedMarkers?: number;
       cleanupErrors?: readonly unknown[];
@@ -63,6 +65,7 @@ export class TabSwitchBridgeError extends Error {
     });
     markBridgeDiagnostic(this);
     this.stage = options.stage ?? 'preflight';
+    this.refusalReason = options.refusalReason;
     this.effectPossible = options.effectPossible ?? false;
     this.unresolvedMarkers = options.unresolvedMarkers ?? 0;
     this.cleanupErrors = options.cleanupErrors ?? [];
@@ -345,6 +348,7 @@ export class TabSwitchBridge {
       throw new TabSwitchBridgeError(reason, {
         cause,
         stage: operation.stage,
+        refusalReason: response.effectPossible === false ? reason : undefined,
         effectPossible: operation.effectPossible,
         unresolvedMarkers,
       });
@@ -947,6 +951,7 @@ export class TabSwitchBridge {
       throw new TabSwitchBridgeError('operation failed', {
         cause: primary,
         stage: original?.stage ?? operation?.stage ?? stage,
+        refusalReason: original?.refusalReason,
         effectPossible: operation?.effectPossible ?? false,
         unresolvedMarkers:
           !observationScope && completed?.value

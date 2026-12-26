@@ -797,6 +797,123 @@ describe('TabSwitchBridge', () => {
       assert.equal(((rejection.cause as Error).cause as Error).message, detail);
     }
   });
+  it('keeps a structured verify refusal typed while the opposite proof stays read-only in one observation', async () => {
+    const f = bridgeFixture();
+    const signal = new AbortController().signal;
+    const pair = await f.bridge.createPair(signal);
+    await f.bridge.withObservation(signal, async () => {
+      await assert.rejects(f.bridge.verify(pair, 12, signal), error => {
+        assert.ok(error instanceof TabSwitchBridgeError);
+        assert.equal(error.stage, 'verify');
+        assert.equal(error.refusalReason, 'PAIR_CHANGED');
+        assert.equal(error.effectPossible, false);
+        assert.deepEqual(error.cleanupErrors, []);
+        return true;
+      });
+      await f.bridge.verify(pair, 11, signal);
+    });
+    sinon.assert.notCalled(f.update);
+    sinon.assert.notCalled(f.remove);
+    sinon.assert.calledOnce(f.create);
+    sinon.assert.calledTwice(f.root.send.withArgs('Target.createTarget'));
+    await f.bridge.activate(pair, 11, 12, signal);
+    sinon.assert.calledOnceWithExactly(f.update, 12, {active: true});
+  });
+
+  it('does not derive a typed pair refusal from API error text', async () => {
+    const f = bridgeFixture();
+    const signal = new AbortController().signal;
+    const pair = await f.bridge.createPair(signal);
+    f.get.rejects(new Error('PAIR_CHANGED'));
+    await assert.rejects(f.bridge.verify(pair, 11, signal), error => {
+      assert.ok(error instanceof TabSwitchBridgeError);
+      assert.equal(error.refusalReason, 'API_FAILED');
+      assert.equal(error.effectPossible, false);
+      return true;
+    });
+    sinon.assert.notCalled(f.update);
+  });
+
+  for (const effectPossible of [undefined, true]) {
+    it(`does not certify an ambiguous PAIR_CHANGED refusal with effectPossible=${effectPossible}`, async () => {
+      const f = bridgeFixture();
+      const signal = new AbortController().signal;
+      const pair = await f.bridge.createPair(signal);
+      f.control.send
+        .withArgs(
+          'Runtime.evaluate',
+          sinon.match.has(
+            'expression',
+            sinon.match(/^globalThis\.tabSwitchControl\.verify\(/),
+          ),
+        )
+        .resolves({
+          result: {
+            type: 'object',
+            value: {ok: false, reason: 'PAIR_CHANGED', effectPossible},
+          },
+        });
+      await assert.rejects(f.bridge.verify(pair, 11, signal), error => {
+        assert.ok(error instanceof TabSwitchBridgeError);
+        assert.equal(error.refusalReason, undefined);
+        return true;
+      });
+      sinon.assert.notCalled(f.update);
+    });
+  }
+
+  for (const interference of [
+    'extra-tab',
+    'focused',
+    'minimized',
+    'missing-target',
+    'external-change',
+    'late-external-change',
+  ]) {
+    it(`rejects ${interference} during a read-only wrong-from proof`, async () => {
+      const f = bridgeFixture();
+      const signal = new AbortController().signal;
+      const pair = await f.bridge.createPair(signal);
+      const observation = f.bridge.withObservation(signal, async () => {
+        await assert.rejects(f.bridge.verify(pair, 12, signal));
+        if (interference === 'late-external-change') {
+          await f.bridge.verify(pair, 11, signal);
+          f.events.onActivated.emit({tabId: 12, windowId: 7});
+          f.events.onActivated.emit({tabId: 11, windowId: 7});
+          return;
+        }
+        if (interference === 'extra-tab') {
+          f.tabs.push({id: 13, windowId: 7, active: false});
+        } else if (interference === 'focused') {
+          f.window.focused = true;
+        } else if (interference === 'minimized') {
+          f.window.state = 'minimized';
+        } else if (interference === 'missing-target') {
+          f.root.send.withArgs('Target.getTargets').resolves({targetInfos: []});
+        } else {
+          f.events.onActivated.emit({tabId: 12, windowId: 7});
+          f.events.onActivated.emit({tabId: 11, windowId: 7});
+        }
+        await assert.rejects(f.bridge.verify(pair, 11, signal));
+      });
+      if (
+        interference === 'external-change' ||
+        interference === 'late-external-change'
+      ) {
+        await assert.rejects(observation, error => {
+          assert.ok(error instanceof TabSwitchBridgeError);
+          assert.equal(error.refusalReason, 'EXTERNAL_CHANGE');
+          return true;
+        });
+      } else {
+        await observation;
+      }
+      sinon.assert.notCalled(f.update);
+      sinon.assert.notCalled(f.remove);
+      sinon.assert.calledOnce(f.create);
+    });
+  }
+
   for (const interference of ['membership', 'focus']) {
     for (const afterSend of [false, true]) {
       it(`latches ${interference} between RPCs ${afterSend ? 'after' : 'before'} activation`, async () => {
