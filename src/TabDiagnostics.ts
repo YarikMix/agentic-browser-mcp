@@ -90,24 +90,22 @@ const reasons = [
 ] as const;
 export type TabDiagnosticReason = (typeof reasons)[number];
 
-const bridgeStages = [
-  'preflight',
-  'open-browser-session',
-  'create-hidden-control',
-  'inspect-hidden-control',
-  'attach-hidden-control',
-  'wait-hidden-control',
-  'evaluate-hidden-control',
-  'validate-hidden-control',
-  'create',
-  'activate',
-  'verify',
-  'discard',
-  'finish',
-  'bind-marker',
-  'inspect-pair',
-] as const;
-export type TabBridgeStage = (typeof bridgeStages)[number];
+export type TabBridgeStage =
+  | 'preflight'
+  | 'open-browser-session'
+  | 'create-hidden-control'
+  | 'inspect-hidden-control'
+  | 'attach-hidden-control'
+  | 'wait-hidden-control'
+  | 'evaluate-hidden-control'
+  | 'validate-hidden-control'
+  | 'create'
+  | 'activate'
+  | 'verify'
+  | 'discard'
+  | 'finish'
+  | 'bind-marker'
+  | 'inspect-pair';
 export type TabBridgeMethod =
   'create' | 'activate' | 'verify' | 'discard' | 'finish';
 const activeSides = ['first', 'second', 'other', 'unknown'] as const;
