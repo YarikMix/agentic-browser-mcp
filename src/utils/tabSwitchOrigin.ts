@@ -6,8 +6,8 @@ export const TAB_SWITCH_EXTENSION_ID = 'bfgpgdnbokiknlpbanikkdicainnhmja';
 export const TAB_SWITCH_ORIGIN: string = `chrome-extension://${TAB_SWITCH_EXTENSION_ID}`;
 export const TAB_SWITCH_CONTROL_URL: string = `${TAB_SWITCH_ORIGIN}/control.html`;
 export const TAB_SWITCH_MARKER_URL: string = `${TAB_SWITCH_ORIGIN}/marker.html`;
-export const TAB_SWITCH_PROTOCOL = 2;
-export const TAB_SWITCH_VERSION = '1.1';
+export const TAB_SWITCH_PROTOCOL = 3;
+export const TAB_SWITCH_VERSION = '1.2';
 
 export function isTabSwitchOrigin(url: URL): boolean {
   return (

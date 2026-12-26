@@ -144,6 +144,92 @@ Puppeteer. Подготовка ограничена пятью секундам
 не гарантирует остановки навигации Chrome. Автоматически убираются только
 доказанно нетронутые маркеры под прежними проверками владения и last-tab guard.
 
+### Как читать tabDiagnostic
+
+На ошибках **обеих** команд OMP выдаёт проверенный `structuredContent.tabDiagnostic`
+и одну компактную JSON-строку `{"tabDiagnostic":…}` в тексте при structured=false
+и structured=true. Машинный источник — только structuredContent текущего ответа,
+не строка ошибки. Невалидный отчёт отбрасывается, неверные optional-поля опускаются;
+пропуск не означает false. Getter, наследуемое поле, URL, лишний ключ или произвольное
+вложение не добавляют фактов. Прежние `diagnostic`, исходная причина, `errorCode` и
+`tabOperation` сохраняют собственный смысл; успешные `tabPair`/`tabSwitch` не расширены.
+
+| Поля                                           | Как читать                                                                                                                                                                                                                                                               |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `operation`, `status`, `stage`, `reason`       | Обязательный минимум: open/switch, refused/uncertain, первичная фаза и закрытая причина; cleanup не заменяет первичную ошибку.                                                                                                                                           |
+| `lastPassed`, `elapsedMs`, `limitMs`, `phases` | Последняя пройденная фаза, относительные целые ms и до 32 фаз с atMs/durationMs и optional bridgeStage. Диапазон 0..2147483647; navigation limitMs=0 означает отключённый таймаут.                                                                                       |
+| `pair`                                         | preserved/invalidated/not-created/unknown — известная судьба пары, не разрешение на retry.                                                                                                                                                                               |
+| `dispatch`, `chromeCall`, `effect`             | boolean или unknown: попытка mutating RPC, наблюдённый Chrome create/update и подтверждённый эффект соответственно. Не одно и то же и не бизнес-результат.                                                                                                               |
+| `expected`, `observed`                         | Исходная ожидаемая активная сторона/видимости и последний снимок на этапе stage/atMs: active, tabCount, наличие сторон, focused/minimized. first/second стабильны; other — доказанно не член пары, unknown — не установлено. expected не является послепереходной целью. |
+| `checks`, `navigation`                         | Проверки live/origin/document сторон, ownership/revision с value/stage/atMs; started/dom-ready с atMs/limitMs. dom-ready не означает готовность приложения.                                                                                                              |
+| `visibility.first/second`                      | initial/expected/current, armed, confirmed, count, events, truncated; optional reason/lostAt/sampledAt/receiptOrder. confirmed — исторически пройденная проверка, не новый допуск после инвалидации.                                                                     |
+| `bridge`                                       | Первичный stage, optional method/reason/chromeCall/effect, snapshot, events/eventsTruncated. Preparation refusal может не иметь снимка.                                                                                                                                  |
+| `cleanup`, `remaining`, `truncated`            | Количество и безопасные kind/type ошибок cleanup, известные pages/markers (0..2), признак потери записей/насыщения. Не список raw ошибок и не обещание отката.                                                                                                           |
+
+Visibility events — до 16 на сторону: order/state/trusted/armed. order действует
+внутри одного документа; receiptOrder — порядок получения подтверждений сервером,
+не общий DOM clock. sampledAt/lostAt: prepare/initial/arm/confirm/dispose.
+Bridge events — до 16: scope markers/pair, закрытый type, side, order,
+afterDispatch; order возрастает только внутри scope. Одна Chrome notification
+может наблюдаться обоими scopes; DOM и native события не образуют общий clock.
+Counts ограничены 0..255, order/receiptOrder — 1..255, cleanup.errors — до 30
+записей kind observer/marker/bridge/release/snapshot и type
+error/type/range/syntax/aggregate/unknown. OMP отбрасывает oversized массив, не
+читает его хвост; первичный минимум сохраняется. Новый отчёт не содержит ID,
+адресов, заголовков, page text, путей, nonce, абсолютного времени или raw causes.
+Старый текст причины всё ещё может содержать личные данные — не публикуйте весь ответ.
+
+Безопасный пример неверного from после доказанной read-only проверки пары:
+
+```json
+{
+  "tabDiagnostic": {
+    "operation": "switch",
+    "status": "refused",
+    "stage": "source",
+    "reason": "wrong-source",
+    "pair": "preserved",
+    "dispatch": false,
+    "expected": {"active": "first", "first": "visible", "second": "hidden"},
+    "observed": {"active": "second", "stage": "source", "atMs": 2}
+  }
+}
+```
+
+Команда не разворачивается и не активирует вкладку. Только прежние guards и свежие
+mine/generation допускают отдельный правильный вызов; строка preserved прав не даёт.
+Не путайте это с pair-unavailable, membership-changed, document-changed или external
+interference: у них нет гарантии сохранения пары.
+
+Безопасный пример серверного ответа после потери результата activate:
+
+```json
+{
+  "tabDiagnostic": {
+    "operation": "switch",
+    "status": "uncertain",
+    "stage": "dispatch",
+    "reason": "unknown",
+    "pair": "invalidated",
+    "dispatch": true,
+    "chromeCall": "unknown",
+    "effect": "unknown"
+  }
+}
+```
+
+Отправка известна, выполнение Chrome и эффект неизвестны: **не повторять**. Если
+потерян весь MCP-ответ, этот полный серверный отчёт может вообще не дойти. OMP не
+копирует старые snapshots: локальный минимум содержит только operation/status/stage/
+reason. Ошибка аргументов — validation/invalid-arguments; отсутствие свежего списка,
+неверное поколение или caller — admission/admission-denied; setup отказ —
+setup/unavailable; закрытый pool — availability/unavailable. Потеря transport,
+reconnect или смена поколения во время ответа — connection/connection-failed с
+uncertain. Исключение уже отправленного вызова при живом transport —
+execution/unknown с uncertain. Нет выдуманных dispatch:false, pair или elapsedMs.
+Отмена остаётся отменой, не искусственным MCP-ответом; полный отчёт не обещается.
+Диагностика не меняет errorCode/generation, права, proofs, дедлайны и политику retry.
+
 После PR → CI → merge проверенного SHA проверьте пакет main, расширение и
 схемы, установите MCP и расширение, затем проверяйте собственную синтетическую
 пару в уже работающем агентском Chrome. Новый браузер для этого не запускается.

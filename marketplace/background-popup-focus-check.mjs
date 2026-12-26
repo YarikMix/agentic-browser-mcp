@@ -361,13 +361,18 @@ async function loadSourceBridge() {
     .replace("'./tabSwitchOrigin.js'", JSON.stringify(originModule));
   assert.equal(/from\s+['"]\./.test(diagnosticSource), false, 'Unexpected diagnostic source dependency');
   const diagnosticModule = `data:text/javascript;base64,${Buffer.from(diagnosticSource).toString('base64')}`;
+  const tabDiagnosticSource = stripTypes(await fs.readFile(path.join(sourceRoot, 'TabDiagnostics.ts'), 'utf8'));
+  assert.equal(/\b(?:import|from)\s*(?:['"]|\()/.test(tabDiagnosticSource), false, 'Unexpected tab diagnostic source dependency');
+  const tabDiagnosticModule = `data:text/javascript;base64,${Buffer.from(tabDiagnosticSource).toString('base64')}`;
   const source = await fs.readFile(path.join(sourceRoot, 'TabSwitchBridge.ts'), 'utf8');
   const bridgeSource = stripTypes(source)
+    .replace("'./TabDiagnostics.js'", JSON.stringify(tabDiagnosticModule))
     .replace("'./utils/tabSwitchOrigin.js'", JSON.stringify(originModule))
     .replace("'./utils/errorHandling.js'", JSON.stringify(diagnosticModule));
   assert.equal(/from\s+['"]\./.test(bridgeSource), false, 'Unexpected bridge source dependency');
   const bridgeModule = `data:text/javascript;base64,${Buffer.from(bridgeSource).toString('base64')}`;
-  const visibilitySource = stripTypes(await fs.readFile(path.join(sourceRoot, 'TabVisibility.ts'), 'utf8'));
+  const visibilitySource = stripTypes(await fs.readFile(path.join(sourceRoot, 'TabVisibility.ts'), 'utf8'))
+    .replace("'./TabDiagnostics.js'", JSON.stringify(tabDiagnosticModule));
   assert.equal(/from\s+['"]\./.test(visibilitySource), false, 'Unexpected visibility source dependency');
   const visibilityModule = `data:text/javascript;base64,${Buffer.from(visibilitySource).toString('base64')}`;
   return {...await import(originModule), ...await import(bridgeModule), ...await import(visibilityModule)};

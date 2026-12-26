@@ -483,6 +483,7 @@ test('both focus modes reject substituted MV3 assets before any external launch'
     for (const name of [
       'TabSwitchBridge.ts',
       'TabVisibility.ts',
+      'TabDiagnostics.ts',
       'utils/tabSwitchOrigin.ts',
       'utils/errorHandling.ts',
       'utils/logger.ts',
@@ -520,6 +521,7 @@ test('both focus modes reject substituted MV3 assets before any external launch'
     for (const damage of [
       'name',
       'key',
+      'version',
       'permissions',
       'extra',
       'file-link',
@@ -543,6 +545,9 @@ test('both focus modes reject substituted MV3 assets before any external launch'
         if (damage === 'name') {
           manifest.name = 'Unrelated extension';
         }
+        if (damage === 'version') {
+          manifest.version = '1.1';
+        }
         if (damage === 'key') {
           manifest.key = 'unrelated-public-key';
         }
@@ -560,6 +565,16 @@ test('both focus modes reject substituted MV3 assets before any external launch'
       }
       assert.deepEqual(await snapshot(f.root), before, damage);
     }
+    await fs.rm(extension, {recursive: true, force: true});
+    await fs.cp(source, extension, {recursive: true});
+    const diagnosticSource = path.join(f.root, 'src/TabDiagnostics.ts');
+    await fs.appendFile(diagnosticSource, "\nimport './unapproved.js';\n");
+    const refusedSource = await acceptanceFixture(
+      ['--bridge-only', '--checkpoints'],
+      {root: f.root},
+    );
+    assert.equal(refusedSource.exitCode, 1, refusedSource.output);
+    assert.deepEqual(refusedSource.effects, []);
   } finally {
     await f.cleanup();
   }

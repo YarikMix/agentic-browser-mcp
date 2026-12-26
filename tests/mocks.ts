@@ -434,6 +434,7 @@ export interface MockVisibilityDocument {
     sinon.SinonStubbedInstance<CDPSession & Pick<MockCDPSession, 'target'>>
   >;
   emit(state: 'visible' | 'hidden', trusted?: boolean): void;
+  evaluate(expression: string): Promise<unknown>;
   navigate(url: string): void;
   listeners: Set<MockVisibilityListener>;
 }
@@ -477,6 +478,8 @@ export function createMockVisibilityDocument(
     sinon.SinonStubbedInstance<CDPSession & Pick<MockCDPSession, 'target'>>
   > = [];
   const sandbox = vm.createContext({document, Promise, Error});
+  const evaluate = async (expression: string): Promise<unknown> =>
+    await vm.runInContext(expression, sandbox);
   pptrPage.url.callsFake(() => document.URL);
   pptrPage.getDefaultNavigationTimeout.returns(10000);
   pptrPage.createCDPSession.callsFake(async () => {
@@ -509,10 +512,7 @@ export function createMockVisibilityDocument(
         if (!params || !('expression' in params)) {
           throw new Error('Missing expression');
         }
-        const value: unknown = await vm.runInContext(
-          params.expression,
-          sandbox,
-        );
+        const value = await evaluate(params.expression);
         return {result: {type: typeof value, value}};
       });
     session.on('Runtime.executionContextDestroyed', () => listeners.clear());
@@ -545,7 +545,16 @@ export function createMockVisibilityDocument(
     navigate(nextUrl);
     return null;
   });
-  return {pptrPage, document, frame, sessions, emit, navigate, listeners};
+  return {
+    pptrPage,
+    document,
+    frame,
+    sessions,
+    emit,
+    evaluate,
+    navigate,
+    listeners,
+  };
 }
 
 export function createMockWebMCPTool(options: {

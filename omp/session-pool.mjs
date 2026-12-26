@@ -405,6 +405,405 @@ const tabPairStages = [
   'finish',
 ];
 
+// Независимый wire-фильтр: только собственные data-поля, без прав и решений пары.
+function tabData(value, key) {
+  if (!object(value) && !Array.isArray(value)) {
+    return undefined;
+  }
+  try {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    return descriptor && Object.hasOwn(descriptor, 'value')
+      ? descriptor.value
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const tabChoice =
+  (...values) =>
+  value =>
+    values.includes(value) ? value : undefined;
+const tabInteger =
+  (maximum, minimum = 0) =>
+  value =>
+    Number.isInteger(value) && value >= minimum && value <= maximum
+      ? value
+      : undefined;
+const tabBoolean = value => (typeof value === 'boolean' ? value : undefined);
+const tabFact = tabChoice(true, false, 'unknown');
+const tabTime = tabInteger(2147483647);
+const tabCount = tabInteger(255);
+const tabOrder = tabInteger(255, 1);
+const tabStage = tabChoice(
+  'setup',
+  'availability',
+  'validation',
+  'queue',
+  'connection',
+  'admission',
+  'execution',
+  'eligibility',
+  'ownership',
+  'revision',
+  'bridge',
+  'create',
+  'bind',
+  'source',
+  'liveness',
+  'origin',
+  'document',
+  'navigate-first',
+  'check-first',
+  'navigate-second',
+  'check-second',
+  'observe',
+  'arm',
+  'dispatch',
+  'visibility',
+  'verify',
+  'cleanup',
+  'release',
+  'response',
+);
+const tabReason = tabChoice(
+  'unknown',
+  'invalid-arguments',
+  'unavailable',
+  'connection-failed',
+  'admission-denied',
+  'ownership-denied',
+  'revision-changed',
+  'pair-unavailable',
+  'target-unavailable',
+  'dialog',
+  'origin-changed',
+  'document-changed',
+  'context-lost',
+  'initial-visibility',
+  'untrusted-event',
+  'early-event',
+  'unexpected-transition',
+  'visibility-timeout',
+  'cancelled',
+  'deadline',
+  'bridge-incompatible',
+  'bridge-identity',
+  'bridge-unavailable',
+  'invalid-response',
+  'api-failed',
+  'window-changed',
+  'window-focused',
+  'window-minimized',
+  'membership-changed',
+  'active-mismatch',
+  'external-activation',
+  'external-created',
+  'external-removed',
+  'external-attached',
+  'external-detached',
+  'external-moved',
+  'external-replaced',
+  'external-loading',
+  'external-discarded',
+  'external-focus',
+  'external-window-removed',
+  'external-minimized',
+  'activation-unconfirmed',
+  'marker-changed',
+  'wrong-source',
+  'cleanup-failed',
+);
+const tabBridgeStage = tabChoice(
+  'preflight',
+  'open-browser-session',
+  'create-hidden-control',
+  'inspect-hidden-control',
+  'attach-hidden-control',
+  'wait-hidden-control',
+  'evaluate-hidden-control',
+  'validate-hidden-control',
+  'create',
+  'activate',
+  'verify',
+  'discard',
+  'finish',
+  'bind-marker',
+  'inspect-pair',
+);
+const tabActive = tabChoice('first', 'second', 'other', 'unknown');
+const tabState = tabChoice('visible', 'hidden', 'unknown');
+const tabSample = tabChoice('prepare', 'initial', 'arm', 'confirm', 'dispose');
+
+function tabRecord(required, optional = {}) {
+  const requiredFields = Object.entries(required);
+  const optionalFields = Object.entries(optional);
+  return value => {
+    if (!object(value)) {
+      return undefined;
+    }
+    const result = {};
+    for (const [key, select] of requiredFields) {
+      const field = select(tabData(value, key));
+      if (field === undefined) {
+        return undefined;
+      }
+      result[key] = field;
+    }
+    for (const [key, select] of optionalFields) {
+      const field = select(tabData(value, key));
+      if (field !== undefined) {
+        result[key] = field;
+      }
+    }
+    return result;
+  };
+}
+
+function tabArray(limit, select) {
+  return value => {
+    const length = tabData(value, 'length');
+    if (
+      !Array.isArray(value) ||
+      !Number.isInteger(length) ||
+      length < 0 ||
+      length > limit
+    ) {
+      return undefined;
+    }
+    const result = [];
+    for (let index = 0; index < length; index++) {
+      const item = select(tabData(value, String(index)));
+      if (item === undefined) {
+        return undefined;
+      }
+      result.push(item);
+    }
+    return result;
+  };
+}
+
+const tabSnapshotFields = {
+  tabCount,
+  firstPresent: tabBoolean,
+  secondPresent: tabBoolean,
+  focused: tabBoolean,
+  minimized: tabBoolean,
+};
+const tabCheck = tabRecord({value: tabBoolean, stage: tabStage, atMs: tabTime});
+const tabSideChecks = tabRecord(
+  {},
+  {live: tabCheck, origin: tabCheck, document: tabCheck},
+);
+const tabNavigation = tabRecord({
+  state: tabChoice('started', 'dom-ready'),
+  atMs: tabTime,
+  limitMs: tabTime,
+});
+const tabVisibilityRecord = tabRecord(
+  {
+    initial: tabState,
+    expected: tabState,
+    current: tabState,
+    armed: tabBoolean,
+    confirmed: tabBoolean,
+    count: tabCount,
+    events: tabArray(
+      16,
+      tabRecord({
+        order: tabOrder,
+        state: tabState,
+        trusted: tabBoolean,
+        armed: tabBoolean,
+      }),
+    ),
+    truncated: tabBoolean,
+  },
+  {
+    reason: tabReason,
+    lostAt: tabSample,
+    sampledAt: tabSample,
+    receiptOrder: tabOrder,
+  },
+);
+function tabVisibility(value) {
+  const result = tabVisibilityRecord(value);
+  if (!result) {
+    return undefined;
+  }
+  let previous = 0;
+  for (const event of result.events) {
+    if (event.order <= previous || event.order > result.count) {
+      return undefined;
+    }
+    previous = event.order;
+  }
+  return result;
+}
+const tabBridgeRecord = tabRecord(
+  {stage: tabBridgeStage},
+  {
+    method: tabChoice('create', 'activate', 'verify', 'discard', 'finish'),
+    chromeCall: tabFact,
+    effect: tabFact,
+    reason: tabReason,
+    snapshot: tabRecord({active: tabActive}, tabSnapshotFields),
+    events: tabArray(
+      16,
+      tabRecord({
+        scope: tabChoice('markers', 'pair'),
+        type: tabChoice(
+          'activated',
+          'created',
+          'removed',
+          'attached',
+          'detached',
+          'moved',
+          'replaced',
+          'loading',
+          'discarded',
+          'focus',
+          'window-removed',
+          'minimized',
+        ),
+        side: tabActive,
+        order: tabOrder,
+        afterDispatch: tabBoolean,
+      }),
+    ),
+    eventsTruncated: tabBoolean,
+  },
+);
+function tabBridge(value) {
+  const result = tabBridgeRecord(value);
+  if (
+    !result ||
+    (result.effect === true && result.chromeCall === false) ||
+    (['verify', 'finish'].includes(result.method) &&
+      (result.chromeCall === true || result.effect === true))
+  ) {
+    return undefined;
+  }
+  const orders = {markers: 0, pair: 0};
+  for (const event of result.events ?? []) {
+    if (event.order <= orders[event.scope]) {
+      return undefined;
+    }
+    orders[event.scope] = event.order;
+  }
+  return result;
+}
+const tabReport = tabRecord(
+  {
+    operation: tabChoice('open', 'switch'),
+    status: tabChoice('refused', 'uncertain'),
+    stage: tabStage,
+    reason: tabReason,
+  },
+  {
+    lastPassed: tabStage,
+    pair: tabChoice('preserved', 'invalidated', 'not-created', 'unknown'),
+    dispatch: tabFact,
+    chromeCall: tabFact,
+    effect: tabFact,
+    expected: tabRecord({active: tabActive, first: tabState, second: tabState}),
+    observed: tabRecord(
+      {active: tabActive, stage: tabStage, atMs: tabTime},
+      tabSnapshotFields,
+    ),
+    checks: tabRecord(
+      {},
+      {
+        first: tabSideChecks,
+        second: tabSideChecks,
+        ownership: tabCheck,
+        revision: tabCheck,
+      },
+    ),
+    navigation: tabRecord({}, {first: tabNavigation, second: tabNavigation}),
+    visibility: tabRecord({}, {first: tabVisibility, second: tabVisibility}),
+    bridge: tabBridge,
+    elapsedMs: tabTime,
+    limitMs: tabTime,
+    phases: tabArray(
+      32,
+      tabRecord(
+        {stage: tabStage, atMs: tabTime, durationMs: tabTime},
+        {bridgeStage: tabBridgeStage},
+      ),
+    ),
+    cleanup: tabRecord({
+      count: tabCount,
+      errors: tabArray(
+        30,
+        tabRecord({
+          kind: tabChoice(
+            'observer',
+            'marker',
+            'bridge',
+            'release',
+            'snapshot',
+          ),
+          type: tabChoice(
+            'error',
+            'type',
+            'range',
+            'syntax',
+            'aggregate',
+            'unknown',
+          ),
+          count: tabInteger(255, 1),
+        }),
+      ),
+    }),
+    remaining: tabRecord({pages: tabInteger(2), markers: tabInteger(2)}),
+    truncated: tabBoolean,
+  },
+);
+
+function selectTabDiagnostic(tool, result, code, reconnected, current) {
+  const operation = {open_tab_pair: 'open', switch_tab: 'switch'}[tool];
+  if (!operation) {
+    return undefined;
+  }
+  if (
+    poolFailures.has(result) ||
+    code === 'BROWSER_CALL_UNCERTAIN' ||
+    reconnected ||
+    !current
+  ) {
+    let stage = 'admission';
+    let reason = 'admission-denied';
+    let status = 'refused';
+    if (reconnected || !current) {
+      stage = 'connection';
+      reason = 'connection-failed';
+      status = 'uncertain';
+    } else if (code === 'BROWSER_CALL_UNCERTAIN') {
+      stage = 'execution';
+      reason = 'unknown';
+      status = 'uncertain';
+    } else if (code === 'INVALID_BROWSER_ARGUMENTS') {
+      stage = 'validation';
+      reason = 'invalid-arguments';
+    } else if (setupCodes.has(code)) {
+      stage = 'setup';
+      reason = 'unavailable';
+    } else if (code === 'BROWSER_POOL_CLOSED') {
+      stage = 'availability';
+      reason = 'unavailable';
+    }
+    return {operation, status, stage, reason};
+  }
+  const report = tabReport(
+    tabData(
+      tabData(tabData(result, 'details'), 'structuredContent'),
+      'tabDiagnostic',
+    ),
+  );
+  return report?.operation === operation ? report : undefined;
+}
+
 function safeFailure(tool, code, trusted, result) {
   let allowed = false;
   if (code === 'INTERACTION_TIMEOUT') {
@@ -503,9 +902,11 @@ export class BrowserSessionPool {
     }
   }
 
-  #result(result, entry, callContext, toolName) {
+  #result(result, entry, callContext, toolName, tabCurrent = true) {
     if (
-      callContext.generationBound &&
+      (callContext.generationBound ||
+        toolName === 'open_tab_pair' ||
+        toolName === 'switch_tab') &&
       (result.isError === true || result.details?.isError === true)
     ) {
       // Диагностика выделена сервером; остальные поля и SDK-блоки недоверенны.
@@ -519,6 +920,13 @@ export class BrowserSessionPool {
       const reconnected =
         result.details?.structuredContent?.reconnected === true;
       const operation = result.details?.structuredContent?.tabOperation;
+      const tabDiagnostic = selectTabDiagnostic(
+        toolName,
+        result,
+        failure.code,
+        reconnected,
+        tabCurrent,
+      );
       let tabOperation;
       if (
         (toolName === 'open_tab_pair' || toolName === 'switch_tab') &&
@@ -569,6 +977,7 @@ export class BrowserSessionPool {
             text:
               failure.text +
               (tabOperation ? '\n' + JSON.stringify({tabOperation}) : '') +
+              (tabDiagnostic ? '\n' + JSON.stringify({tabDiagnostic}) : '') +
               (createdPage
                 ? `\nCreated page: pageId=${createdPage.id} targetId=${createdPage.targetId}`
                 : ''),
@@ -583,11 +992,18 @@ export class BrowserSessionPool {
             ...(reconnected ? {reconnected: true} : {}),
             ...(createdPage ? {createdPage} : {}),
             ...(tabOperation ? {tabOperation} : {}),
+            ...(tabDiagnostic ? {tabDiagnostic} : {}),
           },
         },
       };
     }
-    const structured = result.details?.structuredContent;
+    let structured = result.details?.structuredContent;
+    const omitTabDiagnostic =
+      (toolName === 'open_tab_pair' || toolName === 'switch_tab') &&
+      result.isError !== true &&
+      result.details?.isError !== true &&
+      object(structured) &&
+      Object.hasOwn(structured, 'tabDiagnostic');
     let content = result.content;
     const raw = result.details?.rawContent;
     if (object(structured) && Array.isArray(raw)) {
@@ -624,11 +1040,19 @@ export class BrowserSessionPool {
       if (
         content.length === blocks + 1 &&
         last?.type === 'text' &&
-        last.text ===
-          '```json\n' + JSON.stringify(structured, null, 2) + '\n```'
+        // Для успеха пары лишний слот SDK удаляем без чтения запрещённого поля.
+        (omitTabDiagnostic
+          ? last.text.startsWith('```json\n{') && last.text.endsWith('\n```')
+          : last.text ===
+            '```json\n' + JSON.stringify(structured, null, 2) + '\n```')
       ) {
         content = content.slice(0, -1);
       }
+    }
+    if (omitTabDiagnostic) {
+      const descriptors = Object.getOwnPropertyDescriptors(structured);
+      delete descriptors.tabDiagnostic;
+      structured = Object.defineProperties({}, descriptors);
     }
     return {
       ...result,
@@ -929,8 +1353,8 @@ export class BrowserSessionPool {
   async #execute(id, toolName, params, callContext, admission, generation) {
     let entry;
     let callStarted = false;
-    const resultFor = result =>
-      this.#result(result, entry, callContext, toolName);
+    const resultFor = (result, tabCurrent = true) =>
+      this.#result(result, entry, callContext, toolName, tabCurrent);
     try {
       callContext.signal?.throwIfAborted();
       entry = await this.#acquire(id, callContext.signal);
@@ -1025,7 +1449,12 @@ export class BrowserSessionPool {
       ) {
         entry.listed = true;
       }
-      return resultFor(result);
+      return resultFor(
+        result,
+        sentGeneration === entry.generation &&
+          entry.alive &&
+          entry.connection.transport.connected,
+      );
     } catch (error) {
       callContext.signal?.throwIfAborted();
       if (callStarted) {
@@ -1035,6 +1464,7 @@ export class BrowserSessionPool {
         }
         return resultFor(
           failure('BROWSER_CALL_UNCERTAIN', 'bridge', formatThrownError(error)),
+          entry.alive && entry.connection.transport.connected,
         );
       }
       const reason = entry?.controller.signal.aborted

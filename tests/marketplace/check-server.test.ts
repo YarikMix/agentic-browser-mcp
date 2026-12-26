@@ -184,7 +184,7 @@ if (process.env.PATH.split(checkPath.delimiter)[0] === checkPath.join(checkPath.
           value.permissions = ['tabs'];
         }
         if (damage === 'bridge-version') {
-          value.version = '2.0';
+          value.version = '1.1';
         }
         await writeFile(file, JSON.stringify(value));
       }

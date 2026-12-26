@@ -20,6 +20,7 @@ import {ownershipStoreError} from '../src/ownership/FileLocks.js';
 import {loadState, resolveClientKey} from '../src/ownership/session-state.mjs';
 import {OwnershipError} from '../src/ownership/types.js';
 import {HeapSnapshotManager} from '../src/processors/HeapSnapshotManager.js';
+import {TabDiagnostics} from '../src/TabDiagnostics.js';
 import {ClearcutLogger} from '../src/telemetry/ClearcutLogger.js';
 import {FilePersistence} from '../src/telemetry/persistence.js';
 import {McpClient, WatchdogMessageType} from '../src/telemetry/types.js';
@@ -47,6 +48,7 @@ import {
   navigatePage,
   newPage,
   openTabPair,
+  switchTab,
   selectPage,
   tabSession,
 } from '../src/tools/pages.js';
@@ -95,6 +97,138 @@ import {
 } from './utils.js';
 
 describe('ToolHandler', () => {
+  for (const structured of [false, true]) {
+    for (const failure of [
+      'setup',
+      'validation',
+      'connection',
+      'execution',
+      'fallback',
+    ] as const) {
+      it(`reports safe tab diagnostics at ${failure} with structured=${structured}`, async () => {
+        const args = createMockParsedArguments({
+          experimentalStructuredContent: structured,
+          bringPagesToFront: false,
+          pageIdRouting: true,
+          javascriptEvaluation: true,
+        });
+        const context = createMockMcpContext();
+        context.ensureBrowser.resolves(createMockPuppeteerBrowser());
+        const cause = new Error('Fixture failure');
+        const diagnostics = new TabDiagnostics('switch');
+        diagnostics.phase('dispatch');
+        diagnostics.dispatched();
+        diagnostics.data.pair = 'invalidated';
+        diagnostics.attach(cause, 'uncertain');
+        context.switchTab.rejects(cause);
+        if (failure === 'connection') {
+          context.ensureBrowser.rejects(new Error('No browser'));
+        }
+        if (failure === 'fallback') {
+          sinon
+            .stub(McpResponse.prototype, 'handle')
+            .rejects(new Error('Formatting failed'));
+        }
+        const handler = new ToolHandler(
+          switchTab(args),
+          createMockServerConfig(args),
+          async () => {
+            if (failure === 'setup') {
+              throw new Error('No context');
+            }
+            return context;
+          },
+          () => {},
+        );
+        const result = await handler.handle(
+          failure === 'validation' ? {pageId: 2} : {fromPageId: 1, pageId: 2},
+        );
+        assert.equal(result.isError, true);
+        assert.ok(result.structuredContent);
+        const d = Reflect.get(result.structuredContent, 'tabDiagnostic');
+        assert.equal(d.operation, 'switch');
+        assert.equal(
+          d.status,
+          failure === 'execution' || failure === 'fallback'
+            ? 'uncertain'
+            : 'refused',
+        );
+        assert.equal(
+          d.stage,
+          failure === 'execution' || failure === 'fallback'
+            ? 'dispatch'
+            : failure,
+        );
+        assert.match(getTextContent(result.content[0]), /"tabDiagnostic":/);
+        if (failure !== 'execution' && failure !== 'fallback') {
+          assert.equal(d.dispatch, undefined);
+          assert.equal(d.observed, undefined);
+          sinon.assert.notCalled(context.switchTab);
+        }
+        sinon.assert.notCalled(context.getDevToolsData);
+      });
+    }
+  }
+
+  for (const structured of [false, true]) {
+    it(`keeps the successful switch receipt short and unchanged with structured=${structured}`, async () => {
+      const args = createMockParsedArguments({
+        experimentalStructuredContent: structured,
+        pageIdRouting: true,
+        javascriptEvaluation: true,
+      });
+      const context = createMockMcpContext();
+      context.ensureBrowser.resolves(createMockPuppeteerBrowser());
+      context.switchTab.resolves({
+        fromPageId: 1,
+        activePageId: 2,
+        visibility: 'confirmed',
+      });
+      const result = await new ToolHandler(
+        switchTab(args),
+        createMockServerConfig(args),
+        async () => context,
+        () => {},
+      ).handle({fromPageId: 1, pageId: 2});
+      assert.notEqual(result.isError, true);
+      assert.equal(
+        getTextContent(result.content[0]),
+        '{"tabSwitch":{"fromPageId":1,"activePageId":2,"visibility":"confirmed"}}',
+      );
+      assert.doesNotMatch(JSON.stringify(result), /tabDiagnostic/);
+      if (!structured) {
+        assert.equal(result.structuredContent, undefined);
+      }
+    });
+
+    it(`returns a minimal open diagnostic before TabPairs exists with structured=${structured}`, async () => {
+      const args = createMockParsedArguments({
+        experimentalStructuredContent: structured,
+        pageIdRouting: true,
+        javascriptEvaluation: true,
+      });
+      const result = await new ToolHandler(
+        openTabPair(args),
+        createMockServerConfig(args),
+        async () => {
+          throw new Error('No context');
+        },
+        () => {},
+      ).handle({
+        firstUrl: 'https://example.test/a',
+        secondUrl: 'https://example.test/b',
+      });
+      assert.equal(result.isError, true);
+      assert.ok(result.structuredContent);
+      assert.deepEqual(Reflect.get(result.structuredContent, 'tabDiagnostic'), {
+        operation: 'open',
+        status: 'refused',
+        stage: 'setup',
+        reason: 'unavailable',
+      });
+    });
+  }
+
   for (const code of ['STATE_CORRUPT', 'STATE_UNSAFE']) {
     it(`preserves ${code} from real bootstrap without dispatching browser work`, async () => {
       using dir = createTempDir();

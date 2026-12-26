@@ -34,6 +34,771 @@ import {
 
 const text = (value: unknown) => JSON.stringify(value);
 
+for (const structured of [false, true]) {
+  test(`pair diagnostics project current evidence without authority structured=${structured}`, async () => {
+    const f = await fixture();
+    const pool = await f.pool({
+      ...f.config,
+      args: [...f.config.args, `--experimentalStructuredContent=${structured}`],
+    });
+    const NativeTool = f.bridge.MCPTool;
+    let injected: unknown;
+    let reportGetter = false;
+    let getterCalls = 0;
+    try {
+      const listed = await pool.execute(
+        'host-root',
+        'list_pages',
+        {ownership: 'mine'},
+        callContext(),
+      );
+      const generation =
+        listed.details.structuredContent.agentBrowser.generation;
+      f.bridge.MCPTool = class extends NativeTool {
+        override async execute(
+          ...args: Parameters<InstanceType<typeof NativeTool>['execute']>
+        ) {
+          const result = await super.execute(...args);
+          if (reportGetter) {
+            Object.defineProperty(
+              result.details.structuredContent,
+              'tabDiagnostic',
+              {
+                get() {
+                  getterCalls++;
+                  return 'SECRET_report';
+                },
+              },
+            );
+          } else {
+            result.details.structuredContent.tabDiagnostic = injected;
+          }
+          return result;
+        }
+      };
+      const preserved = {
+        operation: 'switch',
+        status: 'refused',
+        stage: 'source',
+        reason: 'wrong-source',
+        pair: 'preserved',
+        dispatch: false,
+        expected: {active: 'first', first: 'visible', second: 'hidden'},
+        observed: {
+          active: 'second',
+          stage: 'source',
+          atMs: 2,
+          tabCount: 2,
+          firstPresent: true,
+          secondPresent: true,
+          focused: false,
+          minimized: false,
+        },
+      };
+      const lost = {
+        operation: 'switch',
+        status: 'uncertain',
+        stage: 'dispatch',
+        reason: 'unknown',
+        pair: 'invalidated',
+        dispatch: true,
+        chromeCall: 'unknown',
+        effect: 'unknown',
+      };
+      const unavailable = {
+        operation: 'switch',
+        status: 'refused',
+        stage: 'eligibility',
+        reason: 'pair-unavailable',
+        pair: 'invalidated',
+        dispatch: false,
+      };
+      for (const expected of [preserved, lost, unavailable]) {
+        injected = {
+          ...expected,
+          url: 'https://SECRET_url.test/',
+          targetId: 'SECRET_target',
+        };
+        await f.control({
+          responseTool: 'switch_tab',
+          response: {
+            isError: true,
+            content: [{type: 'text', text: 'original cause'}],
+            structuredContent: {
+              errorCode: 'TAB_PAIR_UNAVAILABLE',
+              diagnostic: {stage: 'execution', message: 'original cause'},
+            },
+          },
+        });
+        const result = await pool.execute(
+          'host-root',
+          'switch_tab',
+          {fromPageId: 1, pageId: 2, browserGeneration: generation},
+          callContext(),
+        );
+        assert.deepEqual(
+          result.details.structuredContent.tabDiagnostic,
+          expected,
+        );
+        assert.ok(
+          result.content.some(
+            part =>
+              part.type === 'text' &&
+              part.text.includes(JSON.stringify({tabDiagnostic: expected})),
+          ),
+        );
+        assert.equal(
+          result.details.structuredContent.errorCode,
+          'TAB_PAIR_UNAVAILABLE',
+        );
+        assert.equal(
+          result.details.structuredContent.agentBrowser.generation,
+          generation,
+        );
+        assert.match(text(result.content), /original cause/);
+        assert.doesNotMatch(text(result), /SECRET_/);
+      }
+      const minimum = {
+        operation: 'switch',
+        status: 'refused',
+        stage: 'source',
+        reason: 'wrong-source',
+      };
+      const trap = {};
+      Object.defineProperty(trap, 'active', {
+        get() {
+          getterCalls++;
+          return 'SECRET_getter';
+        },
+      });
+      const getterEvents = [
+        {order: 1, state: 'hidden', trusted: true, armed: true},
+      ];
+      Object.defineProperty(getterEvents, '0', {
+        get() {
+          getterCalls++;
+          return 'SECRET_event';
+        },
+      });
+      const phase = {stage: 'verify', atMs: 0, durationMs: 0};
+      const event = {order: 1, state: 'hidden', trusted: true, armed: true};
+      const visibility = {
+        initial: 'visible',
+        expected: 'hidden',
+        current: 'hidden',
+        armed: true,
+        confirmed: true,
+        count: 1,
+        events: [event],
+        truncated: false,
+      };
+      const nested = {
+        checks: {first: {live: {value: true, stage: 'liveness', atMs: 0}}},
+        navigation: {second: {state: 'started', atMs: 0, limitMs: 0}},
+        visibility: {first: visibility},
+        bridge: {
+          stage: 'activate',
+          method: 'activate',
+          chromeCall: true,
+          effect: 'unknown',
+          events: [
+            {
+              scope: 'pair',
+              type: 'activated',
+              side: 'second',
+              order: 1,
+              afterDispatch: true,
+            },
+          ],
+          eventsTruncated: false,
+        },
+        cleanup: {count: 1, errors: [{kind: 'bridge', type: 'type', count: 1}]},
+        remaining: {pages: 2, markers: 0},
+        phases: [phase],
+        elapsedMs: 2147483647,
+        limitMs: 0,
+        truncated: false,
+      };
+      const maximum = {
+        phases: Array(32).fill(phase),
+        visibility: {
+          first: {
+            ...visibility,
+            count: 255,
+            receiptOrder: 255,
+            events: Array.from({length: 16}, (_, index) => ({
+              ...event,
+              order: index + 1,
+            })),
+            truncated: true,
+          },
+        },
+        cleanup: {
+          count: 255,
+          errors: Array(30).fill({kind: 'bridge', type: 'type', count: 255}),
+        },
+        truncated: true,
+      };
+      for (const [extra, expected] of [
+        [nested, {...minimum, ...nested}],
+        [maximum, {...minimum, ...maximum}],
+        [{observed: trap}, minimum],
+        [
+          {elapsedMs: -1, limitMs: Infinity, phases: Array(33).fill(phase)},
+          minimum,
+        ],
+        [
+          {
+            observed: {active: 'first', stage: 'verify', atMs: 0.5},
+            remaining: {pages: 3, markers: 0},
+          },
+          minimum,
+        ],
+        [
+          {visibility: {first: {...visibility, events: Array(17).fill(event)}}},
+          {...minimum, visibility: {}},
+        ],
+        [{bridge: {stage: 'https://SECRET_stage.test/'}}, minimum],
+        [
+          {visibility: {first: {...visibility, events: getterEvents}}},
+          {...minimum, visibility: {}},
+        ],
+        [
+          {
+            bridge: {
+              stage: 'activate',
+              events: Array(17).fill({
+                scope: 'pair',
+                type: 'activated',
+                side: 'first',
+                order: 1,
+                afterDispatch: true,
+              }),
+            },
+          },
+          {...minimum, bridge: {stage: 'activate'}},
+        ],
+        [
+          {
+            bridge: {
+              stage: 'verify',
+              method: 'verify',
+              chromeCall: true,
+              effect: true,
+            },
+          },
+          minimum,
+        ],
+        [
+          {
+            cleanup: {
+              count: 1,
+              errors: Array(31).fill({kind: 'bridge', type: 'type', count: 1}),
+            },
+          },
+          minimum,
+        ],
+        [
+          {elapsedMs: NaN, limitMs: 2147483648, dispatch: 'SECRET_fact'},
+          minimum,
+        ],
+        [{cleanup: {count: 256, errors: []}}, minimum],
+      ]) {
+        injected = {...minimum, ...extra};
+        const result = await pool.execute(
+          'host-root',
+          'switch_tab',
+          {fromPageId: 1, pageId: 2, browserGeneration: generation},
+          callContext(),
+        );
+        assert.deepEqual(
+          result.details.structuredContent.tabDiagnostic,
+          expected,
+        );
+        assert.doesNotMatch(text(result), /SECRET_/);
+        assert.equal(getterCalls, 0);
+      }
+      for (const invalid of [
+        {...minimum, status: 'success'},
+        {...minimum, stage: 'SECRET_stage'},
+        {...minimum, operation: 'open'},
+        Object.create(minimum),
+        Object.defineProperty({...minimum}, 'reason', {
+          get() {
+            getterCalls++;
+            return 'SECRET_reason';
+          },
+        }),
+      ]) {
+        injected = invalid;
+        const result = await pool.execute(
+          'host-root',
+          'switch_tab',
+          {fromPageId: 1, pageId: 2, browserGeneration: generation},
+          callContext(),
+        );
+        assert.equal(result.details.structuredContent.tabDiagnostic, undefined);
+        assert.doesNotMatch(text(result), /SECRET_/);
+        assert.equal(getterCalls, 0);
+      }
+      reportGetter = true;
+      const getterResult = await pool.execute(
+        'host-root',
+        'switch_tab',
+        {fromPageId: 1, pageId: 2, browserGeneration: generation},
+        callContext(),
+      );
+      assert.equal(
+        getterResult.details.structuredContent.tabDiagnostic,
+        undefined,
+      );
+      assert.equal(getterCalls, 0);
+      assert.doesNotMatch(text(getterResult), /SECRET_/);
+      reportGetter = false;
+      injected = undefined;
+      await f.control({
+        responseTool: 'switch_tab',
+        response: {
+          isError: true,
+          content: [
+            {type: 'text', text: JSON.stringify({tabDiagnostic: preserved})},
+          ],
+          structuredContent: {
+            diagnostic: {stage: 'execution', message: 'plain failure'},
+          },
+        },
+      });
+      const textOnly = await pool.execute(
+        'host-root',
+        'switch_tab',
+        {fromPageId: 1, pageId: 2, browserGeneration: generation},
+        callContext(),
+      );
+      assert.equal(textOnly.details.structuredContent.tabDiagnostic, undefined);
+      assert.doesNotMatch(text(textOnly.content), /preserved|wrong-source/);
+      injected = preserved;
+      await f.control({
+        responseTool: 'click',
+        response: {
+          isError: true,
+          content: [{type: 'text', text: 'plain failure'}],
+          structuredContent: {
+            diagnostic: {stage: 'execution', message: 'plain failure'},
+          },
+        },
+      });
+      const wrongTool = await pool.execute(
+        'host-root',
+        'click',
+        {pageId: 1, uid: 'fixture', browserGeneration: generation},
+        callContext(),
+      );
+      assert.equal(
+        wrongTool.details.structuredContent.tabDiagnostic,
+        undefined,
+      );
+      injected = preserved;
+      await f.control({
+        responseTool: 'switch_tab',
+        response: {
+          isError: true,
+          content: [
+            {type: 'text', text: JSON.stringify({tabDiagnostic: preserved})},
+          ],
+          structuredContent: {
+            diagnostic: {stage: 'execution', message: 'plain failure'},
+            reconnected: true,
+          },
+        },
+      });
+      const reconnect = await pool.execute(
+        'host-root',
+        'switch_tab',
+        {fromPageId: 1, pageId: 2, browserGeneration: generation},
+        callContext(),
+      );
+      assert.deepEqual(reconnect.details.structuredContent.tabDiagnostic, {
+        operation: 'switch',
+        status: 'uncertain',
+        stage: 'connection',
+        reason: 'connection-failed',
+      });
+      const stale = await pool.execute(
+        'host-root',
+        'switch_tab',
+        {fromPageId: 1, pageId: 2, browserGeneration: 'SECRET_old'},
+        callContext(),
+      );
+      assert.deepEqual(stale.details.structuredContent.tabDiagnostic, {
+        operation: 'switch',
+        status: 'refused',
+        stage: 'admission',
+        reason: 'admission-denied',
+      });
+      assert.doesNotMatch(text(stale), /SECRET_/);
+      const controller = new AbortController();
+      controller.abort(new Error('cancelled'));
+      await assert.rejects(
+        pool.execute(
+          'host-root',
+          'switch_tab',
+          {fromPageId: 1, pageId: 2, browserGeneration: generation},
+          callContext('host-root', controller.signal),
+        ),
+        /cancelled/,
+      );
+      assert.equal(getterCalls, 0);
+      f.bridge.MCPTool = NativeTool;
+      await f.control({
+        responseTool: 'switch_tab',
+        response: undefined,
+        dieAfterEffect: 'switch_tab',
+      });
+      const dead = await pool.execute(
+        'host-root',
+        'switch_tab',
+        {fromPageId: 1, pageId: 2, browserGeneration: generation},
+        callContext(),
+      );
+      assert.deepEqual(dead.details.structuredContent.tabDiagnostic, {
+        operation: 'switch',
+        status: 'uncertain',
+        stage: 'connection',
+        reason: 'connection-failed',
+      });
+      assert.notEqual(
+        dead.details.structuredContent.agentBrowser.generation,
+        generation,
+      );
+      await f.control({dieAfterEffect: undefined});
+      const fresh = await pool.execute(
+        'host-root',
+        'list_pages',
+        {},
+        callContext(),
+      );
+      assert.notEqual(
+        fresh.details.structuredContent.agentBrowser.generation,
+        generation,
+      );
+      const replaced = await pool.execute(
+        'host-root',
+        'switch_tab',
+        {fromPageId: 1, pageId: 2, browserGeneration: generation},
+        callContext(),
+      );
+      assert.equal(
+        replaced.details.structuredContent.errorCode,
+        'BROWSER_GENERATION_MISMATCH',
+      );
+      assert.deepEqual(replaced.details.structuredContent.tabDiagnostic, {
+        operation: 'switch',
+        status: 'refused',
+        stage: 'admission',
+        reason: 'admission-denied',
+      });
+    } finally {
+      await pool.close();
+      await f.close();
+    }
+  });
+
+  test(`pair local boundaries and transport loss never invent browser facts structured=${structured}`, async () => {
+    const f = await fixture();
+    const pool = await f.pool({
+      ...f.config,
+      args: [...f.config.args, `--experimentalStructuredContent=${structured}`],
+    });
+    try {
+      await f.control({bootstrapFailure: 'SESSION_IN_USE'});
+      const setup = await pool.execute(
+        'setup-host',
+        'open_tab_pair',
+        {
+          firstUrl: 'https://example.test/a',
+          secondUrl: 'https://example.test/b',
+        },
+        callContext('setup-host'),
+      );
+      assert.deepEqual(setup.details.structuredContent.tabDiagnostic, {
+        operation: 'open',
+        status: 'refused',
+        stage: 'setup',
+        reason: 'unavailable',
+      });
+      assert.equal(setup.details.structuredContent.errorCode, 'SESSION_IN_USE');
+      await f.control({bootstrapFailure: undefined});
+      const denied = await pool.execute(
+        'host-root',
+        'switch_tab',
+        {fromPageId: 1, pageId: 2},
+        callContext(),
+      );
+      assert.deepEqual(denied.details.structuredContent.tabDiagnostic, {
+        operation: 'switch',
+        status: 'refused',
+        stage: 'admission',
+        reason: 'admission-denied',
+      });
+      const invalid = await pool.execute(
+        'host-root',
+        'open_tab_pair',
+        {firstUrl: 7},
+        callContext(),
+      );
+      assert.deepEqual(invalid.details.structuredContent.tabDiagnostic, {
+        operation: 'open',
+        status: 'refused',
+        stage: 'validation',
+        reason: 'invalid-arguments',
+      });
+      const listed = await pool.execute(
+        'host-root',
+        'list_pages',
+        {},
+        callContext(),
+      );
+      const generation =
+        listed.details.structuredContent.agentBrowser.generation;
+      for (const tool of ['open_tab_pair', 'switch_tab']) {
+        const receipt =
+          tool === 'open_tab_pair'
+            ? {
+                tabPair: {
+                  first: {id: 1, targetId: 'a'},
+                  second: {id: 2, targetId: 'b'},
+                  activePageId: 1,
+                },
+              }
+            : {
+                tabSwitch: {
+                  fromPageId: 1,
+                  activePageId: 2,
+                  visibility: 'confirmed',
+                },
+              };
+        await f.control({
+          responseTool: tool,
+          response: {
+            content: [{type: 'text', text: JSON.stringify(receipt)}],
+            structuredContent: {
+              ...receipt,
+              tabDiagnostic: {
+                status: 'success',
+                url: 'https://SECRET_example.test/',
+              },
+            },
+          },
+        });
+        const success = await pool.execute(
+          'host-root',
+          tool,
+          tool === 'open_tab_pair'
+            ? {
+                firstUrl: 'https://example.test/a',
+                secondUrl: 'https://example.test/b',
+                browserGeneration: generation,
+              }
+            : {fromPageId: 1, pageId: 2, browserGeneration: generation},
+          callContext(),
+        );
+        assert.equal(success.isError, undefined);
+        assert.equal(
+          success.details.structuredContent.tabDiagnostic,
+          undefined,
+        );
+        assert.doesNotMatch(text(success), /SECRET_/);
+        assert.deepEqual(
+          success.details.structuredContent[
+            tool === 'open_tab_pair' ? 'tabPair' : 'tabSwitch'
+          ],
+          receipt[tool === 'open_tab_pair' ? 'tabPair' : 'tabSwitch'],
+        );
+      }
+      await f.control({response: undefined});
+      const NativeTool = f.bridge.MCPTool;
+      f.bridge.MCPTool = class extends NativeTool {
+        override async execute(
+          ...args: Parameters<InstanceType<typeof NativeTool>['execute']>
+        ) {
+          await super.execute(...args);
+          throw new Error('response lost');
+        }
+      };
+      for (const tool of ['open_tab_pair', 'switch_tab']) {
+        const result = await pool.execute(
+          'host-root',
+          tool,
+          tool === 'open_tab_pair'
+            ? {
+                firstUrl: 'https://example.test/a',
+                secondUrl: 'https://example.test/b',
+                browserGeneration: generation,
+              }
+            : {fromPageId: 1, pageId: 2, browserGeneration: generation},
+          callContext(),
+        );
+        const expected = {
+          operation: tool === 'open_tab_pair' ? 'open' : 'switch',
+          status: 'uncertain',
+          stage: 'execution',
+          reason: 'unknown',
+        };
+        assert.deepEqual(
+          result.details.structuredContent.tabDiagnostic,
+          expected,
+        );
+        assert.ok(
+          result.content.some(
+            part =>
+              part.type === 'text' &&
+              part.text.includes(JSON.stringify({tabDiagnostic: expected})),
+          ),
+        );
+        assert.equal(
+          result.details.structuredContent.errorCode,
+          'BROWSER_CALL_UNCERTAIN',
+        );
+        assert.equal(
+          (await f.trace()).filter(c => c.params?.name === tool).length,
+          2,
+        );
+      }
+      await pool.close();
+      const closed = await pool.execute(
+        'host-root',
+        'open_tab_pair',
+        {},
+        callContext(),
+      );
+      assert.deepEqual(closed.details.structuredContent.tabDiagnostic, {
+        operation: 'open',
+        status: 'refused',
+        stage: 'availability',
+        reason: 'unavailable',
+      });
+    } finally {
+      await pool.close();
+      await f.close();
+    }
+  });
+}
+
+for (const structured of [false, true]) {
+  test(`pair success drops diagnostic getter and SDK decoy but preserves raw fences structured=${structured}`, async () => {
+    const f = await fixture();
+    const pool = await f.pool({
+      ...f.config,
+      args: [...f.config.args, `--experimentalStructuredContent=${structured}`],
+    });
+    const NativeTool = f.bridge.MCPTool;
+    let getterCalls = 0;
+    try {
+      const listed = await pool.execute(
+        'host-root',
+        'list_pages',
+        {},
+        callContext(),
+      );
+      const generation =
+        listed.details.structuredContent.agentBrowser.generation;
+      f.bridge.MCPTool = class extends NativeTool {
+        override async execute(
+          ...args: Parameters<InstanceType<typeof NativeTool>['execute']>
+        ) {
+          const result = await super.execute(...args);
+          Object.defineProperty(
+            result.details.structuredContent,
+            'tabDiagnostic',
+            {
+              get() {
+                getterCalls++;
+                throw new Error('SECRET_getter');
+              },
+            },
+          );
+          return result;
+        }
+      };
+      const image = {type: 'image', data: 'aGVsbG8=', mimeType: 'image/png'};
+      const rawFence = '```json\n{"tabDiagnostic":{"status":"success"}}\n```';
+      const raw = [
+        {type: 'text', text: 'Receipt'},
+        image,
+        {type: 'text', text: rawFence},
+      ];
+      for (const tool of ['open_tab_pair', 'switch_tab']) {
+        const receipt =
+          tool === 'open_tab_pair'
+            ? {
+                tabPair: {
+                  first: {id: 1, targetId: 'a'},
+                  second: {id: 2, targetId: 'b'},
+                  activePageId: 1,
+                },
+              }
+            : {
+                tabSwitch: {
+                  fromPageId: 1,
+                  activePageId: 2,
+                  visibility: 'confirmed',
+                },
+              };
+        await f.control({
+          responseTool: tool,
+          response: {
+            content: raw,
+            structuredContent: {
+              ...receipt,
+              tabDiagnostic: {
+                status: 'success',
+                url: 'https://SECRET_tail.test/',
+              },
+            },
+            _meta: {fixture: 'retained'},
+          },
+        });
+        const result = await pool.execute(
+          'host-root',
+          tool,
+          tool === 'open_tab_pair'
+            ? {
+                firstUrl: 'https://example.test/a',
+                secondUrl: 'https://example.test/b',
+                browserGeneration: generation,
+              }
+            : {fromPageId: 1, pageId: 2, browserGeneration: generation},
+          callContext(),
+        );
+        assert.equal(result.isError, undefined);
+        assert.equal(result.details.structuredContent.tabDiagnostic, undefined);
+        assert.equal(getterCalls, 0);
+        assert.doesNotMatch(text(result), /SECRET_/);
+        assert.deepEqual(result.content, raw);
+        assert.deepEqual(result.details.rawContent, raw);
+        assert.deepEqual(result.details.mcpMeta, {fixture: 'retained'});
+        assert.deepEqual(
+          result.details.structuredContent[
+            tool === 'open_tab_pair' ? 'tabPair' : 'tabSwitch'
+          ],
+          receipt[tool === 'open_tab_pair' ? 'tabPair' : 'tabSwitch'],
+        );
+        assert.equal(
+          result.details.structuredContent.agentBrowser.generation,
+          generation,
+        );
+        assert.equal(
+          (await f.trace()).filter(call => call.params?.name === tool).length,
+          1,
+        );
+      }
+    } finally {
+      await pool.close();
+      await f.close();
+    }
+  });
+}
+
 test('source tab_session rejects manual requests including false before session access without echoing credentials', async () => {
   const runtime = sourceResponseRuntime();
   let calls = 0;

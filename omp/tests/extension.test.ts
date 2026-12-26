@@ -417,6 +417,7 @@ test('dynamic pair commands retain grants and confirmed native receipts', async 
         visibility: 'confirmed',
       });
       assert.equal(result.details.structuredContent.createdPage, undefined);
+      assert.equal(result.details.structuredContent.tabDiagnostic, undefined);
       assert.equal(
         (await f.trace()).filter(c => c.params?.name === 'switch_tab').length,
         1,
@@ -430,6 +431,91 @@ test('dynamic pair commands retain grants and confirmed native receipts', async 
     await f.close();
   }
 });
+
+for (const structured of [false, true]) {
+  test(`registered pair tools deliver bounded diagnostics structured=${structured}`, async () => {
+    const f = await fixture();
+    const host = await agentFixture();
+    const pool = await f.pool({
+      ...f.config,
+      args: [...f.config.args, `--experimentalStructuredContent=${structured}`],
+    });
+    try {
+      // Регистрация загружается после изолированного native SDK fixture.
+      const {registerBrowserTools} = await import('../extension.mjs');
+      const names = ['list_pages', 'open_tab_pair', 'switch_tab'].map(name =>
+        native.createMCPToolName('chrome-devtools', name),
+      );
+      const {session} = await sdk.createAgentSession({
+        ...host.options,
+        cacheWarming: 'off',
+        agentRegistry: new sdk.AgentRegistry(),
+        toolNames: names,
+        extensions: [api => registerBrowserTools(api, pool, f.tools)],
+      });
+      try {
+        const list = session.getToolByName(names[0]);
+        assert.ok(list);
+        const signal = new AbortController().signal;
+        const listed = await list.execute('list', {ownership: 'mine'}, signal);
+        const generation =
+          listed.details.structuredContent.agentBrowser.generation;
+        for (const [index, tool] of ['open_tab_pair', 'switch_tab'].entries()) {
+          const adapter = session.getToolByName(names[index + 1]);
+          assert.ok(adapter);
+          const expected = {
+            operation: tool === 'open_tab_pair' ? 'open' : 'switch',
+            status: 'refused',
+            stage: 'availability',
+            reason: 'unavailable',
+          };
+          await f.control({
+            responseTool: tool,
+            response: {
+              isError: true,
+              content: [{type: 'text', text: 'unavailable'}],
+              structuredContent: {
+                diagnostic: {stage: 'execution', message: 'unavailable'},
+                tabDiagnostic: {...expected, url: 'https://SECRET_url.test/'},
+              },
+            },
+          });
+          const params =
+            tool === 'open_tab_pair'
+              ? {
+                  firstUrl: 'https://example.test/a',
+                  secondUrl: 'https://example.test/b',
+                  browserGeneration: generation,
+                }
+              : {fromPageId: 1, pageId: 2, browserGeneration: generation};
+          const result = await adapter.execute('pair', params, signal);
+          assert.deepEqual(
+            result.details.structuredContent.tabDiagnostic,
+            expected,
+          );
+          assert.ok(
+            result.content.some(
+              part =>
+                part.type === 'text' &&
+                part.text.includes(JSON.stringify({tabDiagnostic: expected})),
+            ),
+          );
+          assert.doesNotMatch(JSON.stringify(result), /SECRET_/);
+          assert.equal(
+            (await f.trace()).filter(c => c.params?.name === tool).length,
+            1,
+          );
+        }
+      } finally {
+        await session.dispose();
+      }
+    } finally {
+      await pool.close();
+      await host.close();
+      await f.close();
+    }
+  });
+}
 
 test('registered native adapters capture call-time SessionManager identity before awaits and retain per-call ownership', async () => {
   const f = await fixture();
