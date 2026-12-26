@@ -638,6 +638,18 @@ const navigationReport = navigationRecord(
   },
 );
 
+const navigationRefusalReasons = {
+  setup: 'unavailable',
+  availability: 'unavailable',
+  queue: 'unavailable',
+  validation: 'invalid-input',
+  admission: 'unavailable',
+  connection: 'unavailable',
+  'page-initialization': 'unavailable',
+  creation: 'creation-failed',
+  'init-script': 'script-failed',
+};
+
 export function selectNavigationDiagnostic(
   value,
   operation,
@@ -676,7 +688,21 @@ export function selectNavigationDiagnostic(
       report.domContentLoaded)
   )
     return;
-  if (report.outcome === 'refused' && report.attempted === true) return;
+  if (report.outcome === 'refused') {
+    if (
+      !Object.hasOwn(navigationRefusalReasons, report.stage) ||
+      report.reason !== navigationRefusalReasons[report.stage] ||
+      report.attempted === true ||
+      report.requests > 0 ||
+      Object.keys(navigationFacts).some(
+        key => key !== 'documentState' && Object.hasOwn(report, key),
+      ) ||
+      Object.hasOwn(report, 'events') ||
+      Object.hasOwn(report, 'redirects') ||
+      Object.hasOwn(report, 'beforeUnload')
+    )
+      return;
+  }
   if (
     (report.loaded &&
       ['response', 'commit', 'domcontentloaded', 'load'].includes(

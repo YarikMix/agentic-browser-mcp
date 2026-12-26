@@ -854,19 +854,6 @@ function safeFailure(tool, code, trusted, result) {
   return {code: confirmedCode, text: message, diagnostic};
 }
 
-// Удаляем только служебные строки, не извлекая из текста факты или полномочия
-function withoutNavigationText(value) {
-  if (typeof value !== 'string') return value;
-  return value
-    .split('\n')
-    .filter(
-      line =>
-        !/^\s*\{\s*"navigationDiagnostic"\s*:/.test(line) &&
-        !line.startsWith('Navigation diagnostic for pageId='),
-    )
-    .join('\n');
-}
-
 function navigationDataCopy(value) {
   const copy = {};
   if (!object(value)) return copy;
@@ -885,13 +872,33 @@ function navigationDataCopy(value) {
   return copy;
 }
 
-function navigationContent(content) {
-  if (!Array.isArray(content)) return content;
-  return content.map(part =>
-    ownData(part, 'type') === 'text'
-      ? {type: 'text', text: withoutNavigationText(ownData(part, 'text'))}
-      : part,
-  );
+// Убираем только точную служебную секцию из проверенного structured источника
+function navigationContent(content, sections) {
+  if (!Array.isArray(content) || !sections.length) return content;
+  return content.map(part => {
+    let text = ownData(part, 'text');
+    if (ownData(part, 'type') !== 'text' || typeof text !== 'string')
+      return part;
+    for (const section of sections) {
+      if (section.primary) {
+        const suffix =
+          typeof section.errorMessage === 'string' && section.errorMessage
+            ? '\n' + section.errorMessage
+            : '';
+        const ending = section.text + suffix;
+        if (text === ending) text = suffix.slice(1);
+        else if (text.endsWith('\n' + ending))
+          text = text.slice(0, -ending.length - 1) + suffix;
+      } else if (text === section.text) text = '';
+      else if (text.startsWith(section.text + '\n'))
+        text = text.slice(section.text.length + 1);
+      else if (text.endsWith('\n' + section.text))
+        text = text.slice(0, -section.text.length - 1);
+      else text = text.replace('\n' + section.text + '\n', '\n');
+    }
+    if (text === ownData(part, 'text')) return part;
+    return {...part, text};
+  });
 }
 
 export class BrowserSessionPool {
@@ -956,12 +963,22 @@ export class BrowserSessionPool {
       !reconnected &&
       ownData(original, 'errorCode') !== 'BROWSER_CALL_UNCERTAIN' &&
       !poolFailures.has(result);
+    const navigationSource = ['new_page', 'navigate_page'].includes(toolName)
+      ? selectNavigationDiagnostic(
+          ownData(original, 'navigationDiagnostic'),
+          toolName,
+        )
+      : undefined;
+    const navigationSections = [];
+    if (navigationSource)
+      navigationSections.push({
+        primary: true,
+        text: JSON.stringify({navigationDiagnostic: navigationSource}),
+        errorMessage: ownData(original, 'errorMessage'),
+      });
     let navigationDiagnostic;
     if (['new_page', 'navigate_page'].includes(toolName) && current) {
-      navigationDiagnostic = selectNavigationDiagnostic(
-        ownData(original, 'navigationDiagnostic'),
-        toolName,
-      );
+      navigationDiagnostic = navigationSource;
       if (
         navigationDiagnostic &&
         !(result.isError === true || result.details?.isError === true) &&
@@ -1000,17 +1017,6 @@ export class BrowserSessionPool {
       };
     }
     const structuredCopy = navigationDataCopy(original);
-    if (typeof structuredCopy.errorMessage === 'string')
-      structuredCopy.errorMessage = withoutNavigationText(
-        structuredCopy.errorMessage,
-      );
-    if (object(structuredCopy.diagnostic)) {
-      structuredCopy.diagnostic = navigationDataCopy(structuredCopy.diagnostic);
-      if (typeof structuredCopy.diagnostic.message === 'string')
-        structuredCopy.diagnostic.message = withoutNavigationText(
-          structuredCopy.diagnostic.message,
-        );
-    }
     const pages = ownData(original, 'pages');
     const lateLines = [];
     if (Array.isArray(pages)) {
@@ -1036,6 +1042,29 @@ export class BrowserSessionPool {
           (!Object.hasOwn(owner, 'ownerSessionId') ||
             (typeof ownData(owner, 'ownerSessionId') === 'string' &&
               ownData(owner, 'ownerSessionId') === entry?.sessionId));
+        const candidate = ownData(row, 'navigationDiagnostic');
+        const report =
+          toolName === 'list_pages'
+            ? selectNavigationDiagnostic(
+                candidate,
+                ownData(candidate, 'operation'),
+                true,
+              )
+            : undefined;
+        if (
+          report?.late &&
+          Number.isSafeInteger(id) &&
+          id >= 0 &&
+          typeof targetId === 'string' &&
+          targetId.length > 0 &&
+          !/[\s\x00-\x1f\x7f]/.test(targetId)
+        ) {
+          navigationSections.push({
+            text:
+              `Navigation diagnostic for pageId=${id} targetId=${targetId}\n` +
+              JSON.stringify({navigationDiagnostic: report}),
+          });
+        }
         if (
           current &&
           toolName === 'list_pages' &&
@@ -1052,12 +1081,6 @@ export class BrowserSessionPool {
           targetId.length > 0 &&
           !/[\s\x00-\x1f\x7f]/.test(targetId)
         ) {
-          const candidate = ownData(row, 'navigationDiagnostic');
-          const report = selectNavigationDiagnostic(
-            candidate,
-            ownData(candidate, 'operation'),
-            true,
-          );
           if (report?.late) {
             copy.navigationDiagnostic = report;
             lateLines.push(
@@ -1069,7 +1092,7 @@ export class BrowserSessionPool {
         structuredCopy.pages.push(copy);
       }
     }
-    const rawContent = navigationContent(ownData(result.details, 'rawContent'));
+    const rawContent = ownData(result.details, 'rawContent');
     let incomingContent = result.content;
     // SDK добавляет ровно один JSON-слот после своих raw-блоков, не читаем getters
     if (object(original) && Array.isArray(rawContent)) {
@@ -1111,10 +1134,12 @@ export class BrowserSessionPool {
     }
     result = {
       ...result,
-      content: navigationContent(incomingContent),
+      content: navigationContent(incomingContent, navigationSections),
       details: {
         ...result.details,
-        ...(rawContent ? {rawContent} : {}),
+        ...(rawContent
+          ? {rawContent: navigationContent(rawContent, navigationSections)}
+          : {}),
         structuredContent: structuredCopy,
       },
     };

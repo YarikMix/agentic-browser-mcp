@@ -35,6 +35,162 @@ import {
 const text = (value: unknown) => JSON.stringify(value);
 
 for (const structured of [false, true]) {
+  test(`unrelated tool text and raw blocks remain unchanged structured=${structured}`, async () => {
+    const f = await fixture();
+    const pool = await f.pool({
+      ...f.config,
+      args: [...f.config.args, `--experimentalStructuredContent=${structured}`],
+    });
+    const content = [
+      {
+        type: 'text',
+        text: 'before\n{"navigationDiagnostic":"user value"}\nafter\nNavigation diagnostic for pageId=1 targetId=user-value',
+      },
+    ];
+    try {
+      const listed = await pool.execute(
+        'host-root',
+        'list_pages',
+        {ownership: 'mine'},
+        callContext(),
+      );
+      const generation =
+        listed.details.structuredContent.agentBrowser.generation;
+      for (const bound of [false, true]) {
+        await f.control({
+          responseTool: 'evaluate_script',
+          response: {content, structuredContent: {result: 'unchanged'}},
+        });
+        const result = await pool.execute(
+          'host-root',
+          'evaluate_script',
+          {
+            function: '() => 1',
+            pageId: 1,
+            ...(bound ? {browserGeneration: generation} : {}),
+          },
+          callContext(),
+        );
+        assert.deepEqual(result.content, content);
+        assert.deepEqual(result.details.rawContent, content);
+      }
+    } finally {
+      await pool.close();
+      await f.close();
+    }
+  });
+
+  test(`early navigation errors preserve literal user diagnostic text structured=${structured}`, async () => {
+    const f = await fixture();
+    const pool = await f.pool({
+      ...f.config,
+      args: [...f.config.args, `--experimentalStructuredContent=${structured}`],
+    });
+    const message =
+      'original cause\n{"navigationDiagnostic":"user value"}\nafter';
+    const expected = {
+      operation: 'new_page',
+      mode: 'unknown',
+      outcome: 'refused',
+      stage: 'validation',
+      reason: 'invalid-input',
+    };
+    try {
+      await f.control({
+        responseTool: 'new_page',
+        response: {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text:
+                JSON.stringify({navigationDiagnostic: expected}) +
+                '\n' +
+                message,
+            },
+          ],
+          structuredContent: {
+            navigationDiagnostic: expected,
+            errorMessage: message,
+            diagnostic: {stage: 'validation', message},
+          },
+        },
+      });
+      const result = await pool.execute(
+        'host-root',
+        'new_page',
+        {url: 'https://example.test/'},
+        callContext(),
+      );
+      assert.deepEqual(
+        result.details.structuredContent.navigationDiagnostic,
+        expected,
+      );
+      assert.equal(
+        result.details.structuredContent.diagnostic.message,
+        message,
+      );
+      assert.ok(result.content[0].text.includes(message));
+    } finally {
+      await pool.close();
+      await f.close();
+    }
+  });
+
+  test(`refused navigation cannot carry request facts structured=${structured}`, async () => {
+    const f = await fixture();
+    const pool = await f.pool({
+      ...f.config,
+      args: [...f.config.args, `--experimentalStructuredContent=${structured}`],
+    });
+    try {
+      await pool.execute(
+        'host-root',
+        'list_pages',
+        {ownership: 'mine'},
+        callContext(),
+      );
+      for (const operation of ['new_page', 'navigate_page']) {
+        const forged = {
+          operation,
+          mode: 'url',
+          outcome: 'refused',
+          stage: 'response',
+          reason: 'dns',
+          requests: 1,
+          netError: 'net::ERR_NAME_NOT_RESOLVED',
+        };
+        await f.control({
+          responseTool: operation,
+          response: {
+            isError: true,
+            content: [{type: 'text', text: 'original cause'}],
+            structuredContent: {navigationDiagnostic: forged},
+          },
+        });
+        const result = await pool.execute(
+          'host-root',
+          operation,
+          operation === 'new_page'
+            ? {url: 'https://example.test/'}
+            : {pageId: 1, type: 'url', url: 'https://example.test/'},
+          callContext(),
+        );
+        assert.equal(
+          result.details.structuredContent.navigationDiagnostic,
+          undefined,
+        );
+        assert.match(text(result.content), /original cause/);
+        assert.doesNotMatch(text(result), /net::ERR_NAME_NOT_RESOLVED/);
+      }
+    } finally {
+      await pool.close();
+      await f.close();
+    }
+  });
+}
+
+for (const structured of [false, true]) {
   test(`navigation evidence preserves current failure and SDK text structured=${structured}`, async () => {
     const f = await fixture();
     const pool = await f.pool({
@@ -126,7 +282,14 @@ for (const structured of [false, true]) {
         await f.control({
           responseTool: 'navigate_page',
           response: {
-            content: [{type: 'text', text: 'Original success'}],
+            content: [
+              {
+                type: 'text',
+                text:
+                  'Original success\n{"navigationDiagnostic":"user value"}\n' +
+                  JSON.stringify({navigationDiagnostic: expected}),
+              },
+            ],
             structuredContent: {navigationDiagnostic: expected},
           },
         });
@@ -142,6 +305,14 @@ for (const structured of [false, true]) {
           expected,
         );
         assert.match(text(result.content), /Original success/);
+        assert.equal(
+          result.content[0].text,
+          'Original success\n{"navigationDiagnostic":"user value"}',
+        );
+        assert.equal(
+          result.details.rawContent[0].text,
+          'Original success\n{"navigationDiagnostic":"user value"}',
+        );
       }
     } finally {
       await pool.close();
@@ -178,7 +349,9 @@ for (const structured of [false, true]) {
           content: [
             {
               type: 'text',
-              text: 'Pages\nNavigation diagnostic for pageId=1 targetId=target-A\n{"navigationDiagnostic":{"secret":"SECRET_text"}}',
+              text:
+                'Pages\nNavigation diagnostic for pageId=1 targetId=target-A\n' +
+                JSON.stringify({navigationDiagnostic: expected}),
             },
           ],
           structuredContent: {
@@ -235,6 +408,40 @@ for (const structured of [false, true]) {
         );
       }
       for (const args of [{}, {ownership: 'all'}]) {
+        await f.control({
+          responseTool: 'list_pages',
+          response: {
+            content: [
+              {
+                type: 'text',
+                text:
+                  'Pages\nNavigation diagnostic for pageId=1 targetId=target-A\n' +
+                  JSON.stringify({navigationDiagnostic: expected}),
+              },
+            ],
+            structuredContent: {
+              pages: [
+                {
+                  id: 1,
+                  targetId: 'target-A',
+                  ...(structured ? {ownership: {state: 'self'}} : {}),
+                  navigationDiagnostic: expected,
+                },
+              ],
+            },
+          },
+        });
+        const verified = await pool.execute(
+          'host-root',
+          'list_pages',
+          {ownership: 'mine'},
+          callContext(),
+        );
+        assert.deepEqual(
+          verified.details.structuredContent.pages[0].navigationDiagnostic,
+          expected,
+        );
+        assert.match(text(verified.content), /net::ERR_NAME_NOT_RESOLVED/);
         const result = await pool.execute(
           'host-root',
           'list_pages',
@@ -321,7 +528,14 @@ for (const structured of [false, true]) {
         result.details.structuredContent.navigationDiagnostic,
         undefined,
       );
-      assert.doesNotMatch(text(result), /SECRET_/);
+      assert.equal(
+        result.content[0].text,
+        'original cause\n{"navigationDiagnostic":{"secret":"SECRET_text"}}',
+      );
+      assert.equal(
+        result.details.rawContent[0].text,
+        'original cause\n{"navigationDiagnostic":{"secret":"SECRET_text"}}',
+      );
       assert.equal(getterCalls, 0);
       assert.match(text(result.content), /original cause/);
     } finally {

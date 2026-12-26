@@ -322,6 +322,80 @@ for (const namespace of [false, true]) {
 }
 
 for (const namespace of [false, true]) {
+  test(`refused request facts never enter scenario report namespace=${namespace}`, async () => {
+    const f = browserFixture({
+      namespace,
+      reply: ({name}) =>
+        name === 'new_page'
+          ? {
+              error: 'NAVIGATION_FAILED',
+              data: {
+                createdPage: {id: 7, targetId: 'owned-target'},
+                navigationDiagnostic: {
+                  operation: 'new_page',
+                  mode: 'url',
+                  outcome: 'refused',
+                  stage: 'response',
+                  reason: 'dns',
+                  requests: 1,
+                  netError: 'net::ERR_NAME_NOT_RESOLVED',
+                },
+                diagnostic: {stage: 'tool', message: 'original cause'},
+              },
+            }
+          : undefined,
+    });
+    const report = await runScenario(f.bridge, plan);
+    assert.equal(report.navigationDiagnostic, undefined);
+    assert.deepEqual(report.page, {id: 7, targetId: 'owned-target'});
+    assert.equal(report.error.message, 'original cause');
+    assert.equal(f.calls.at(-1)?.name, 'new_page');
+  });
+}
+
+test('navigation projection accepts emitted early and pre-dispatch cleanup reports', () => {
+  const runtime = sourceResponseRuntime();
+  for (const operation of ['new_page', 'navigate_page']) {
+    for (const stage of [
+      'setup',
+      'availability',
+      'queue',
+      'validation',
+      'admission',
+      'connection',
+      'page-initialization',
+      'response',
+      'unknown',
+    ]) {
+      const report = runtime.earlyNavigationDiagnostic(operation, stage);
+      assert.deepEqual(selectNavigationDiagnostic(report, operation), report);
+    }
+    const cause = new Error('script setup cause');
+    const observation = new runtime.NavigationObservation({
+      operation,
+      mode: 'url',
+    });
+    observation.phase('init-script');
+    observation.markFailure({cause});
+    const refused = observation.finish({error: {cause}, cleanupFailed: true});
+    assert.equal(refused.outcome, 'refused');
+    assert.equal(refused.reason, 'script-failed');
+    assert.equal(refused.attempted, false);
+    assert.equal(refused.cleanupFailed, true);
+    assert.deepEqual(selectNavigationDiagnostic(refused, operation), refused);
+    const completed = new runtime.NavigationObservation({
+      operation,
+      mode: 'url',
+    });
+    completed.dispatch();
+    completed.phase('post-action');
+    const warning = completed.finish({cleanupFailed: true});
+    assert.equal(warning.outcome, 'cleanup-warning');
+    assert.deepEqual(selectNavigationDiagnostic(warning, operation), warning);
+  }
+});
+
+for (const namespace of [false, true]) {
   test(`navigation timeout retained without follow-up calls namespace=${namespace}`, async () => {
     const f = browserFixture({
       namespace,
@@ -466,6 +540,31 @@ test('navigation wire projection rejects invalid facts without getters', () => {
       reason: 'cleanup-failed',
     },
     {...navigationTimeout, attempted: false, requests: 1},
+    {
+      operation: 'new_page',
+      mode: 'url',
+      outcome: 'refused',
+      stage: 'response',
+      reason: 'dns',
+      requests: 1,
+      netError: 'net::ERR_NAME_NOT_RESOLVED',
+    },
+    {
+      operation: 'new_page',
+      mode: 'url',
+      outcome: 'refused',
+      stage: 'creation',
+      reason: 'creation-failed',
+      requests: 1,
+    },
+    {
+      operation: 'new_page',
+      mode: 'url',
+      outcome: 'refused',
+      stage: 'validation',
+      reason: 'invalid-input',
+      committed: true,
+    },
   ];
   const nestedGetter = Object.defineProperty({}, 'dnsMs', {
     enumerable: true,
