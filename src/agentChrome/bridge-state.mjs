@@ -852,18 +852,20 @@ export class InstalledTabBridgeState {
     const commands = await runningCommands();
     const releases =
       path.join(await fs.realpath(this.root), 'releases') + path.sep;
-    for (const line of commands.trimEnd().split('\n')) {
-      const match = /^\s*(\d+)\s+(.+)$/.exec(line);
+    for (const line of commands.slice(0, -1).split('\n')) {
+      const match = /^\s*(\d+)\s+([\s\S]+)$/.exec(line);
       if (Number(match[1]) === process.pid) {
         continue;
       }
       const command = match[2];
+      // Только ASCII-пробелы ps считаются заполнением; остальные суффиксы сохраняются.
+      const title = command.replace(/ +$/, '');
       // Суффикс обозначает кооперацию, но не даёт никаких прав на установку.
-      if (command === 'chrome-devtools-mcp tab-bridge-lease-v1') {
+      if (title === 'chrome-devtools-mcp tab-bridge-lease-v1') {
         continue;
       }
       if (
-        command === 'chrome-devtools-mcp' ||
+        title === 'chrome-devtools-mcp' ||
         mentionsPath(command, path.join(this.root, 'run.sh')) ||
         mentionsPath(command, releases, true)
       ) {

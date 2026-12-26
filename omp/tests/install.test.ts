@@ -442,18 +442,41 @@ for (const {command, legacy} of [
   {command: 'chrome-devtools-mcp', legacy: true},
   {command: 'chrome-devtools-mcp tab-bridge-lease-v1', legacy: false},
 ]) {
-  test(`tab bridge recognizes process cooperation: ${command}`, async () => {
-    const f = await tabBridgeStateFixture();
-    const processes = sinon
-      .stub(childProcess, 'execFile')
-      .yields(null, `${process.pid} node fixture\n999999 ${command}\n`, '');
-    try {
-      assert.equal(await f.bridge.legacyProcesses(), legacy);
-    } finally {
-      processes.restore();
-      await f.cleanup();
+  for (const {suffix, known} of [
+    {suffix: '', known: true},
+    {suffix: ' ', known: true},
+    {suffix: '   ', known: true},
+    {suffix: ' unknown', known: false},
+    {suffix: '\t', known: false},
+    {suffix: '\u00a0', known: false},
+    {suffix: '\u2028', known: false},
+  ]) {
+    for (const final of [false, true]) {
+      const title = command + suffix;
+      test(`tab bridge ${known ? 'recognizes' : 'refuses'} ${final ? 'final' : 'non-final'} process title: ${JSON.stringify(title)}`, async () => {
+        const f = await tabBridgeStateFixture();
+        const ownRow = `${process.pid} node fixture\n`;
+        const candidateRow = `${process.pid + 1} ${title}\n`;
+        const processes = sinon
+          .stub(childProcess, 'execFile')
+          .yields(
+            null,
+            final ? ownRow + candidateRow : candidateRow + ownRow,
+            '',
+          );
+        try {
+          if (known) {
+            assert.equal(await f.bridge.legacyProcesses(), legacy);
+          } else {
+            await assert.rejects(f.bridge.legacyProcesses());
+          }
+        } finally {
+          processes.restore();
+          await f.cleanup();
+        }
+      });
     }
-  });
+  }
 }
 
 test('native lease title is observable in the real platform ps of only an owned fixture child', async () => {
