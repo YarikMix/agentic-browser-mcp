@@ -193,6 +193,22 @@ structured, подделки, границы и потерю транспорт�
   [параметры и уборка](../tests/tools/screencast.test.ts),
   [пакет и отказ старой схеме](../tests/marketplace/probe.test.ts),
   [установщик](../omp/tests/install.test.ts).
+- **Автообновление моста.** [Установщик](../omp/install.mjs) сохраняет отдельный
+  opt-in `--enable-extensions`, не выводит его из категории. Под update.lock
+  загружает только проверенный опубликованный GN [updater](../src/TabBridgeUpdate.ts).
+  Общий lease пары охватывает activation/prepare/sync и полную уборку;
+  успех возможен лишь после outer release. Обе команды пары под lease проверяют
+  persisted pending до browser effects; switch не запускает синхронизацию.
+  Inventory читает свежие примитивные метаданные через проверенное browser-level
+  соединение, не кэш объектов Puppeteer. Только явный apply может подтвердить
+  точный pending payload и nonce без повторной загрузки, включая hello и cleanup
+  в текущем проверенном поколении браузера. Immutable payload и intent принадлежат
+  [private state](../src/agentChrome/bridge-state.mjs), вне releases/prune.
+  Preview не исполняет candidate и не подключается к Chrome; unchanged apply
+  сверяет мост. Проверки: [installer и профиль](../omp/tests/install.test.ts),
+  [lease/hello](../tests/TabBridgeUpdate.test.ts), [пара](../tests/TabPairs.test.ts).
+  [Статусы и восстановление](unified-update.md#автоматическое-сопровождение-моста)
+  не заменяют авторизованную живую приёмку.
 - **Не та версия.** Сопоставьте [идентичность сервера](../src/serverInfo.ts),
   [упаковку](../omp/package-release.mjs) и [установщик](../marketplace/install-omp-browser.mjs).
   Проверки: [версия](../tests/serverInfo.test.ts), [установка](../omp/tests/install.test.ts),

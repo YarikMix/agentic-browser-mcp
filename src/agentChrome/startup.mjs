@@ -50,6 +50,44 @@ export function isNativeAgentChrome({
   );
 }
 
+// Установщик только наблюдает: этот путь никогда не берёт launch lease и не вызывает recovery.
+export async function probeAgentChrome({
+  system = new DoctorSystem(),
+  probeOptions = {},
+  signal,
+} = {}) {
+  try {
+    signal?.throwIfAborted();
+    const first = await probeCdp(probeOptions);
+    signal?.throwIfAborted();
+    if (!first.available) {
+      if (!first.refused) {
+        return {status: 'blocked'};
+      }
+      const port = await probePort(probeOptions);
+      signal?.throwIfAborted();
+      return {status: port.free ? 'closed' : 'blocked'};
+    }
+    if (!(await assertAgentListener(system)).available) {
+      return {status: 'blocked'};
+    }
+    signal?.throwIfAborted();
+    const second = await probeCdp(probeOptions);
+    signal?.throwIfAborted();
+    if (
+      !second.available ||
+      first.webSocketUrl !== second.webSocketUrl ||
+      !(await assertAgentListener(system)).available
+    ) {
+      return {status: 'blocked'};
+    }
+    signal?.throwIfAborted();
+    return {status: 'ready', endpoint: second.webSocketUrl};
+  } catch {
+    return {status: 'blocked'};
+  }
+}
+
 export async function ensureAgentChrome({
   system = new DoctorSystem(),
   locks,

@@ -1,4 +1,3 @@
-import childProcess from 'node:child_process';
 import {createHash, randomUUID} from 'node:crypto';
 import {constants} from 'node:fs';
 import fs from 'node:fs/promises';
@@ -7,6 +6,12 @@ import {fileURLToPath} from 'node:url';
 import {isDeepStrictEqual} from 'node:util';
 
 import {readManagedLauncher} from '../../omp/launch-options.mjs';
+import {
+  contentHash,
+  runningCommands,
+  mentionsPath,
+  validateTabBridgeState,
+} from '../../src/agentChrome/bridge-state.mjs';
 
 import {inspectOmpPackage} from './omp-package.mjs';
 import {probeRelease} from './probe.mjs';
@@ -151,42 +156,6 @@ async function sourceCommit(root) {
   );
 }
 
-async function contentHash(root) {
-  if (path.dirname(root) === root) {throw new Error('Invalid plugin root');}
-  await directory(root);
-  root = await fs.realpath(root);
-  if (path.dirname(root) === root) {throw new Error('Invalid plugin root');}
-  const hash = createHash('sha256');
-  async function walk(relative) {
-    const file = path.join(root, relative);
-    const info = await fs.lstat(file);
-    if ((process.getuid && info.uid !== process.getuid()) || (!info.isSymbolicLink() && info.mode & 0o022))
-      {throw new Error('Foreign or writable plugin asset');}
-    if (info.isSymbolicLink()) {
-      const target = await fs.readlink(file);
-      if (
-        path.isAbsolute(target) ||
-        !inside(root, path.resolve(path.dirname(file), target)) ||
-        !inside(root, await fs.realpath(file))
-      )
-        {throw new Error('Unsafe plugin symlink');}
-      hash.update(JSON.stringify([relative, 'link', target]));
-    } else if (info.isDirectory()) {
-      hash.update(JSON.stringify([relative, 'directory', info.mode & 0o111]));
-      for (const name of (await fs.readdir(file)).sort())
-        {await walk(path.join(relative, name));}
-    } else if (info.isFile()) {
-      if (info.nlink !== 1) {throw new Error('Unsafe plugin hard link');}
-      hash.update(
-        JSON.stringify([relative, 'file', info.mode & 0o111, info.size]),
-      );
-      hash.update(await fs.readFile(file));
-    } else {throw new Error('Unsupported plugin asset');}
-  }
-  await walk('');
-  return hash.digest('hex');
-}
-
 const sameNode = (left, right) =>
   left && right && left.dev === right.dev && left.ino === right.ino &&
   left.mode === right.mode && left.uid === right.uid;
@@ -235,53 +204,6 @@ async function releaseCatalogs(root) {
   return catalogs;
 }
 
-async function runningCommands() {
-  if (!process.getuid || !['darwin', 'linux'].includes(process.platform))
-    {throw new Error('Process inspection unavailable');}
-  try {
-    const output = await new Promise((resolve, reject) => {
-      childProcess.execFile(
-        process.platform === 'darwin' ? '/bin/ps' : '/usr/bin/ps',
-        ['-ww', '-U', String(process.getuid()), '-o',
-          process.platform === 'darwin' ? 'pid=,command=' : 'pid=,args='],
-        {encoding: 'utf8', timeout: 2000, maxBuffer: 4 * 1024 * 1024},
-        (error, stdout, stderr) => {
-          if (error || stderr) {reject(new Error('Process inspection failed'));}
-          else {resolve(stdout);}
-        },
-      );
-    });
-    const lines = typeof output === 'string' && output.endsWith('\n')
-      ? output.trimEnd().split('\n')
-      : [];
-    const rows = lines.map(line => /^\s*(\d+)\s+(.+)$/.exec(line));
-    if (
-      !rows.length || rows.some(row => !row) ||
-      !rows.some(row => Number(row?.[1]) === process.pid)
-    )
-      {throw new Error('Incomplete process snapshot');}
-    return output;
-  } catch {
-    // Ошибки execFile содержат argv и вывод: наружу передаём только причину отказа.
-    throw new Error('Cannot safely inspect running releases');
-  }
-}
-
-function mentionsPath(commands, file, directory = false) {
-  let index = commands.indexOf(file);
-  while (index !== -1) {
-    const before = commands[index - 1];
-    const after = commands[index + file.length];
-    if (
-      (index === 0 || /[\s"'=]/.test(before)) &&
-      (directory || after === undefined || /[\s"']/.test(after))
-    )
-      {return true;}
-    index = commands.indexOf(file, index + file.length);
-  }
-  return false;
-}
-
 export class ReleaseStore {
   #stages = new Map();
   constructor(stateDir) {
@@ -317,7 +239,9 @@ export class ReleaseStore {
       'update.lock',
       'client-sessions',
       'omp-browser.json',
+      'tab-switch',
     ]);
+    await validateTabBridgeState(path.join(await fs.realpath(this.stateDir), 'tab-switch'));
     for (const name of ['releases', '.records', '.staging'])
       {await directory(path.join(this.stateDir, name));}
     const publications = path.join(this.stateDir, '.publications');

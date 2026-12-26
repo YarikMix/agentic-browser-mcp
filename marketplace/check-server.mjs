@@ -13,7 +13,7 @@ import {publicTools} from '../omp/catalog.mjs';
 import {OMP_RUNTIME_FILES} from './lib/omp-package.mjs';
 import {probeStdio, verifyRuntime, hasTool, toolProperty, hasHiddenFocus, hasNativeVideo, hasRightButton} from './lib/probe.mjs';
 import {inspectPlugin} from './lib/release-store.mjs';
-import {inspectSwitchAssets} from './lib/switch-assets.mjs';
+import {inspectSwitchAssets, inspectTabBridgeModules} from './lib/switch-assets.mjs';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const PLUGIN = path.join(ROOT, 'plugins', 'chrome-devtools');
@@ -38,6 +38,7 @@ if (requireVersion) {
   let switchAssetsValid = false;
   try {
     await inspectSwitchAssets(path.join(PLUGIN, 'tab-switch-extension'), 'bfgpgdnbokiknlpbanikkdicainnhmja');
+    await inspectTabBridgeModules(PLUGIN);
     switchAssetsValid = true;
   } catch {
     // Подмена активов даёт отказ без вывода содержимого candidate.

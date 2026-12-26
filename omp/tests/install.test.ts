@@ -15,6 +15,7 @@ import {test} from 'bun:test';
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import {createHash} from 'node:crypto';
+import {constants} from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {PassThrough} from 'node:stream';
@@ -23,6 +24,11 @@ import sinon from 'sinon';
 
 import {ReleaseStore} from '../../marketplace/lib/release-store.mjs';
 import {acquireUpdateLock} from '../../marketplace/lib/transaction.mjs';
+import {
+  InstalledTabBridgeState,
+  readTabBridgePayload,
+  type BridgeUpdateAttempt,
+} from '../../src/agentChrome/bridge-state.mjs';
 import {installation} from '../../tests/marketplace/installations.ts';
 import {catalogKey, publicTools, readCatalog} from '../catalog.mjs';
 import {packageRelease} from '../package-release.mjs';
@@ -96,11 +102,414 @@ async function startupModules(plugin: string) {
   }
 }
 
+async function tabBridgeStateFixture() {
+  const f = await installation('release', sourceReleaseVersion);
+  await fs.cp(
+    path.join(workspace, 'plugins/chrome-devtools/tab-switch-extension'),
+    path.join(f.plugin, 'tab-switch-extension'),
+    {recursive: true},
+  );
+  const store = new ReleaseStore(f.state);
+  await store.ensureState();
+  const release = await store.publish(await store.stage(f.plugin));
+  await store.activate(release, null);
+  await store.ensureLauncher();
+  await fs.writeFile(
+    path.join(f.state, 'omp-browser.json'),
+    JSON.stringify({
+      format: 'omp-agent-browser-profile',
+      version: 1,
+      args: [
+        '--browserUrl=http://127.0.0.1:9333',
+        '--pageIdRouting',
+        '--categoryExtensions=true',
+      ],
+      env: {},
+    }),
+    {mode: 0o600},
+  );
+  const bridge = new InstalledTabBridgeState(
+    await fs.realpath(f.state),
+    release.directory,
+    {
+      buildKind: 'release',
+      pluginVersion: release.pluginVersion,
+      sourceCommit: release.sourceCommit,
+    },
+  );
+  return {
+    ...f,
+    store,
+    release,
+    bridge,
+    async cleanup() {
+      const bridgeRoot = path.join(f.state, 'tab-switch');
+      try {
+        for (const name of await fs.readdir(bridgeRoot)) {
+          const file = path.join(bridgeRoot, name);
+          const info = await fs.lstat(file);
+          if (info.isDirectory() && !info.isSymbolicLink()) {
+            await fs.chmod(file, 0o700);
+          }
+        }
+      } catch (error) {
+        if (!(
+          error instanceof Error &&
+          'code' in error &&
+          error.code === 'ENOENT'
+        )) {
+          throw error;
+        }
+      }
+      await f.cleanup();
+    },
+  };
+}
+
+test('managed tab bridge prepares immutable bytes bound to release and profile under update.lock', async () => {
+  const f = await tabBridgeStateFixture();
+  try {
+    assert.equal(await f.bridge.enabled(), false);
+    await assert.rejects(f.bridge.prepare());
+    const lock = await acquireUpdateLock(f.state);
+    try {
+      await f.bridge.prepare();
+    } finally {
+      await lock.release();
+    }
+    assert.equal(await f.bridge.enabled(), true);
+    const copy = await f.bridge.resolve();
+    assert.match(path.basename(copy), /^[a-f0-9]{64}$/);
+    assert.equal(
+      path.dirname(copy),
+      path.join(await fs.realpath(f.state), 'tab-switch'),
+    );
+    assert.equal((await fs.stat(copy)).mode & 0o777, 0o500);
+    await f.store.readCurrent();
+    const attempt = await f.bridge.fence();
+    const restarted = new InstalledTabBridgeState(
+      await fs.realpath(f.state),
+      f.release.directory,
+      {
+        buildKind: 'release',
+        pluginVersion: f.release.pluginVersion,
+        sourceCommit: f.release.sourceCommit,
+      },
+    );
+    assert.equal(await restarted.pending(), true);
+    await restarted.complete(attempt);
+    assert.equal(await restarted.pending(), false);
+    await fs.writeFile(path.join(f.state, 'omp-browser.json'), '{}', {
+      mode: 0o600,
+    });
+    await assert.rejects(restarted.assertCurrent());
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('explicit recovery reads the exact durable pending nonce without changing or clearing it', async () => {
+  const f = await tabBridgeStateFixture();
+  try {
+    const lock = await acquireUpdateLock(f.state);
+    try {
+      await f.bridge.prepare();
+    } finally {
+      await lock.release();
+    }
+    const attempt = await f.bridge.fence();
+    const root = path.join(f.state, 'tab-switch');
+    const before = await snapshot(root);
+    assert.deepEqual(await f.bridge.pendingAttempt(), attempt);
+    assert.deepEqual(await snapshot(root), before);
+    const intentFile = path.join(root, 'intent.json');
+    const bytes = await fs.readFile(intentFile, 'utf8');
+    const intent = JSON.parse(bytes);
+    for (const mismatch of ['releaseId', 'payloadHash']) {
+      const changed = {
+        ...attempt,
+        [mismatch]:
+          mismatch === 'releaseId' ? 'other-' + 'c'.repeat(64) : 'c'.repeat(64),
+      };
+      await fs.writeFile(
+        path.join(root, 'attempt.json'),
+        JSON.stringify(changed) + '\n',
+        {mode: 0o600},
+      );
+      await assert.rejects(f.bridge.pendingAttempt());
+      assert.equal(await f.bridge.pending(), true);
+      assert.deepEqual(
+        JSON.parse(await fs.readFile(intentFile, 'utf8')),
+        intent,
+      );
+    }
+    await fs.writeFile(
+      path.join(root, 'attempt.json'),
+      JSON.stringify(attempt) + '\n',
+      {mode: 0o600},
+    );
+    await f.bridge.complete(attempt);
+    assert.equal(await f.bridge.pendingAttempt(), undefined);
+    assert.equal(await f.bridge.pending(), false);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('an old cleanup completion cannot clear the durable barrier of a newer attempt', async () => {
+  const f = await tabBridgeStateFixture();
+  try {
+    const lock = await acquireUpdateLock(f.state);
+    try {
+      await f.bridge.prepare();
+    } finally {
+      await lock.release();
+    }
+    const first = await f.bridge.fence();
+    await f.bridge.complete(first);
+    const proofDirectory = path.join(
+      await fs.realpath(f.state),
+      'tab-switch',
+      `attempt-${first.attemptId}`,
+    );
+    const originalOpen = fs.open;
+    let second: BridgeUpdateAttempt | undefined;
+    const opened = sinon
+      .stub(fs, 'open')
+      .callsFake(async (file, flags, mode) => {
+        const handle = await originalOpen(file, flags, mode);
+        try {
+          if (
+            typeof file === 'string' &&
+            path.dirname(file) === proofDirectory &&
+            path.basename(file).startsWith('.write-') &&
+            typeof flags === 'number' &&
+            (flags & constants.O_CREAT) !== 0
+          ) {
+            second = await f.bridge.fence();
+          }
+          return handle;
+        } catch (error) {
+          await handle.close();
+          throw error;
+        }
+      });
+    try {
+      await assert.rejects(f.bridge.complete(first));
+    } finally {
+      opened.restore();
+    }
+    assert.ok(second);
+    assert.notEqual(first.attemptId, second.attemptId);
+    assert.equal(await f.bridge.pending(), true);
+    await f.bridge.complete(second);
+    await assert.rejects(f.bridge.complete(first));
+    assert.equal(await f.bridge.pending(), false);
+    assert.equal(await f.bridge.verified(), true);
+    assert.equal((await f.store.readCurrent())?.releaseId, f.release.releaseId);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('repeated explicit verification retains only the current bounded completion state', async () => {
+  const f = await tabBridgeStateFixture();
+  try {
+    const lock = await acquireUpdateLock(f.state);
+    try {
+      await f.bridge.prepare();
+    } finally {
+      await lock.release();
+    }
+    const bridgeRoot = path.join(f.state, 'tab-switch');
+    const orphan = 'attempt-00000000-0000-4000-8000-000000000001';
+    const temporary = '.write-00000000-0000-4000-8000-000000000002';
+    for (let index = 0; index < 8; index++) {
+      await fs.mkdir(path.join(bridgeRoot, orphan), {mode: 0o700});
+      await fs.writeFile(
+        path.join(bridgeRoot, temporary),
+        'partial private publication',
+        {mode: 0o600},
+      );
+      const attempt = await f.bridge.fence();
+      await assert.rejects(fs.lstat(path.join(bridgeRoot, temporary)), {
+        code: 'ENOENT',
+      });
+      assert.equal(await f.bridge.pending(), true);
+      await f.bridge.complete(attempt);
+      assert.equal(await f.bridge.verified(), true);
+      const proofNames = (await fs.readdir(bridgeRoot)).filter(name =>
+        name.startsWith('attempt-'),
+      );
+      assert.deepEqual(proofNames, [`attempt-${attempt.attemptId}`]);
+      assert.deepEqual(await fs.readdir(path.join(bridgeRoot, proofNames[0])), [
+        'completed.json',
+      ]);
+      assert.equal(
+        (await f.store.readCurrent())?.releaseId,
+        f.release.releaseId,
+      );
+    }
+    const before = await snapshot(bridgeRoot);
+    for (let index = 0; index < 4; index++) {
+      assert.equal(await f.bridge.pending(), false);
+      assert.equal(await f.bridge.verified(), true);
+      await f.bridge.resolve();
+    }
+    assert.deepEqual(await snapshot(bridgeRoot), before);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('a modified control.js cannot masquerade as the verified prior stock 1.1 bridge', async () => {
+  const f = await tabBridgeStateFixture();
+  try {
+    const previous = path.join(await fs.realpath(f.root), 'manual-1.1');
+    await fs.cp(path.join(f.plugin, 'tab-switch-extension'), previous, {
+      recursive: true,
+    });
+    const manifest = path.join(previous, 'manifest.json');
+    await fs.writeFile(
+      manifest,
+      (await fs.readFile(manifest, 'utf8')).replace(
+        '"version": "1.2"',
+        '"version": "1.1"',
+      ),
+    );
+    await fs.writeFile(
+      path.join(previous, 'control.js'),
+      '// Изменённый нештатный control.\n',
+    );
+    await readTabBridgePayload(previous, '1.1');
+    await assert.rejects(f.bridge.checkExisting(previous, '1.1'));
+  } finally {
+    await f.cleanup();
+  }
+});
+
+for (const alteration of [
+  'payload bytes',
+  'payload symlink',
+  'payload hardlink',
+  'unsafe permissions',
+  'current actor',
+]) {
+  test(`managed tab bridge rejects ${alteration} before returning a loadable path`, async () => {
+    const f = await tabBridgeStateFixture();
+    try {
+      const lock = await acquireUpdateLock(f.state);
+      try {
+        await f.bridge.prepare();
+      } finally {
+        await lock.release();
+      }
+      const copy = await f.bridge.resolve();
+      const asset = path.join(copy, 'control.js');
+      if (alteration === 'payload bytes') {
+        await fs.chmod(asset, 0o600);
+        await fs.writeFile(asset, 'tampered');
+        await fs.chmod(asset, 0o400);
+      }
+      if (alteration === 'unsafe permissions') {
+        await fs.chmod(asset, 0o644);
+      }
+      if (
+        alteration === 'payload symlink' ||
+        alteration === 'payload hardlink'
+      ) {
+        await fs.chmod(copy, 0o700);
+        await fs.unlink(asset);
+        const source = path.join(f.plugin, 'tab-switch-extension/control.js');
+        if (alteration === 'payload symlink') {
+          await fs.symlink(source, asset);
+        } else {
+          await fs.link(source, asset);
+        }
+        await fs.chmod(copy, 0o500);
+      }
+      if (alteration === 'current actor') {
+        await fs.unlink(path.join(f.state, 'current'));
+      }
+      await assert.rejects(f.bridge.resolve());
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+
+for (const {command, legacy} of [
+  {command: 'chrome-devtools-mcp', legacy: true},
+  {command: 'chrome-devtools-mcp tab-bridge-lease-v1', legacy: false},
+]) {
+  test(`tab bridge recognizes process cooperation: ${command}`, async () => {
+    const f = await tabBridgeStateFixture();
+    const processes = sinon
+      .stub(childProcess, 'execFile')
+      .yields(null, `${process.pid} node fixture\n999999 ${command}\n`, '');
+    try {
+      assert.equal(await f.bridge.legacyProcesses(), legacy);
+    } finally {
+      processes.restore();
+      await f.cleanup();
+    }
+  });
+}
+
+test('native lease title is observable in the real platform ps of only an owned fixture child', async () => {
+  const child = childProcess.spawn(
+    'node',
+    [
+      '-e',
+      "process.title = 'chrome-devtools-mcp tab-bridge-lease-v1'; process.on('message', () => {}); process.send('ready');",
+    ],
+    {stdio: ['ignore', 'ignore', 'ignore', 'ipc']},
+  );
+  const closed = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  child.once('close', () => {
+    closed.resolve();
+    ready.reject(new Error('Owned child closed before readiness'));
+  });
+  child.once('error', ready.reject);
+  child.once('message', () => ready.resolve());
+  try {
+    await ready.promise;
+    const snapshot = Promise.withResolvers<string>();
+    childProcess.execFile(
+      process.platform === 'darwin' ? '/bin/ps' : '/usr/bin/ps',
+      [
+        '-ww',
+        '-p',
+        String(child.pid),
+        '-o',
+        process.platform === 'darwin' ? 'command=' : 'args=',
+      ],
+      {encoding: 'utf8', timeout: 2000},
+      (error, stdout, stderr) => {
+        if (error || stderr) {
+          snapshot.reject(new Error('Owned process snapshot failed'));
+        } else {
+          snapshot.resolve(stdout.trim());
+        }
+      },
+    );
+    assert.equal(
+      await snapshot.promise,
+      'chrome-devtools-mcp tab-bridge-lease-v1',
+    );
+  } finally {
+    child.kill('SIGTERM');
+    await closed.promise;
+  }
+});
+
 async function installerFixture(
   timeout?: number,
   version = '1.16.0-y.1234567',
   sourceCommit = '1234567890abcdef1234567890abcdef12345678',
   webMcpProfile = true,
+  preparePlugin?: (plugin: string) => Promise<void>,
 ) {
   const f = await installation(
     'release',
@@ -121,6 +530,7 @@ async function installerFixture(
     path.join(workspace, 'src/ownership/session-state.mjs'),
     path.join(ownership, 'session-state.mjs'),
   );
+  await preparePlugin?.(f.plugin);
   const store = new ReleaseStore(state);
   await store.ensureState();
   const prior = await store.publish(await store.stage(f.plugin));
@@ -196,6 +606,613 @@ async function installerFixture(
     },
   };
 }
+
+async function bridgeInstallerFixture() {
+  const f = await installerFixture(
+    undefined,
+    undefined,
+    undefined,
+    true,
+    async plugin => {
+      const directory = path.join(plugin, 'server/out/Default/gen/src');
+      await fs.cp(
+        path.join(workspace, 'src/agentChrome/bridge-state.mjs'),
+        path.join(directory, 'agentChrome/bridge-state.mjs'),
+      );
+      await fs.cp(
+        path.join(workspace, 'plugins/chrome-devtools/tab-switch-extension'),
+        path.join(plugin, 'tab-switch-extension'),
+        {recursive: true},
+      );
+      await fs.writeFile(
+        path.join(directory, 'TabBridgeUpdate.js'),
+        `
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {InstalledTabBridgeState} from './agentChrome/bridge-state.mjs';
+const release = path.resolve(fileURLToPath(new URL('../../../../../', import.meta.url)));
+const root = path.dirname(path.dirname(release));
+const record = JSON.parse(await fs.readFile(path.join(root, '.records', path.basename(release) + '.json'), 'utf8'));
+const state = new InstalledTabBridgeState(root, release, {buildKind:'release', pluginVersion:record.pluginVersion, sourceCommit:record.sourceCommit});
+export const installedTabBridgeOptIn = () => state.enabled();
+export async function syncInstalledTabBridge() { await state.assertCurrent(); return {status:'verified'}; }
+export async function withInstalledTabBridgeUpdate(action) {
+  const result = await action({prepare:() => state.prepare(), sync:syncInstalledTabBridge});
+  if (process.env.OMP_TEST_BRIDGE_CLEANUP === 'fail') throw new Error('cleanup');
+  return result;
+}
+`,
+      );
+    },
+  );
+  return {
+    ...f,
+    async cleanup() {
+      const bridge = path.join(state, 'tab-switch');
+      try {
+        for (const name of await fs.readdir(bridge)) {
+          if (/^[a-f0-9]{64}$/.test(name)) {
+            await fs.chmod(path.join(bridge, name), 0o700);
+          }
+        }
+      } catch (error) {
+        if (!(
+          error instanceof Error &&
+          'code' in error &&
+          error.code === 'ENOENT'
+        )) {
+          throw error;
+        }
+      }
+      await f.cleanup();
+    },
+  };
+}
+
+test('extension preview has no side effects or executable candidate imports', async () => {
+  const f = await bridgeInstallerFixture();
+  try {
+    const {installOmpBrowser} = await f.installer();
+    const before = await snapshot(state);
+    const spawn = sinon.spy(Bun, 'spawn');
+    try {
+      const result = await installOmpBrowser(
+        {...f.options, enableExtensions: true},
+        f.dependencies,
+      );
+      assert.equal(result.tabBridge.status, 'planned');
+      sinon.assert.notCalled(spawn);
+      assert.deepEqual(await snapshot(state), before);
+      assert.equal(f.links.length, 0);
+    } finally {
+      spawn.restore();
+    }
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('extension opt-in preserves existing profile and unchanged reconciles without another flag', async () => {
+  const f = await bridgeInstallerFixture();
+  try {
+    f.route.args = f.route.args.filter(
+      arg => arg !== '--categoryExtensions=true',
+    );
+    await fs.writeFile(
+      nativeConfig,
+      JSON.stringify({mcpServers: {'chrome-devtools': f.route}}),
+    );
+    const before = {args: f.route.args.slice(1), env: {...f.route.env}};
+    const {installOmpBrowser} = await f.installer();
+    const result = await installOmpBrowser(
+      {...f.options, apply: true, enableExtensions: true},
+      f.dependencies,
+    );
+    assert.equal(result.tabBridge.status, 'verified');
+    const after = JSON.parse(
+      await fs.readFile(path.join(state, 'omp-browser.json'), 'utf8'),
+    );
+    assert.deepEqual(after.args, ['--categoryExtensions=true', ...before.args]);
+    assert.deepEqual(after.env, before.env);
+    const again = await installOmpBrowser(
+      {pluginDir: f.plugin, apply: true},
+      f.dependencies,
+    );
+    assert.equal(again.status, 'unchanged');
+    assert.equal(again.tabBridge.status, 'verified');
+    const web = await installOmpBrowser(
+      {
+        pluginDir: f.plugin,
+        enableWebMcp: true,
+        enableExtensions: false,
+        apply: true,
+      },
+      f.dependencies,
+    );
+    assert.equal(web.tabBridge.status, 'verified');
+    assert.ok(
+      (await readManagedProfile()).args.includes(
+        '--categoryExperimentalWebmcp=true',
+      ),
+    );
+  } finally {
+    await f.cleanup();
+  }
+});
+
+for (const flag of ['--categoryExtensions=false', '--no-category-extensions']) {
+  test(`extension opt-in respects effective extra opt-out ${flag}`, async () => {
+    const f = await bridgeInstallerFixture();
+    try {
+      f.route.env.CDM_EXTRA_ARGS += ' ' + flag;
+      await fs.writeFile(
+        nativeConfig,
+        JSON.stringify({mcpServers: {'chrome-devtools': f.route}}),
+      );
+      const {installOmpBrowser} = await f.installer();
+      const before = await snapshot(state);
+      await assert.rejects(
+        installOmpBrowser(
+          {...f.options, enableExtensions: true, apply: true},
+          f.dependencies,
+        ),
+        {code: 'OMP_BROWSER_PROFILE_UNSUPPORTED'},
+      );
+      assert.deepEqual(await snapshot(state), before);
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+
+test('category alone does not opt in and cleanup failure cannot claim bridge success', async () => {
+  const f = await bridgeInstallerFixture();
+  try {
+    const {installOmpBrowser} = await f.installer();
+    assert.equal(
+      (await installOmpBrowser({...f.options, apply: true}, f.dependencies))
+        .tabBridge.code,
+      'not-opted-in',
+    );
+    process.env.OMP_TEST_BRIDGE_CLEANUP = 'fail';
+    const failed = await installOmpBrowser(
+      {pluginDir: f.plugin, enableExtensions: true, apply: true},
+      f.dependencies,
+    );
+    assert.equal(failed.status, 'unchanged');
+    assert.deepEqual(failed.tabBridge, {
+      status: 'uncertain',
+      stage: 'cleanup',
+      code: 'failed',
+    });
+    delete process.env.OMP_TEST_BRIDGE_CLEANUP;
+    assert.equal(
+      (
+        await installOmpBrowser(
+          {pluginDir: f.plugin, apply: true},
+          f.dependencies,
+        )
+      ).tabBridge.status,
+      'verified',
+    );
+  } finally {
+    delete process.env.OMP_TEST_BRIDGE_CLEANUP;
+    await f.cleanup();
+  }
+});
+
+for (const extra of ['', '--category-extensions=true']) {
+  test(`extension opt-in does not duplicate effective true from ${extra ? 'extra' : 'argv'}`, async () => {
+    const f = await bridgeInstallerFixture();
+    try {
+      if (extra) {
+        f.route.args = f.route.args.filter(
+          arg => arg !== '--categoryExtensions=true',
+        );
+        f.route.env.CDM_EXTRA_ARGS += ' ' + extra;
+      }
+      await fs.writeFile(
+        nativeConfig,
+        JSON.stringify({mcpServers: {'chrome-devtools': f.route}}),
+      );
+      const {installOmpBrowser} = await f.installer();
+      await installOmpBrowser(
+        {...f.options, enableExtensions: true, apply: true},
+        f.dependencies,
+      );
+      const profile = JSON.parse(
+        await fs.readFile(path.join(state, 'omp-browser.json'), 'utf8'),
+      );
+      assert.deepEqual(profile.args, f.route.args.slice(1));
+      assert.deepEqual(profile.env, f.route.env);
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+
+for (const unsafe of ['missing', 'symlink', 'hardlink']) {
+  test(`extension opt-in rejects ${unsafe} executable integration before import`, async () => {
+    const f = await bridgeInstallerFixture();
+    try {
+      const module = path.join(
+        f.plugin,
+        'server/out/Default/gen/src/TabBridgeUpdate.js',
+      );
+      const external = path.join(f.root, 'integration.js');
+      if (unsafe === 'missing') {
+        await fs.unlink(module);
+      } else if (unsafe === 'symlink') {
+        await fs.rename(module, external);
+        await fs.symlink(external, module);
+      } else {
+        await fs.link(module, external);
+      }
+      const {installOmpBrowser} = await f.installer();
+      const before = await snapshot(state);
+      await assert.rejects(
+        installOmpBrowser(
+          {...f.options, enableExtensions: true, apply: true},
+          f.dependencies,
+        ),
+      );
+      assert.deepEqual(await snapshot(state), before);
+      assert.equal(f.links.length, 0);
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+
+test('extension opt-in rejects a different endpoint without changing the profile', async () => {
+  const f = await bridgeInstallerFixture();
+  try {
+    f.route.args[f.route.args.indexOf('http://127.0.0.1:9333')] =
+      'http://127.0.0.1:9334';
+    await fs.writeFile(
+      nativeConfig,
+      JSON.stringify({mcpServers: {'chrome-devtools': f.route}}),
+    );
+    const {installOmpBrowser} = await f.installer();
+    await assert.rejects(
+      installOmpBrowser({...f.options, enableExtensions: true}, f.dependencies),
+      {code: 'OMP_BROWSER_PROFILE_UNSUPPORTED'},
+    );
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('extension management survives interrupted link and a later release update without another flag', async () => {
+  const f = await bridgeInstallerFixture();
+  const next = await installation('release', '1.18.0-y.1234567');
+  try {
+    await fs.cp(
+      path.join(f.plugin, 'server/out/Default/gen/src/TabBridgeUpdate.js'),
+      path.join(next.plugin, 'server/out/Default/gen/src/TabBridgeUpdate.js'),
+    );
+    await fs.cp(
+      path.join(workspace, 'src/agentChrome/bridge-state.mjs'),
+      path.join(
+        next.plugin,
+        'server/out/Default/gen/src/agentChrome/bridge-state.mjs',
+      ),
+    );
+    await fs.cp(
+      path.join(workspace, 'plugins/chrome-devtools/tab-switch-extension'),
+      path.join(next.plugin, 'tab-switch-extension'),
+      {recursive: true},
+    );
+    const {installOmpBrowser} = await f.installer();
+    await installOmpBrowser(
+      {...f.options, enableExtensions: true, apply: true},
+      f.dependencies,
+    );
+    const link = sinon.stub().rejects(new Error('interrupted'));
+    await assert.rejects(
+      installOmpBrowser({pluginDir: next.plugin, apply: true}, {link}),
+    );
+    const recovered = await installOmpBrowser(
+      {pluginDir: next.plugin, apply: true},
+      f.dependencies,
+    );
+    assert.equal(recovered.status, 'installed');
+    assert.equal(recovered.tabBridge.status, 'verified');
+    assert.equal(
+      (
+        await installOmpBrowser(
+          {pluginDir: next.plugin, apply: true},
+          f.dependencies,
+        )
+      ).tabBridge.status,
+      'verified',
+    );
+  } finally {
+    await next.cleanup();
+    await f.cleanup();
+  }
+});
+
+test('extension management recovers an interrupted release-store publication without another opt-in or candidate execution', async () => {
+  const f = await bridgeInstallerFixture();
+  const next = await installation('release', '1.18.0-y.1234567');
+  try {
+    const module = 'server/out/Default/gen/src/TabBridgeUpdate.js';
+    const trace = path.join(f.root, 'bridge-imports.jsonl');
+    await fs.writeFile(
+      path.join(next.plugin, module),
+      `await fs.appendFile(${JSON.stringify(trace)}, JSON.stringify(fileURLToPath(import.meta.url)) + '\\n');\n` +
+        (await fs.readFile(path.join(f.plugin, module), 'utf8')),
+    );
+    await fs.cp(
+      path.join(workspace, 'plugins/chrome-devtools/tab-switch-extension'),
+      path.join(next.plugin, 'tab-switch-extension'),
+      {recursive: true},
+    );
+    const {installOmpBrowser} = await f.installer();
+    await installOmpBrowser(
+      {...f.options, enableExtensions: true, apply: true},
+      f.dependencies,
+    );
+    const intentFile = path.join(state, 'tab-switch/intent.json');
+    const beforeIntent = await fs.readFile(intentFile);
+    const beforeProfile = await fs.readFile(
+      path.join(state, 'omp-browser.json'),
+    );
+    const links = f.links.length;
+    const rename = fs.rename.bind(fs);
+    const interrupted = sinon
+      .stub(fs, 'rename')
+      .callsFake(async (source, destination) => {
+        if (
+          path.dirname(String(destination)) ===
+          path.join(await fs.realpath(state), 'releases')
+        ) {
+          throw new Error(
+            'Interrupted release-store publication before rename',
+          );
+        }
+        await rename(source, destination);
+      });
+    try {
+      await assert.rejects(
+        installOmpBrowser(
+          {pluginDir: next.plugin, apply: true},
+          f.dependencies,
+        ),
+        {code: 'OMP_BROWSER_INSTALL_FAILED'},
+      );
+    } finally {
+      interrupted.restore();
+    }
+    assert.equal((await f.store.readCurrent())?.releaseId, f.prior.releaseId);
+    assert.equal(f.links.length, links);
+    assert.deepEqual(await fs.readFile(intentFile), beforeIntent);
+    assert.deepEqual(
+      await fs.readFile(path.join(state, 'omp-browser.json')),
+      beforeProfile,
+    );
+    await assert.rejects(fs.lstat(trace), {code: 'ENOENT'});
+    const publications = await fs.readdir(path.join(state, '.publications'));
+    assert.equal(publications.length, 1);
+    const publication = JSON.parse(
+      await fs.readFile(
+        path.join(state, '.publications', publications[0]),
+        'utf8',
+      ),
+    );
+    const stageIdentity = await fs.lstat(
+      path.join(state, '.staging', publication.stage),
+    );
+    assert.equal(publication.ino, stageIdentity.ino);
+    await assert.rejects(
+      fs.lstat(path.join(state, 'releases', publication.releaseId)),
+      {code: 'ENOENT'},
+    );
+    await assert.rejects(
+      fs.lstat(path.join(state, '.records', publication.releaseId + '.json')),
+      {code: 'ENOENT'},
+    );
+
+    const result = await installOmpBrowser(
+      {pluginDir: next.plugin, apply: true},
+      f.dependencies,
+    );
+    assert.equal(result.status, 'installed');
+    assert.equal(result.tabBridge.status, 'verified');
+    const current = await f.store.readCurrent();
+    assert.ok(current);
+    assert.equal(current.releaseId, publication.releaseId);
+    const recoveredIdentity = await fs.lstat(current.directory);
+    assert.equal(recoveredIdentity.ino, stageIdentity.ino);
+    assert.equal(recoveredIdentity.dev, stageIdentity.dev);
+    assert.deepEqual(await fs.readdir(path.join(state, '.publications')), []);
+    assert.deepEqual(await fs.readdir(path.join(state, '.staging')), []);
+    const intent = JSON.parse(await fs.readFile(intentFile, 'utf8'));
+    const priorIntent = JSON.parse(beforeIntent.toString('utf8'));
+    assert.equal(intent.releaseId, current.releaseId);
+    assert.notEqual(intent.releaseId, priorIntent.releaseId);
+    assert.equal(
+      intent.profileHash,
+      createHash('sha256').update(beforeProfile).digest('hex'),
+    );
+    assert.equal(intent.payloadHash, priorIntent.payloadHash);
+    assert.deepEqual(intent.files, priorIntent.files);
+    assert.deepEqual(
+      await fs.readFile(path.join(state, 'omp-browser.json')),
+      beforeProfile,
+    );
+    assert.deepEqual(
+      (await fs.readFile(trace, 'utf8'))
+        .trim()
+        .split('\n')
+        .map(line => JSON.parse(line)),
+      [path.join(current.directory, module)],
+    );
+  } finally {
+    await next.cleanup();
+    await f.cleanup();
+  }
+});
+
+test('extension CLI rejects duplicate opt-in flags', async () => {
+  // Проверяем загрузку CLI на границе установщика без запуска хоста.
+  const {runInstallerCli} = await import('../install.mjs');
+  await assert.rejects(
+    runInstallerCli(['--enable-extensions', '--enable-extensions']),
+    {code: 'OMP_BROWSER_ARGUMENTS_INVALID'},
+  );
+});
+
+test('initial extension opt-in uses only the published release and preserves its choice', async () => {
+  const f = await bridgeInstallerFixture();
+  try {
+    await fs.rm(state, {recursive: true, force: true});
+    const {installOmpBrowser} = await f.installer();
+    const result = await installOmpBrowser(
+      {...f.options, enableExtensions: true, apply: true},
+      f.dependencies,
+    );
+    assert.equal(result.status, 'installed');
+    assert.equal(result.tabBridge.status, 'verified');
+    assert.equal(
+      (
+        await installOmpBrowser(
+          {pluginDir: f.plugin, enableExtensions: false, apply: true},
+          f.dependencies,
+        )
+      ).tabBridge.status,
+      'verified',
+    );
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('unsafe managed bridge copy blocks unchanged reconciliation without linking again', async () => {
+  const f = await bridgeInstallerFixture();
+  try {
+    const {installOmpBrowser} = await f.installer();
+    await installOmpBrowser(
+      {...f.options, enableExtensions: true, apply: true},
+      f.dependencies,
+    );
+    const root = path.join(state, 'tab-switch');
+    const payload = (await fs.readdir(root)).find(name =>
+      /^[a-f0-9]{64}$/.test(name),
+    );
+    assert.ok(payload);
+    await fs.chmod(path.join(root, payload), 0o700);
+    const count = f.links.length;
+    await assert.rejects(
+      installOmpBrowser({pluginDir: f.plugin, apply: true}, f.dependencies),
+    );
+    assert.equal(f.links.length, count);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('current substitution after preflight cannot execute a stale bridge activation', async () => {
+  const f = await bridgeInstallerFixture();
+  try {
+    const {installOmpBrowser} = await f.installer();
+    await installOmpBrowser(
+      {...f.options, enableExtensions: true, apply: true},
+      f.dependencies,
+    );
+    const before = await snapshot(path.join(state, 'tab-switch'));
+    const original = f.store.readRelease;
+    const swapped = sinon
+      .stub(ReleaseStore.prototype, 'readRelease')
+      .callsFake(async id => {
+        const release = await original.call(f.store, id);
+        await fs.unlink(path.join(state, 'current'));
+        await fs.symlink('releases/missing', path.join(state, 'current'));
+        return release;
+      });
+    try {
+      const result = await installOmpBrowser(
+        {pluginDir: f.plugin, apply: true},
+        f.dependencies,
+      );
+      assert.equal(result.tabBridge.status, 'blocked');
+      assert.deepEqual(await snapshot(path.join(state, 'tab-switch')), before);
+    } finally {
+      swapped.restore();
+    }
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('CLI never reports a provisional bridge verification as successful delivery', async () => {
+  const f = await bridgeInstallerFixture();
+  const previous = process.exitCode;
+  try {
+    const {installOmpBrowser} = await f.installer();
+    await installOmpBrowser(
+      {...f.options, enableExtensions: true, apply: true},
+      f.dependencies,
+    );
+    process.env.OMP_TEST_BRIDGE_CLEANUP = 'fail';
+    // Загружаем CLI после подготовки изолированного установленного выпуска.
+    const {runInstallerCli} = await import('../install.mjs');
+    const stdout = sinon.stub(process.stdout, 'write').returns(true);
+    const stderr = sinon.stub(process.stderr, 'write').returns(true);
+    try {
+      await runInstallerCli(['--plugin-dir', f.plugin, '--apply']);
+      assert.equal(process.exitCode, 2);
+      sinon.assert.calledOnceWithExactly(
+        stderr,
+        'OMP_BROWSER_TAB_BRIDGE_FAILED\n',
+      );
+      const line = stdout.firstCall.args[0];
+      assert.equal(typeof line, 'string');
+      assert.equal(JSON.parse(String(line)).tabBridge.status, 'uncertain');
+    } finally {
+      stdout.restore();
+      stderr.restore();
+    }
+  } finally {
+    process.exitCode = previous ?? 0;
+    delete process.env.OMP_TEST_BRIDGE_CLEANUP;
+    await f.cleanup();
+  }
+});
+
+test('prior API 2 releases without the new bridge integration remain readable and installable without opt-in', async () => {
+  const f = await installerFixture(
+    undefined,
+    undefined,
+    undefined,
+    true,
+    async plugin => {
+      await fs.unlink(
+        path.join(plugin, 'server/out/Default/gen/src/TabBridgeUpdate.js'),
+      );
+      await fs.unlink(
+        path.join(
+          plugin,
+          'server/out/Default/gen/src/agentChrome/bridge-state.mjs',
+        ),
+      );
+    },
+  );
+  try {
+    const {installOmpBrowser} = await f.installer();
+    const result = await installOmpBrowser(
+      {...f.options, apply: true},
+      f.dependencies,
+    );
+    assert.equal(result.status, 'installed');
+    assert.equal(result.tabBridge.code, 'not-opted-in');
+    assert.equal((await f.store.readCurrent())?.releaseId, f.prior.releaseId);
+  } finally {
+    await f.cleanup();
+  }
+});
 
 async function retentionFixture(webMcpProfile = true) {
   const f = await installerFixture(

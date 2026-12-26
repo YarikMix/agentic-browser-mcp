@@ -29,6 +29,8 @@ async function checker(
   damage?:
     | 'host'
     | 'helper'
+    | 'bridge-updater'
+    | 'bridge-state'
     | 'startup'
     | 'cdp'
     | 'recovery'
@@ -66,6 +68,11 @@ async function checker(
     await cp('marketplace/lib', path.join(f.root, 'marketplace/lib'), {
       recursive: true,
     });
+    await mkdir(path.join(f.root, 'src/agentChrome'), {recursive: true});
+    await cp(
+      'src/agentChrome/bridge-state.mjs',
+      path.join(f.root, 'src/agentChrome/bridge-state.mjs'),
+    );
     await mkdir(path.join(f.root, 'omp'));
     for (const name of ['launch-options.mjs', 'catalog.mjs']) {
       await cp(`omp/${name}`, path.join(f.root, `omp/${name}`));
@@ -226,6 +233,17 @@ if (process.env.PATH.split(checkPath.delimiter)[0] === checkPath.join(checkPath.
             path.join(startup, `${name}.mjs`),
           );
         }
+      }
+      if (damage === 'bridge-updater' || damage === 'bridge-state') {
+        await rm(
+          path.join(
+            plugin,
+            'server/out/Default/gen/src',
+            damage === 'bridge-updater'
+              ? 'TabBridgeUpdate.js'
+              : 'agentChrome/bridge-state.mjs',
+          ),
+        );
       }
       if (damage === 'host') {
         await rm(path.join(omp, 'session-pool.mjs'));
@@ -1209,6 +1227,8 @@ describe('packaged checker CLI', () => {
   for (const damage of [
     'host',
     'helper',
+    'bridge-updater',
+    'bridge-state',
     'startup',
     'cdp',
     'recovery',

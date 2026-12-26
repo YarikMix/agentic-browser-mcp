@@ -583,7 +583,7 @@ describe('TabSwitchBridge', () => {
     });
   });
 
-  it('keeps a committed filtered control and independent sessions isolated with the real Connection and TargetManager', async () => {
+  it('keeps control isolated with extensions enabled and the real Connection and TargetManager', async () => {
     const f = bridgeFixture();
     const commands: Array<{method: string; sessionId?: string}> = [];
     const info = (targetId: string, type: string, url = '') => ({
@@ -601,7 +601,7 @@ describe('TabSwitchBridge', () => {
       `${origin}/control.html`,
     );
     const neighborInfo = info('neighbor', 'other', 'https://neighbor.test/');
-    const filter = BrowserManager.makeTargetFilter();
+    const filter = BrowserManager.makeTargetFilter(true);
     assert.equal(filter({url: () => controlInfo.url}), false);
     const emit = (message: object) =>
       transport.onmessage?.(JSON.stringify(message));

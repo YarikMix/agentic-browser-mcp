@@ -46,6 +46,7 @@ for_agents_test_module("root_tests") {
     "McpResponse.test.ts",
     "McpServer.test.ts",
     "McpWorker.test.ts",
+    "TabBridgeUpdate.test.ts",
     "TabDiagnostics.test.ts",
     "TabPairs.test.ts",
     "TabSwitchBridge.test.ts",
@@ -77,6 +78,7 @@ for_agents_test_module("root_tests") {
     "../scripts/eval-prompt.d.mts",
     "../scripts/lint-fork.d.mts",
     "../src/agentChrome/startup.d.mts",
+    "../src/agentChrome/bridge-state.d.mts",
     "../src/ownership/session-state.d.mts",
   ]
   public_deps = [

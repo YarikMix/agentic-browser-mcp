@@ -11,6 +11,7 @@ import path from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {isDeepStrictEqual} from 'node:util';
 
+import {isNativeAgentChrome} from './agentChrome/startup.mjs';
 import {readBrowserTargetSnapshot} from './BrowserTargetSnapshot.js';
 import type {UncaughtError} from './collectors/PageCollector.js';
 import {ServiceWorkerCollector} from './collectors/ServiceWorkerCollector.js';
@@ -53,6 +54,11 @@ import type {
   HeapQueryOptions,
 } from './processors/HeapSnapshotManager.js';
 import type {TraceResult} from './processors/PerformanceTrace.js';
+import {
+  acquireTabBridgeLease,
+  assertInstalledTabBridgeReady,
+  syncConnectedTabBridge,
+} from './TabBridgeUpdate.js';
 import type {TabOwnershipContext} from './TabOwnershipContext.js';
 import {TabPairs} from './TabPairs.js';
 import {TabSwitchBridge} from './TabSwitchBridge.js';
@@ -787,6 +793,39 @@ export class McpContext implements Context, BrowserlessContext {
         return this.#tabPairs;
       }
       this.#tabPairs = new TabPairs({
+        acquireLease: acquireTabBridgeLease,
+        assertNoPending: async (signal, lease) => {
+          if (
+            isNativeAgentChrome({
+              platform: os.platform(),
+              marker: process.env['CHROME_DEVTOOLS_MCP_NATIVE_TRANSPORT'],
+              ...this.#config.resolved,
+            })
+          ) {
+            await assertInstalledTabBridgeReady(signal, lease);
+          }
+        },
+        beforeOpen: async (signal, lease) => {
+          if (
+            !isNativeAgentChrome({
+              platform: os.platform(),
+              marker: process.env['CHROME_DEVTOOLS_MCP_NATIVE_TRANSPORT'],
+              ...this.#config.resolved,
+            })
+          ) {
+            return;
+          }
+          const result = await syncConnectedTabBridge(browser, signal, lease);
+          if (
+            result.status === 'installed' ||
+            result.status === 'updated' ||
+            result.status === 'verified' ||
+            result.code === 'not-opted-in'
+          ) {
+            return;
+          }
+          throw new Error(`Tab bridge update ${result.status}: ${result.code}`);
+        },
         assertEligible: signal => this.#assertTabPairBrowser(browser, signal),
         browser,
         ownership: this.#options.tabOwnership,
