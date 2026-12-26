@@ -21,7 +21,6 @@ import {
   agentFixture,
   callContext,
   fixture,
-  fixtureDirectory,
   native,
   sdk,
   startHost,
@@ -2392,15 +2391,18 @@ test('real SDK Eval runs a single-cell installed import through tool and namespa
   });
   const home = process.env.HOME;
   assert.ok(home);
-  const scenarioHome = await fixtureDirectory('scenario-home-');
-  process.env.HOME = scenarioHome;
-  const installed = path.join(
-    scenarioHome,
-    '.local/share/agentic-browser-omp/current/omp',
-  );
+  // Runner уже изолировал HOME до загрузки SDK и подготовки его cache
+  const installRoot = path.join(home, '.local/share/agentic-browser-omp');
+  const installed = path.join(installRoot, 'current/omp');
+  let installRootCreated = false;
   try {
+    await mkdir(path.dirname(installRoot), {recursive: true});
+    await mkdir(installRoot, {mode: 0o700});
+    installRootCreated = true;
     await mkdir(installed, {recursive: true});
-    await writeFile(path.join(installed, 'scenario.mjs'), stamped);
+    await writeFile(path.join(installed, 'scenario.mjs'), stamped, {
+      flag: 'wx',
+    });
     for (const namespace of [false, true]) {
       for (const fail of [false, true]) {
         await f.control({scenario: {fail, spoofConsole: true}});
@@ -2440,7 +2442,9 @@ test('real SDK Eval runs a single-cell installed import through tool and namespa
           assert.ok(evaluate);
           const before = (await f.trace()).length;
           const code = `
+            // Проверяем runtime import установленного модуля в настоящем Eval
             const os = await import('node:os');
+            if (os.homedir() !== ${JSON.stringify(home)}) throw new Error('Eval escaped isolated HOME');
             const {runScenario} = await import(os.homedir() + '/.local/share/agentic-browser-omp/current/omp/scenario.mjs');
             const result = await runScenario(${namespace ? 'chrome_devtools' : 'tool'}, {
               url: 'https://example.test/settings',
@@ -2500,8 +2504,9 @@ test('real SDK Eval runs a single-cell installed import through tool and namespa
       await host.close();
       await f.close();
     } finally {
-      process.env.HOME = home;
-      await rm(scenarioHome, {recursive: true, force: true});
+      if (installRootCreated) {
+        await rm(installRoot, {recursive: true, force: true});
+      }
     }
   }
 });

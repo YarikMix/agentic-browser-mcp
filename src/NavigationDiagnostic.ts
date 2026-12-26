@@ -52,7 +52,55 @@ export type NavigationReason =
   | 'cleanup-failed'
   | 'unknown';
 
-const netErrors = {
+export type NavigationNetError =
+  | 'net::ERR_NAME_NOT_RESOLVED'
+  | 'net::ERR_NAME_RESOLUTION_FAILED'
+  | 'net::ERR_DNS_TIMED_OUT'
+  | 'net::ERR_DNS_SERVER_FAILED'
+  | 'net::ERR_DNS_MALFORMED_RESPONSE'
+  | 'net::ERR_DNS_SECURE_RESOLVER_HOSTNAME_RESOLUTION_FAILED'
+  | 'net::ERR_PROXY_CONNECTION_FAILED'
+  | 'net::ERR_TUNNEL_CONNECTION_FAILED'
+  | 'net::ERR_NO_SUPPORTED_PROXIES'
+  | 'net::ERR_PROXY_AUTH_REQUESTED'
+  | 'net::ERR_PROXY_AUTH_UNSUPPORTED'
+  | 'net::ERR_SOCKS_CONNECTION_FAILED'
+  | 'net::ERR_SOCKS_CONNECTION_HOST_UNREACHABLE'
+  | 'net::ERR_SSL_PROTOCOL_ERROR'
+  | 'net::ERR_SSL_VERSION_OR_CIPHER_MISMATCH'
+  | 'net::ERR_SSL_CLIENT_AUTH_CERT_NEEDED'
+  | 'net::ERR_SSL_PINNED_KEY_NOT_IN_CERT_CHAIN'
+  | 'net::ERR_CERT_COMMON_NAME_INVALID'
+  | 'net::ERR_CERT_DATE_INVALID'
+  | 'net::ERR_CERT_AUTHORITY_INVALID'
+  | 'net::ERR_CERT_CONTAINS_ERRORS'
+  | 'net::ERR_CERT_NO_REVOCATION_MECHANISM'
+  | 'net::ERR_CERT_UNABLE_TO_CHECK_REVOCATION'
+  | 'net::ERR_CERT_REVOKED'
+  | 'net::ERR_CERT_INVALID'
+  | 'net::ERR_CERT_WEAK_SIGNATURE_ALGORITHM'
+  | 'net::ERR_CERT_NON_UNIQUE_NAME'
+  | 'net::ERR_CERT_WEAK_KEY'
+  | 'net::ERR_CERT_NAME_CONSTRAINT_VIOLATION'
+  | 'net::ERR_CERT_VALIDITY_TOO_LONG'
+  | 'net::ERR_CERTIFICATE_TRANSPARENCY_REQUIRED'
+  | 'net::ERR_CONNECTION_CLOSED'
+  | 'net::ERR_CONNECTION_RESET'
+  | 'net::ERR_CONNECTION_REFUSED'
+  | 'net::ERR_CONNECTION_ABORTED'
+  | 'net::ERR_CONNECTION_FAILED'
+  | 'net::ERR_CONNECTION_TIMED_OUT'
+  | 'net::ERR_INTERNET_DISCONNECTED'
+  | 'net::ERR_ADDRESS_UNREACHABLE'
+  | 'net::ERR_NETWORK_CHANGED'
+  | 'net::ERR_NETWORK_ACCESS_DENIED'
+  | 'net::ERR_TIMED_OUT'
+  | 'net::ERR_BLOCKED_BY_CLIENT'
+  | 'net::ERR_BLOCKED_BY_ADMINISTRATOR'
+  | 'net::ERR_BLOCKED_BY_RESPONSE'
+  | 'net::ERR_ABORTED';
+
+const netErrors: Record<NavigationNetError, NavigationReason> = {
   'net::ERR_NAME_NOT_RESOLVED': 'dns',
   'net::ERR_NAME_RESOLUTION_FAILED': 'dns',
   'net::ERR_DNS_TIMED_OUT': 'dns',
@@ -99,8 +147,7 @@ const netErrors = {
   'net::ERR_BLOCKED_BY_ADMINISTRATOR': 'blocked',
   'net::ERR_BLOCKED_BY_RESPONSE': 'blocked',
   'net::ERR_ABORTED': 'aborted',
-} satisfies Record<string, NavigationReason>;
-export type NavigationNetError = keyof typeof netErrors;
+};
 
 function isNetError(value: string): value is NavigationNetError {
   return Object.hasOwn(netErrors, value);
