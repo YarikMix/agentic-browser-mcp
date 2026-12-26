@@ -517,6 +517,8 @@ export const navigatePage: PageToolFactory = definePageTool(
         let initScriptId: string | undefined;
         let cleanupFailed = false;
         let includePages = false;
+        let successLine: string | undefined;
+        let dialogLine: string | undefined;
         try {
           if (!request.params.type && !request.params.url) {
             throw new Error('Either URL or a type is required.');
@@ -551,7 +553,6 @@ export const navigatePage: PageToolFactory = definePageTool(
           }
           includePages = true;
           const action = request.params.handleBeforeUnload ?? 'accept';
-          let successLine: string | undefined;
           const result = await page.waitForEventsAfterAction(
             async () => {
               try {
@@ -607,18 +608,9 @@ export const navigatePage: PageToolFactory = definePageTool(
               handleDialog: {beforeunload: action},
             },
           );
-          if (
-            !navigationFailure &&
-            !observation.navigationFailed &&
-            successLine
-          ) {
-            response.appendResponseLine(successLine);
-          }
           if (result.dialogHandled) {
             observation.dialog(action);
-            response.appendResponseLine(
-              `${action === 'dismiss' ? 'Dismissed' : 'Accepted'} a beforeunload dialog.`,
-            );
+            dialogLine = `${action === 'dismiss' ? 'Dismissed' : 'Accepted'} a beforeunload dialog.`;
             page.clearDialog();
           }
           if (navigationFailure) {
@@ -646,6 +638,12 @@ export const navigatePage: PageToolFactory = definePageTool(
           response.setNavigationDiagnostic(
             observation.finish({error: failure, cleanupFailed}),
           );
+          if (!failure && !observation.navigationFailed && successLine) {
+            response.appendResponseLine(successLine);
+          }
+          if (dialogLine) {
+            response.appendResponseLine(dialogLine);
+          }
         }
       },
     };

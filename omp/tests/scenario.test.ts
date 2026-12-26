@@ -703,6 +703,36 @@ test('navigation typed catalogs and bounded late deltas survive independently', 
   }
 });
 
+test('terminal unknown late failures require explicit bounded failure evidence without weakening complete filtering', () => {
+  const expected = {
+    ...navigationTimeout,
+    late: {state: 'complete', failed: true, elapsedMs: 20},
+  };
+  assert.deepEqual(
+    selectNavigationDiagnostic(expected, 'new_page', true),
+    expected,
+  );
+  for (const invalid of [
+    {...expected, late: {state: 'complete', elapsedMs: 20}},
+    {...expected, late: {state: 'complete', failed: false, elapsedMs: 20}},
+    {...expected, late: {state: 'updated', failed: true, elapsedMs: 20}},
+    {...expected, late: {state: 'pending', failed: true}},
+    {...expected, late: {state: 'complete', failed: true}},
+    {...expected, late: {...expected.late, loaded: true}},
+    {...expected, loaded: true, stage: 'post-action'},
+    {...expected, attempted: false},
+    {...expected, requests: 0},
+    {...expected, requests: undefined},
+    {...expected, late: {...expected.late, netError: 'net::ERR_FAILED'}},
+  ]) {
+    assert.equal(
+      selectNavigationDiagnostic(invalid, 'new_page', true),
+      undefined,
+    );
+  }
+  assert.equal(selectNavigationDiagnostic(expected, 'new_page'), undefined);
+});
+
 function secretFree(report: object) {
   assert.doesNotMatch(
     JSON.stringify(report, (key, value) =>

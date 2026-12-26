@@ -561,6 +561,7 @@ const navigationSequences = {
 const navigationLate = navigationRecord(
   {state: navigationChoice('pending', 'updated', 'complete')},
   {
+    failed: navigationTrue,
     ...navigationFacts,
     ...navigationSequences,
     elapsedMs: navigationTime,
@@ -756,7 +757,18 @@ export function selectNavigationDiagnostic(
     )
       return;
     if (
+      late.failed &&
+      (late.state !== 'complete' ||
+        report.attempted !== true ||
+        !(report.requests > 0) ||
+        late.elapsedMs === undefined ||
+        report.loaded ||
+        late.loaded)
+    )
+      return;
+    if (
       late.state === 'complete' &&
+      !late.failed &&
       !late.netError &&
       !late.loaded &&
       late.canceled === undefined

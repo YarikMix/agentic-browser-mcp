@@ -126,7 +126,7 @@ function fixture() {
           sendStart: 20,
           sendEnd: 20,
           receiveHeadersStart: 30,
-          receiveHeadersEnd: 31,
+          receiveHeadersEnd: 1000,
         },
       },
     });
@@ -281,6 +281,88 @@ describe('NavigationDiagnostic', () => {
       f.observation.dispose();
       clock.restore();
     }
+  });
+
+  for (const closed of [false, true]) {
+    it(`publishes success only after initScript cleanup and preserves beforeunload order (closed=${closed})`, async () => {
+      const f = fixture();
+      const page = createMockMcpPage({id: 7, pptrPage: f.page});
+      const context = createMockMcpContext({selectedPage: page});
+      const response = new McpResponse(createMockServerConfig());
+      const append = sinon.spy(response, 'appendResponseLine');
+      const cleanupStarted = Promise.withResolvers<void>();
+      const cleanup = Promise.withResolvers<void>();
+      page.beginNavigation.returns(f.observation);
+      f.page.evaluateOnNewDocument.resolves({identifier: 'fixture-script'});
+      page.waitForEventsAfterAction.callsFake(async action => {
+        await action(new AbortController().signal);
+        return {dialogHandled: true};
+      });
+      f.page.removeScriptToEvaluateOnNewDocument.callsFake(async () => {
+        cleanupStarted.resolve();
+        await cleanup.promise;
+      });
+      const navigation = navigatePage(createMockParsedArguments()).handler(
+        {
+          params: {type: 'reload', initScript: 'void 0'},
+          page,
+        },
+        response,
+        context,
+      );
+      try {
+        await cleanupStarted.promise;
+        sinon.assert.notCalled(append);
+        if (closed) {
+          f.page.emit('close', undefined);
+        }
+        cleanup.resolve();
+        await navigation;
+        assert.equal(response.error, undefined);
+        if (closed) {
+          assert.equal(response.navigationDiagnostic?.outcome, 'failed');
+          assert.equal(response.navigationDiagnostic?.reason, 'closed');
+          sinon.assert.calledOnceWithExactly(
+            append,
+            'Accepted a beforeunload dialog.',
+          );
+        } else {
+          assert.equal(response.navigationDiagnostic, undefined);
+          sinon.assert.calledWithExactly(
+            append.firstCall,
+            'Successfully reloaded the page.',
+          );
+          sinon.assert.calledWithExactly(
+            append.secondCall,
+            'Accepted a beforeunload dialog.',
+          );
+        }
+        sinon.assert.calledOnceWithExactly(
+          f.page.removeScriptToEvaluateOnNewDocument,
+          'fixture-script',
+        );
+      } finally {
+        cleanup.resolve();
+        await navigation;
+        f.observation.dispose();
+      }
+    });
+  }
+
+  it('measures download after header completion, not after the first byte', () => {
+    const f = fixture();
+    f.observation.dispatch();
+    f.start();
+    f.request();
+    f.response(503);
+    f.session.emit('Network.loadingFinished', {
+      requestId: 'request',
+      timestamp: 2.5,
+      encodedDataLength: 0,
+    });
+    const d = f.observation.finish({});
+    assert.equal(d?.timing?.ttfbMs, 30);
+    assert.equal(d?.timing?.downloadMs, 500);
   });
 
   it('does not publish or discard an initial failure while cleanup is still pending', () => {
@@ -480,7 +562,7 @@ describe('NavigationDiagnostic', () => {
       assert.equal(d?.timing?.proxyMs, undefined);
       assert.equal(d?.timing?.dnsMs, reused ? undefined : 5);
       assert.equal(d?.timing?.sendMs, 0);
-      assert.equal(d?.timing?.ttfbMs, 31);
+      assert.equal(d?.timing?.ttfbMs, 30);
       assert.doesNotMatch(
         JSON.stringify(d),
         /fixture-header-marker|https:|requestTime/,

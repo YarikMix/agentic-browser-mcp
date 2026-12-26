@@ -6,7 +6,7 @@
 
 import {spyOn, test} from 'bun:test';
 import assert from 'node:assert/strict';
-import {once} from 'node:events';
+import {EventEmitter, once} from 'node:events';
 import {chmod, readFile, rm, writeFile} from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
@@ -315,6 +315,96 @@ for (const structured of [false, true]) {
         );
       }
     } finally {
+      await pool.close();
+      await f.close();
+    }
+  });
+
+  test(`real observer terminal unknown failure survives native mine-list structured=${structured}`, async () => {
+    const f = await fixture();
+    const pool = await f.pool({
+      ...f.config,
+      args: [...f.config.args, `--experimentalStructuredContent=${structured}`],
+    });
+    const runtime = sourceResponseRuntime();
+    const session = new EventEmitter();
+    const page = Object.assign(new EventEmitter(), {url: () => 'about:blank'});
+    const observation = new runtime.NavigationObservation(
+      {
+        operation: 'navigate_page',
+        mode: 'url',
+        ownershipRevision: 'fixture-revision',
+      },
+      {
+        page,
+        session,
+        frameId: 'main',
+        loaderId: 'old',
+        disconnectedEvent: 'disconnected',
+      },
+    );
+    try {
+      await pool.execute(
+        'host-root',
+        'list_pages',
+        {ownership: 'mine'},
+        callContext(),
+      );
+      observation.dispatch();
+      session.emit('Page.frameStartedNavigating', {
+        frameId: 'main',
+        loaderId: 'loader',
+      });
+      session.emit('Network.requestWillBeSent', {
+        requestId: 'request',
+        loaderId: 'loader',
+        frameId: 'main',
+        type: 'Document',
+      });
+      const cause = new Error('Original timeout');
+      cause.name = 'TimeoutError';
+      const initial = observation.finish({error: {cause}});
+      session.emit('Network.loadingFailed', {
+        requestId: 'request',
+        type: 'Document',
+        errorText: 'net::ERR_FAILED',
+      });
+      const expected = observation.readLate('fixture-revision');
+      assert.equal(expected.late.state, 'complete');
+      assert.equal(expected.late.failed, true);
+      assert.equal(expected.late.netError, undefined);
+      assert.equal(expected.late.canceled, undefined);
+      assert.equal(initial.reason, 'load-timeout');
+      assert.equal(initial.late, undefined);
+      await f.control({
+        responseTool: 'list_pages',
+        response: {
+          content: [{type: 'text', text: 'Pages'}],
+          structuredContent: {
+            pages: [
+              {
+                id: 1,
+                targetId: 'target-A',
+                ...(structured ? {ownership: {state: 'self'}} : {}),
+                navigationDiagnostic: expected,
+              },
+            ],
+          },
+        },
+      });
+      const result = await pool.execute(
+        'host-root',
+        'list_pages',
+        {ownership: 'mine'},
+        callContext(),
+      );
+      assert.deepEqual(
+        result.details.structuredContent.pages[0].navigationDiagnostic,
+        expected,
+      );
+      assert.doesNotMatch(text(result), /net::ERR_FAILED/);
+    } finally {
+      observation.dispose();
       await pool.close();
       await f.close();
     }

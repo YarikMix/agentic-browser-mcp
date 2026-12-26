@@ -1135,31 +1135,33 @@ export class McpContext implements Context, BrowserlessContext {
   async getLateNavigationDiagnostic(
     pageId: number,
   ): Promise<NavigationDiagnostic | undefined> {
-    const page = this.getPageById(pageId);
-    const browser = this.browser;
+    let page: McpPage | undefined;
     try {
+      page = this.getPageById(pageId);
+      const browser = this.browser;
+      const currentPage = page;
       return await this.#options.tabOwnership.withOwnedTab(
-        page.targetId,
+        currentPage.targetId,
         async () => {
           const revision =
             await this.#options.tabOwnership.getOwnedRevisionLocked(
-              page.targetId,
+              currentPage.targetId,
             );
           if (
             this.#disposed ||
             this.#browser !== browser ||
             !browser.connected ||
-            this.getPageById(pageId) !== page ||
-            page.isClosed()
+            this.getPageById(pageId) !== currentPage ||
+            currentPage.isClosed()
           ) {
-            page.invalidateNavigationDiagnostic();
+            currentPage.invalidateNavigationDiagnostic();
             return undefined;
           }
-          return page.readNavigationDiagnostic(revision);
+          return currentPage.readNavigationDiagnostic(revision);
         },
       );
     } catch {
-      page.invalidateNavigationDiagnostic();
+      page?.invalidateNavigationDiagnostic();
       return undefined;
     }
   }

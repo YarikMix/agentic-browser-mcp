@@ -21,6 +21,7 @@ import type {ServerConfig} from '../src/config/ServerConfig.js';
 import {NetworkFormatter} from '../src/formatters/NetworkFormatter.js';
 import {McpContext} from '../src/McpContext.js';
 import {McpPage} from '../src/McpPage.js';
+import {McpResponse} from '../src/McpResponse.js';
 import type {NetworkOverrideInput} from '../src/network/NetworkOverrideRule.js';
 import {NetworkOverrides} from '../src/network/NetworkOverrides.js';
 import {FileLocks} from '../src/ownership/FileLocks.js';
@@ -441,6 +442,30 @@ describe('McpContext network override lifecycle', () => {
     });
     return {context, browser, pptrPage, target, init};
   }
+
+  it('keeps a mine-list usable when targetdestroyed occurs during getTargetInfos before late diagnostics', async () => {
+    const {context, browser, target} = await setup();
+    const page = await context.newPage();
+    const response = new McpResponse(createMockServerConfig());
+    response.setIncludePages(true);
+    response.setPagesOwnershipFilter('mine');
+    response.setIncludeLateNavigationDiagnostics();
+    sinon.stub(context, 'getTargetInfos').callsFake(async () => {
+      browser.emit('targetdestroyed', target);
+      assert.throws(() => context.getPageById(page.id), /No page found/);
+      return new Map();
+    });
+    try {
+      const result = await response.handle(context);
+      assert.notEqual(result.isError, true);
+      assert.ok(result.structuredContent);
+      const pages = Reflect.get(result.structuredContent, 'pages');
+      assert.equal(pages[0].id, page.id);
+      assert.equal(pages[0].navigationDiagnostic, undefined);
+    } finally {
+      context.dispose();
+    }
+  });
 
   it('restores overrides after initialization disconnects and fails', async () => {
     const firstBrowser = createMockPuppeteerBrowser();

@@ -224,6 +224,7 @@ export interface NavigationDiagnostic extends Facts {
   truncated?: boolean;
   late?: Facts & {
     state: 'pending' | 'updated' | 'complete';
+    failed?: true;
     elapsedMs?: number;
     events?: Event[];
     requests?: number;
@@ -688,7 +689,7 @@ export class NavigationObservation {
     }
     duration('sendMs', timing.sendStart, timing.sendEnd);
     duration('waitMs', timing.sendEnd, timing.receiveHeadersStart);
-    duration('ttfbMs', 0, timing.receiveHeadersEnd);
+    duration('ttfbMs', 0, timing.receiveHeadersStart);
     return result;
   }
   #failure = (event: Protocol.Network.LoadingFailedEvent): void => {
@@ -1078,6 +1079,9 @@ export class NavigationObservation {
     }
     if (this.#terminal) {
       late.state = 'complete';
+      if (this.#networkReason) {
+        late.failed = true;
+      }
     }
     if (late.state !== 'pending') {
       late.elapsedMs = this.#elapsed();
