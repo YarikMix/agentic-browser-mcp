@@ -22,6 +22,7 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 import sinon from 'sinon';
 
 import {ReleaseStore} from '../../marketplace/lib/release-store.mjs';
+import {InstalledTabBridgeState} from '../../src/agentChrome/bridge-state.mjs';
 import {acquireUpdateLock} from '../../marketplace/lib/transaction.mjs';
 import {installation} from '../../tests/marketplace/installations.ts';
 import {catalogKey, publicTools, readCatalog} from '../catalog.mjs';
@@ -95,6 +96,228 @@ async function startupModules(plugin: string) {
     );
   }
 }
+
+async function tabBridgeStateFixture() {
+  const f = await installation('release', sourceReleaseVersion);
+  await fs.cp(
+    path.join(workspace, 'plugins/chrome-devtools/tab-switch-extension'),
+    path.join(f.plugin, 'tab-switch-extension'),
+    {recursive: true},
+  );
+  const store = new ReleaseStore(f.state);
+  await store.ensureState();
+  const release = await store.publish(await store.stage(f.plugin));
+  await store.activate(release, null);
+  await store.ensureLauncher();
+  await fs.writeFile(
+    path.join(f.state, 'omp-browser.json'),
+    JSON.stringify({
+      format: 'omp-agent-browser-profile',
+      version: 1,
+      args: [
+        '--browserUrl=http://127.0.0.1:9333',
+        '--pageIdRouting',
+        '--categoryExtensions=true',
+      ],
+      env: {},
+    }),
+    {mode: 0o600},
+  );
+  const bridge = new InstalledTabBridgeState(
+    await fs.realpath(f.state),
+    release.directory,
+    {
+      buildKind: 'release',
+      pluginVersion: release.pluginVersion,
+      sourceCommit: release.sourceCommit,
+    },
+  );
+  return {
+    ...f,
+    store,
+    release,
+    bridge,
+    async cleanup() {
+      const bridgeRoot = path.join(f.state, 'tab-switch');
+      try {
+        for (const name of await fs.readdir(bridgeRoot)) {
+          const file = path.join(bridgeRoot, name);
+          const info = await fs.lstat(file);
+          if (info.isDirectory() && !info.isSymbolicLink()) {
+            await fs.chmod(file, 0o700);
+          }
+        }
+      } catch (error) {
+        if (!(
+          error instanceof Error &&
+          'code' in error &&
+          error.code === 'ENOENT'
+        )) {
+          throw error;
+        }
+      }
+      await f.cleanup();
+    },
+  };
+}
+
+test('managed tab bridge prepares immutable bytes bound to release and profile under update.lock', async () => {
+  const f = await tabBridgeStateFixture();
+  try {
+    assert.equal(await f.bridge.enabled(), false);
+    await assert.rejects(f.bridge.prepare());
+    const lock = await acquireUpdateLock(f.state);
+    try {
+      await f.bridge.prepare();
+    } finally {
+      await lock.release();
+    }
+    assert.equal(await f.bridge.enabled(), true);
+    const copy = await f.bridge.resolve();
+    assert.match(path.basename(copy), /^[a-f0-9]{64}$/);
+    assert.equal(
+      path.dirname(copy),
+      path.join(await fs.realpath(f.state), 'tab-switch'),
+    );
+    assert.equal((await fs.stat(copy)).mode & 0o777, 0o500);
+    await f.store.readCurrent();
+    await f.bridge.fence();
+    const restarted = new InstalledTabBridgeState(
+      await fs.realpath(f.state),
+      f.release.directory,
+      {
+        buildKind: 'release',
+        pluginVersion: f.release.pluginVersion,
+        sourceCommit: f.release.sourceCommit,
+      },
+    );
+    assert.equal(await restarted.pending(), true);
+    await restarted.complete();
+    assert.equal(await restarted.pending(), false);
+    await fs.writeFile(path.join(f.state, 'omp-browser.json'), '{}', {
+      mode: 0o600,
+    });
+    await assert.rejects(restarted.assertCurrent());
+  } finally {
+    await f.cleanup();
+  }
+});
+
+for (const alteration of [
+  'payload bytes',
+  'payload symlink',
+  'payload hardlink',
+  'unsafe permissions',
+  'current actor',
+]) {
+  test(`managed tab bridge rejects ${alteration} before returning a loadable path`, async () => {
+    const f = await tabBridgeStateFixture();
+    try {
+      const lock = await acquireUpdateLock(f.state);
+      try {
+        await f.bridge.prepare();
+      } finally {
+        await lock.release();
+      }
+      const copy = await f.bridge.resolve();
+      const asset = path.join(copy, 'control.js');
+      if (alteration === 'payload bytes') {
+        await fs.chmod(asset, 0o600);
+        await fs.writeFile(asset, 'tampered');
+        await fs.chmod(asset, 0o400);
+      }
+      if (alteration === 'unsafe permissions') {
+        await fs.chmod(asset, 0o644);
+      }
+      if (
+        alteration === 'payload symlink' ||
+        alteration === 'payload hardlink'
+      ) {
+        await fs.chmod(copy, 0o700);
+        await fs.unlink(asset);
+        const source = path.join(f.plugin, 'tab-switch-extension/control.js');
+        if (alteration === 'payload symlink') {
+          await fs.symlink(source, asset);
+        } else {
+          await fs.link(source, asset);
+        }
+        await fs.chmod(copy, 0o500);
+      }
+      if (alteration === 'current actor') {
+        await fs.unlink(path.join(f.state, 'current'));
+      }
+      await assert.rejects(f.bridge.resolve());
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+
+for (const {command, legacy} of [
+  {command: 'chrome-devtools-mcp', legacy: true},
+  {command: 'chrome-devtools-mcp tab-bridge-lease-v1', legacy: false},
+]) {
+  test(`tab bridge recognizes process cooperation: ${command}`, async () => {
+    const f = await tabBridgeStateFixture();
+    const processes = sinon
+      .stub(childProcess, 'execFile')
+      .yields(null, `${process.pid} node fixture\n999999 ${command}\n`, '');
+    try {
+      assert.equal(await f.bridge.legacyProcesses(), legacy);
+    } finally {
+      processes.restore();
+      await f.cleanup();
+    }
+  });
+}
+
+test('native lease title is observable in the real platform ps of only an owned fixture child', async () => {
+  const child = childProcess.spawn(
+    'node',
+    [
+      '-e',
+      "process.title = 'chrome-devtools-mcp tab-bridge-lease-v1'; process.on('message', () => {}); process.send('ready');",
+    ],
+    {stdio: ['ignore', 'ignore', 'ignore', 'ipc']},
+  );
+  const closed = Promise.withResolvers<void>();
+  const ready = Promise.withResolvers<void>();
+  child.once('close', () => {
+    closed.resolve();
+    ready.reject(new Error('Owned child closed before readiness'));
+  });
+  child.once('error', ready.reject);
+  child.once('message', () => ready.resolve());
+  try {
+    await ready.promise;
+    const snapshot = Promise.withResolvers<string>();
+    childProcess.execFile(
+      process.platform === 'darwin' ? '/bin/ps' : '/usr/bin/ps',
+      [
+        '-ww',
+        '-p',
+        String(child.pid),
+        '-o',
+        process.platform === 'darwin' ? 'command=' : 'args=',
+      ],
+      {encoding: 'utf8', timeout: 2000},
+      (error, stdout, stderr) => {
+        if (error || stderr) {
+          snapshot.reject(new Error('Owned process snapshot failed'));
+        } else {
+          snapshot.resolve(stdout.trim());
+        }
+      },
+    );
+    assert.equal(
+      await snapshot.promise,
+      'chrome-devtools-mcp tab-bridge-lease-v1',
+    );
+  } finally {
+    child.kill('SIGTERM');
+    await closed.promise;
+  }
+});
 
 async function installerFixture(
   timeout?: number,

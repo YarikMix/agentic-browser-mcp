@@ -8,7 +8,7 @@ import {DoctorSystem} from '../../../src/agentChrome/system.mjs';
 
 import {agentSystem, listenerOutput, deferredService, httpService} from './fixtures.mjs';
 
-const {ensureAgentChrome, isNativeAgentChrome} = startup;
+const {ensureAgentChrome, isNativeAgentChrome, probeAgentChrome} = startup;
 
 const wsPath = '/devtools/browser/12345678-1234-4123-8123-123456789abc';
 const result = (stdout = '', code = 0) => ({stdout, code, failed: false, timedOut: false});
@@ -64,6 +64,25 @@ async function startupFixture(t, options = {}) {
   const run = overrides => ensureAgentChrome({system, locks, files, deadline: performance.now() + 800, readinessMs: 150, pollMs: 5, probeOptions: {browserUrl: service.browserUrl}, ...overrides});
   return {run, system, commands, locks, files, service, get acquired() {return acquired;}, kicks: () => commands.filter(([, args]) => args[0] === 'kickstart'), start: async () => {ready = true; await service.start();}};
 }
+
+test('passive bridge probe proves a closed port without launch or locks', async t => {
+  const f = await startupFixture(t);
+  assert.deepEqual(await probeAgentChrome({system: f.system, probeOptions: {browserUrl: f.service.browserUrl}}), {status: 'closed'});
+  assert.equal(f.kicks().length, 0);
+  assert.equal(f.acquired, 0);
+});
+
+test('passive bridge probe refuses foreign listeners and never schedules recovery', async t => {
+  const f = await startupFixture(t, {ready: true, foreign: true});
+  assert.deepEqual(await probeAgentChrome({system: f.system, probeOptions: {browserUrl: f.service.browserUrl}}), {status: 'blocked'});
+  assert.equal(f.kicks().length, 0);
+});
+
+test('passive bridge probe returns only the verified browser generation', async t => {
+  const f = await startupFixture(t, {ready: true});
+  assert.deepEqual(await probeAgentChrome({system: f.system, probeOptions: {browserUrl: f.service.browserUrl}}), {status: 'ready', endpoint: f.service.browserUrl.replace('http:', 'ws:') + wsPath});
+  assert.equal(f.kicks().length, 0);
+});
 
 test('native route is exact and excludes Doctor, probe, ws and other endpoints', () => {
   const options = {platform: 'darwin', marker: 'omp-stdio', browserUrl: 'http://127.0.0.1:9333'};

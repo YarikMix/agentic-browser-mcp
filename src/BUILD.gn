@@ -5,7 +5,10 @@
 import("../for_agents.gni")
 
 for_agents_module("core") {
-  public_inputs = [ "agentChrome/startup.d.mts" ]
+  public_inputs = [
+    "agentChrome/startup.d.mts",
+    "agentChrome/bridge-state.d.mts",
+  ]
   public_deps = [ "..:agent_chrome_startup" ]
 
   sources = [
@@ -13,6 +16,7 @@ for_agents_module("core") {
     "BrowserTargetSnapshot.ts",
     "LogpointManager.ts",
     "McpWorker.ts",
+    "TabBridgeUpdate.ts",
     "TabDiagnostics.ts",
     "TabOwnershipContext.ts",
     "TabSwitchBridge.ts",

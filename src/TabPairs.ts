@@ -5,6 +5,7 @@
 import {readBrowserTargetSnapshot} from './BrowserTargetSnapshot.js';
 import type {ReadonlyServerConfig} from './config/ServerConfig.js';
 import type {McpPage} from './McpPage.js';
+import type {FileLease} from './ownership/FileLocks.js';
 import {
   TabDiagnostics,
   markTabFailure,
@@ -63,6 +64,8 @@ interface Pair {
 type SwitchResult = TabSwitchReceipt | TabSwitchBridgeError;
 
 interface TabPairsOptions {
+  acquireLease(signal: AbortSignal): Promise<FileLease>;
+  beforeOpen(signal: AbortSignal): Promise<void>;
   browser: Browser;
   assertEligible(signal: AbortSignal): Promise<void>;
   ownership: TabOwnershipContext;
@@ -128,11 +131,15 @@ export class TabPairs {
     const abort = (): void => controller.abort(signal.reason);
     signal.addEventListener('abort', abort, {once: true});
     this.#operations.add(controller);
+    let lease: FileLease | undefined;
+    let failed = false;
     try {
       signal.throwIfAborted();
       if (this.#disposed) {
         throw new Error('Tab pair context is disposed');
       }
+      lease = await this.#options.acquireLease(controller.signal);
+      controller.signal.throwIfAborted();
       diagnostic.phase('eligibility');
       await this.#options.assertEligible(controller.signal);
       controller.signal.throwIfAborted();
@@ -140,6 +147,7 @@ export class TabPairs {
       diagnostic.phase('ownership');
       return await action(controller.signal);
     } catch (error) {
+      failed = true;
       const abortReason: unknown = controller.signal.reason ?? signal.reason;
       diagnostic.fail(
         error,
@@ -152,7 +160,26 @@ export class TabPairs {
       diagnostic.phase('release');
       signal.removeEventListener('abort', abort);
       this.#operations.delete(controller);
-      finished.resolve();
+      try {
+        await lease?.release();
+      } catch (error) {
+        diagnostic.cleanup(error, 'release');
+        this.#pairs.clear();
+        diagnostic.data.pair = 'invalidated';
+        if (!failed) {
+          throw new TabOperationError(
+            'Tab pair lease cleanup is uncertain; inspect surviving pages.',
+            {
+              cause: error,
+              survivingPageIds: [],
+              unresolvedMarkers: 0,
+              cleanupErrors: [error],
+            },
+          );
+        }
+      } finally {
+        finished.resolve();
+      }
     }
   }
 
@@ -524,8 +551,10 @@ export class TabPairs {
       this.#validateUrl(url);
     }
     diagnostic.passed('validation');
-    return await this.#run(signal, diagnostic, operationSignal =>
-      this.#options.ownership.withActiveSession(async () => {
+    return await this.#run(signal, diagnostic, async operationSignal => {
+      await this.#options.beforeOpen(operationSignal);
+      operationSignal.throwIfAborted();
+      return await this.#options.ownership.withActiveSession(async () => {
         diagnostic.owned('ownership', true);
         diagnostic.passed('ownership');
         const members: Member[] = [];
@@ -977,8 +1006,8 @@ export class TabPairs {
             this.#options.finishCreation(member.page);
           }
         }
-      }),
-    );
+      });
+    });
   }
 
   async switch(

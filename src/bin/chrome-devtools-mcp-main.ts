@@ -6,6 +6,7 @@ import '../utils/polyfill.js';
 
 import process from 'node:process';
 
+import {isNativeAgentChrome} from '../agentChrome/startup.mjs';
 import {BrowserManager} from '../BrowserManager.js';
 import {ConfigParser} from '../config/ConfigParser.js';
 import {mcpOptions} from '../config/mcp-options.js';
@@ -21,6 +22,17 @@ import {VERSION} from '../version.js';
 const configParser = new ConfigParser(VERSION);
 const serverConfig = configParser.parseConfig();
 const args = serverConfig.resolved;
+
+// Только этот runtime гарантирует общий lease для операций пары в агентском Chrome.
+if (
+  isNativeAgentChrome({
+    platform: process.platform,
+    marker: process.env['CHROME_DEVTOOLS_MCP_NATIVE_TRANSPORT'],
+    ...args,
+  })
+) {
+  process.title = 'chrome-devtools-mcp tab-bridge-lease-v1';
+}
 
 const logFile = args.logFile ? saveLogsToFile(args.logFile) : undefined;
 

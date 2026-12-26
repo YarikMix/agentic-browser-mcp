@@ -117,7 +117,12 @@ function pairFixture(options: Partial<ParsedArguments> = {}) {
   let selected = 0;
   const publish = sinon.spy();
   const assertEligible = sinon.stub().resolves();
+  const beforeOpen = sinon.stub().resolves();
+  const release = sinon.stub().resolves();
+  const acquireLease = sinon.stub().resolves({release});
   const pairs = new TabPairs({
+    acquireLease,
+    beforeOpen,
     browser,
     assertEligible,
     ownership,
@@ -145,6 +150,9 @@ function pairFixture(options: Partial<ParsedArguments> = {}) {
     pairs,
     bridge,
     assertEligible,
+    beforeOpen,
+    acquireLease,
+    release,
     ownership,
     native,
     browser,
@@ -163,6 +171,48 @@ function pairFixture(options: Partial<ParsedArguments> = {}) {
 }
 
 describe('TabPairs', () => {
+  it('finishes deferred bridge synchronization before any pair effects under the lease', async () => {
+    const f = pairFixture();
+    f.beforeOpen.rejects(new Error('Bridge update blocked'));
+    await assert.rejects(f.open(), /Bridge update blocked/);
+    sinon.assert.notCalled(f.ownership.withActiveSession);
+    sinon.assert.notCalled(f.bridge.withObservation);
+    sinon.assert.callOrder(f.acquireLease, f.beforeOpen, f.release);
+  });
+
+  it('invalidates the pair if lease cleanup fails after successful creation', async () => {
+    const f = pairFixture();
+    f.release.rejects(new Error('Lease cleanup failed'));
+    await assert.rejects(f.open(), error => {
+      assert.ok(error instanceof TabOperationError);
+      assert.equal(getTabDiagnostic(error)?.status, 'uncertain');
+      return true;
+    });
+    await assert.rejects(
+      f.pairs.switch(
+        {fromPageId: 101, pageId: 102},
+        new AbortController().signal,
+      ),
+    );
+    sinon.assert.notCalled(f.bridge.activate);
+    sinon.assert.calledOnce(f.bridge.createPair);
+  });
+
+  it('holds the common lease through bridge teardown and never updates during switch', async () => {
+    const f = pairFixture();
+    await f.open();
+    sinon.assert.callOrder(f.beforeOpen, f.bridge.withObservation, f.release);
+    f.release.resetHistory();
+    f.bridge.withObservation.resetHistory();
+    await f.pairs.switch(
+      {fromPageId: 101, pageId: 102},
+      new AbortController().signal,
+    );
+    sinon.assert.calledOnce(f.beforeOpen);
+    sinon.assert.calledTwice(f.acquireLease);
+    sinon.assert.callOrder(f.bridge.withObservation, f.release);
+  });
+
   it('reports the preserved reverse proof without dispatching a wrong-from activation', async () => {
     const f = pairFixture();
     await f.open();

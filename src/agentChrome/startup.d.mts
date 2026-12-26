@@ -27,6 +27,14 @@ export const agentChromeConnectionExplanations: Readonly<{
 }>;
 export function getAgentChromeDiagnostic(error: unknown): string | undefined;
 export function isNativeAgentChrome(options: NativeAgentChromeOptions): boolean;
+export type AgentChromeProbeResult =
+  {status: 'closed' | 'blocked'} | {status: 'ready'; endpoint: string};
+export function probeAgentChrome(options?: {
+  system?: object;
+  probeOptions?: {browserUrl?: string};
+  signal?: AbortSignal;
+}): Promise<AgentChromeProbeResult>;
+
 export function ensureAgentChrome(
   options: AgentChromeStartupOptions,
 ): Promise<string>;

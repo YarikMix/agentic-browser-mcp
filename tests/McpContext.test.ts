@@ -32,6 +32,7 @@ import {
   type TraceResult,
   traceResultIsSuccess,
 } from '../src/processors/PerformanceTrace.js';
+import {FileLocks} from '../src/ownership/FileLocks.js';
 import {TabOwnershipContext} from '../src/TabOwnershipContext.js';
 import {TabSwitchBridge} from '../src/TabSwitchBridge.js';
 import {TextSnapshot} from '../src/TextSnapshot.js';
@@ -88,6 +89,9 @@ import {
 describe('McpContext native tab pairs', () => {
   async function setupPair() {
     sinon.stub(process, 'platform').value('darwin');
+    sinon
+      .stub(FileLocks.prototype, 'tryAcquire')
+      .resolves({release: async () => {}});
     const connection = createMockPuppeteerConnection();
     const browser = createMockPuppeteerBrowser(connection);
     const first = createMockVisibilityDocument(
