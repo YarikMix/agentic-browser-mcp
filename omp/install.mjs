@@ -14,8 +14,15 @@ import {constants} from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {isDeepStrictEqual} from 'node:util';
+import {pathToFileURL} from 'node:url';
+
+import {
+  readTabBridgePayload,
+  validateTabBridgeState,
+} from '../src/agentChrome/bridge-state.mjs';
 
 import {probeStdio, verifyRuntime} from '../marketplace/lib/probe.mjs';
+import {inspectTabBridgeModules} from '../marketplace/lib/switch-assets.mjs';
 import {
   ReleaseStore,
   inspectPlugin,
@@ -191,6 +198,56 @@ const nodeIdentity = info =>
     mtimeMs: info.mtimeMs,
   };
 
+async function bridgeScope(store, release, plan, action) {
+  await store.readRelease(release.releaseId);
+  await inspectTabBridgeModules(release.directory);
+  // Модуль выбирается только из проверенного опубликованного выпуска, не checkout.
+  const integration = await import(
+    pathToFileURL(
+      path.join(
+        release.directory,
+        'server/out/Default/gen/src/TabBridgeUpdate.js',
+      ),
+    ).href
+  );
+  let completed = false;
+  let entered = false;
+  let bridge;
+  try {
+    await integration.withInstalledTabBridgeUpdate(async activation => {
+      entered = true;
+      if ((await integration.installedTabBridgeOptIn()) !== plan.optedIn) {
+        refuse();
+      }
+      await action(async () => {
+        try {
+          await activation.prepare();
+        } catch {
+          bridge = {status: 'blocked', stage: 'payload', code: 'unverified'};
+        }
+      });
+      if (!bridge) {
+        try {
+          bridge = await activation.sync();
+        } catch {
+          bridge = {status: 'uncertain', stage: 'cleanup', code: 'failed'};
+        }
+      }
+      completed = true;
+    });
+    return bridge;
+  } catch (error) {
+    if (entered && !completed) {
+      throw error;
+    }
+    return {
+      status: completed ? 'uncertain' : 'blocked',
+      stage: completed ? 'cleanup' : 'lease',
+      code: 'failed',
+    };
+  }
+}
+
 async function preflight(options, store, files) {
   const current = await store.readCurrent();
   const candidate = await inspectPlugin(options.pluginDir);
@@ -276,6 +333,33 @@ async function preflight(options, store, files) {
       profile = {...profile, args: [enabled, ...profile.args]};
     }
   }
+  const stateRoot = (await stat(files.stateDir))
+    ? await fs.realpath(files.stateDir)
+    : files.stateDir;
+  const bridgeRoot = path.join(stateRoot, 'tab-switch');
+  await validateTabBridgeState(bridgeRoot);
+  const optedIn = Boolean(await stat(path.join(bridgeRoot, 'intent.json')));
+  const manageBridge = options.enableExtensions === true || optedIn;
+  if (manageBridge) {
+    if (
+      !/^http:\/\/127\.0\.0\.1:9333\/?$/.test(
+        effective.get('browserUrl') ?? '',
+      ) ||
+      effective.get('categoryExtensions') === false
+    ) {
+      refuse('OMP_BROWSER_PROFILE_UNSUPPORTED');
+    }
+    if (!effective.has('categoryExtensions')) {
+      profile = {
+        ...profile,
+        args: ['--categoryExtensions=true', ...profile.args],
+      };
+    }
+    await inspectTabBridgeModules(candidate.directory);
+    await readTabBridgePayload(
+      path.join(candidate.directory, 'tab-switch-extension'),
+    );
+  }
   const target = path.join(files.stateDir, 'current/omp');
   const plugin = await pluginState(target, storedProfile);
   if (
@@ -312,6 +396,8 @@ async function preflight(options, store, files) {
   }
   return {
     catalog,
+    manageBridge,
+    optedIn,
     candidate,
     current,
     configSources,
@@ -346,6 +432,8 @@ function samePlan(left, right) {
     'storedProfile',
     'plugin',
     'pending',
+    'manageBridge',
+    'optedIn',
   ]) {
     if (!isDeepStrictEqual(left[key], right[key])) {
       refuse();
@@ -447,7 +535,14 @@ export async function installOmpBrowser(options, dependencies = {}) {
     if (
       !object(options) ||
       Object.keys(options).some(
-        key => !['pluginDir', 'profile', 'apply', 'enableWebMcp'].includes(key),
+        key =>
+          ![
+            'pluginDir',
+            'profile',
+            'apply',
+            'enableWebMcp',
+            'enableExtensions',
+          ].includes(key),
       ) ||
       !path.isAbsolute(options.pluginDir ?? '') ||
       options.pluginDir !== path.normalize(options.pluginDir) ||
@@ -456,6 +551,8 @@ export async function installOmpBrowser(options, dependencies = {}) {
           options.profile !== path.normalize(options.profile))) ||
       (options.enableWebMcp !== undefined &&
         typeof options.enableWebMcp !== 'boolean') ||
+      (options.enableExtensions !== undefined &&
+        typeof options.enableExtensions !== 'boolean') ||
       (options.apply !== undefined && typeof options.apply !== 'boolean')
     ) {
       refuse('OMP_BROWSER_ARGUMENTS_INVALID');
@@ -467,6 +564,9 @@ export async function installOmpBrowser(options, dependencies = {}) {
       status,
       pluginVersion: plan.candidate.version,
       target: plan.target,
+      tabBridge: plan.manageBridge
+        ? {status: 'planned'}
+        : {status: 'deferred', stage: 'state', code: 'not-opted-in'},
     });
     if (!options.apply) {
       return result('planned');
@@ -475,7 +575,16 @@ export async function installOmpBrowser(options, dependencies = {}) {
     lock = await acquireUpdateLock(files.stateDir);
     samePlan(plan, await preflight(options, store, files));
     if (plan.unchanged && plan.catalog) {
-      return result('unchanged');
+      const unchanged = result('unchanged');
+      if (plan.manageBridge) {
+        unchanged.tabBridge = await bridgeScope(
+          store,
+          plan.current,
+          plan,
+          prepare => prepare(),
+        );
+      }
+      return unchanged;
     }
     await store.ensureLauncher();
     let release = plan.current;
@@ -519,47 +628,64 @@ export async function installOmpBrowser(options, dependencies = {}) {
     await store.ensureLauncher();
     await writeCatalog(files, release.releaseId, plan.profile, tools);
     await guardPlan(plan, files);
-    if (release.releaseId !== plan.current?.releaseId || plan.pending) {
-      await store.activate(release, plan.current?.releaseId ?? null);
+    let appliedRelease = false;
+    const activateAndLink = async prepare => {
+      if (release.releaseId !== plan.current?.releaseId || plan.pending) {
+        await store.activate(release, plan.current?.releaseId ?? null);
+      }
+      if (!isDeepStrictEqual(plan.storedProfile, plan.profile)) {
+        await publishProfile(files.profile, plan.profile);
+      }
+      const currentConfig = await genericState();
+      if (
+        !isDeepStrictEqual(currentConfig, plan.configSources) ||
+        !isDeepStrictEqual(
+          await pluginState(plan.target, plan.storedProfile),
+          plan.plugin,
+        ) ||
+        (await store.readCurrent())?.releaseId !== release.releaseId
+      ) {
+        refuse();
+      }
+      await store.ensureLauncher();
+      const applied = await readManagedProfile();
+      if (
+        !isDeepStrictEqual(
+          {
+            args: applied.args.slice(1),
+            env: applied.env,
+            ...(applied.timeout === undefined
+              ? {}
+              : {timeout: applied.timeout}),
+          },
+          plan.profile,
+        )
+      ) {
+        refuse();
+      }
+      await prepare?.();
+      await (dependencies.link ?? nativeLink)(plan.target);
+      const linked = await pluginState(plan.target, plan.profile);
+      if (
+        !linked.linked ||
+        linked.registration?.enabled !== true ||
+        linked.registration.version !== plan.candidate.version
+      ) {
+        refuse();
+      }
+      appliedRelease = true;
+    };
+    let tabBridge = result('installed').tabBridge;
+    if (plan.manageBridge) {
+      tabBridge = await bridgeScope(store, release, plan, activateAndLink);
+    } else {
+      await activateAndLink();
     }
-    if (!isDeepStrictEqual(plan.storedProfile, plan.profile)) {
-      await publishProfile(files.profile, plan.profile);
-    }
-    const currentConfig = await genericState();
     if (
-      !isDeepStrictEqual(currentConfig, plan.configSources) ||
-      !isDeepStrictEqual(
-        await pluginState(plan.target, plan.storedProfile),
-        plan.plugin,
-      ) ||
-      (await store.readCurrent())?.releaseId !== release.releaseId
+      appliedRelease &&
+      plan.current &&
+      release.releaseId !== plan.current.releaseId
     ) {
-      refuse();
-    }
-    await store.ensureLauncher();
-    const applied = await readManagedProfile();
-    if (
-      !isDeepStrictEqual(
-        {
-          args: applied.args.slice(1),
-          env: applied.env,
-          ...(applied.timeout === undefined ? {} : {timeout: applied.timeout}),
-        },
-        plan.profile,
-      )
-    ) {
-      refuse();
-    }
-    await (dependencies.link ?? nativeLink)(plan.target);
-    const linked = await pluginState(plan.target, plan.profile);
-    if (
-      !linked.linked ||
-      linked.registration?.enabled !== true ||
-      linked.registration.version !== plan.candidate.version
-    ) {
-      refuse();
-    }
-    if (plan.current && release.releaseId !== plan.current.releaseId) {
       try {
         const deferred = await store.prune(
           release.releaseId,
@@ -573,7 +699,7 @@ export async function installOmpBrowser(options, dependencies = {}) {
         process.stderr.write('OMP_BROWSER_CLEANUP_DEFERRED\n');
       }
     }
-    return result('installed');
+    return {...result(appliedRelease ? 'installed' : 'planned'), tabBridge};
   } catch (error) {
     if (error?.code === 'BROWSER_PROFILE_UNSUPPORTED') {
       refuse('OMP_BROWSER_PROFILE_UNSUPPORTED');
@@ -602,7 +728,7 @@ export async function installOmpBrowser(options, dependencies = {}) {
 export async function runInstallerCli(argv) {
   if (argv.length === 1 && argv[0] === '--help') {
     process.stdout.write(
-      'npm run omp:install -- --plugin-dir <absolute-built-plugin> [--profile <absolute-native-OMP-profile>] [--enable-webmcp] [--apply]\nInitial install requires --profile with this candidate launcher. Generic route must be absent or disabled by its owner. Without --apply: no-write, no-process preview. Requires native OMP loader, SessionManager and grants APIs. Restart OMP once after installation.\n',
+      'npm run omp:install -- --plugin-dir <absolute-built-plugin> [--profile <absolute-native-OMP-profile>] [--enable-webmcp] [--enable-extensions] [--apply]\nInitial install requires --profile with this candidate launcher. Generic route must be absent or disabled by its owner. Without --apply: no-write, no-process preview. Requires native OMP loader, SessionManager and grants APIs. Restart OMP once after installation.\n',
     );
     return;
   }
@@ -618,6 +744,8 @@ export async function runInstallerCli(argv) {
       options.apply = true;
     } else if (flag === '--enable-webmcp') {
       options.enableWebMcp = true;
+    } else if (flag === '--enable-extensions') {
+      options.enableExtensions = true;
     } else if (flag === '--plugin-dir' || flag === '--profile') {
       const value = argv[++index];
       if (!value || !path.isAbsolute(value)) {
@@ -628,5 +756,10 @@ export async function runInstallerCli(argv) {
       refuse('OMP_BROWSER_ARGUMENTS_INVALID');
     }
   }
-  process.stdout.write(JSON.stringify(await installOmpBrowser(options)) + '\n');
+  const result = await installOmpBrowser(options);
+  process.stdout.write(JSON.stringify(result) + '\n');
+  if (['blocked', 'uncertain'].includes(result.tabBridge.status)) {
+    process.stderr.write('OMP_BROWSER_TAB_BRIDGE_FAILED\n');
+    process.exitCode = 2;
+  }
 }

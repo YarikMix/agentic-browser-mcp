@@ -170,8 +170,17 @@ Upstream — только донор. Исключённые подсистем�
   [MCP](../tests/ToolHandler.test.ts), [пул](../omp/tests/session-pool.test.ts),
   [зарегистрированные команды](../omp/tests/extension.test.ts).
   MV3 строго `1.2 / protocol 3`, прежние key/ID и отсутствие permissions;
-  [обновление владельцем](unified-update.md#пара-вкладок-opt-in-и-приёмка)
-  обязательно до живой приёмки, старый мост не fallback.
+  [одноразовый opt-in установщика](unified-update.md#автоматическое-сопровождение-моста)
+  заменяет ручное обновление. `omp/install.mjs` под update.lock импортирует только
+  проверенный опубликованный GN `TabBridgeUpdate.js`; общий lease охватывает
+  активацию, prepare, sync и cleanup. Приватный intent отделён от категории,
+  immutable payload живёт вне releases. Unchanged apply тоже сверяет мост;
+  blocked/uncertain не означают поставку и дают CLI exit 2. Закрытая Beta и старый
+  MCP откладывают синхронизацию до первой пары после restart OMP владельцем.
+  Проверки: [installer](../omp/tests/install.test.ts),
+  [lease и hello](../tests/TabBridgeUpdate.test.ts),
+  [изоляция control](../tests/browser.test.ts). Старый мост не fallback;
+  живая приёмка отдельно обязательна.
 - [Расширение](../plugins/chrome-devtools/tab-switch-extension/control.js)
   различает служебные документы по фрагменту `marker.html#…`. CDP возвращает
   его отдельно: `frameUrl` в `TabPairs` соединяет `frame.url` и

@@ -76,6 +76,7 @@ export async function installation(
     'agentChrome/cdp.mjs',
     'agentChrome/recovery.mjs',
     'agentChrome/system.mjs',
+    'agentChrome/bridge-state.mjs',
   ]) {
     const destination = path.join(
       plugin,
@@ -85,6 +86,12 @@ export async function installation(
     await mkdir(path.dirname(destination), {recursive: true});
     await cp(path.join('src', relative), destination);
   }
+  await writeFile(
+    path.join(plugin, 'server/out/Default/gen/src/TabBridgeUpdate.js'),
+    `
+export async function withInstalledTabBridgeUpdate() { throw new Error('Fixture does not support browser synchronization'); }
+`,
+  );
   const entry = `${layout}/bin/chrome-devtools-mcp.js`;
   await mkdir(path.dirname(path.join(plugin, 'server', entry)), {
     recursive: true,

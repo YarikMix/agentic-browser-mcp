@@ -3,6 +3,16 @@ import {createHash} from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
+export async function inspectTabBridgeModules(release) {
+  for (const relative of ['TabBridgeUpdate.js', 'agentChrome/bridge-state.mjs']) {
+    const file = path.join(release, 'server/out/Default/gen/src', relative);
+    const info = await fs.lstat(file);
+    assert.ok(info.isFile() && !info.isSymbolicLink() && info.nlink === 1 &&
+      !(info.mode & 0o022) && (!process.getuid || info.uid === process.getuid()) &&
+      await fs.realpath(file) === file, 'Unsafe tab bridge integration');
+  }
+}
+
 /** @returns {Promise<void>} */
 export async function inspectSwitchAssets(directory, expectedId) {
   const info = await fs.lstat(directory);
