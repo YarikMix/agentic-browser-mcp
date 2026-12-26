@@ -150,10 +150,28 @@ Upstream — только донор. Исключённые подсистем�
 - Для неопределённого открытия `tabOperation.stage` различает `create`, `bind`,
   `verify`, `navigate-first`, `check-first`, `navigate-second`, `check-second`
   и `finish`. OMP передаёт только этот закрытый список из проверенного ответа;
-  строки и произвольные поля не дают машинный этап. Формат ошибки `switch_tab`
-  не меняется. Проверки: [CDP и освобождение](../tests/TabSwitchBridge.test.ts),
+  строки и произвольные поля не дают машинный этап. Прежние поля ошибки `switch_tab`
+  сохраняются. Проверки: [CDP и освобождение](../tests/TabSwitchBridge.test.ts),
   [DOM, порядок и отмена](../tests/TabPairs.test.ts),
   [оба формата и подделка этапа](../omp/tests/session-pool.test.ts).
+- Отказы обеих команд дополнены `tabDiagnostic`: первичная фаза/причина,
+  судьба пары, раздельные dispatch/Chrome-call/effect, текущие проверки,
+  навигация, видимость, native events и cleanup. [Collector](../src/TabDiagnostics.ts)
+  не принимает решения пары; #31/#32 и fail-closed proofs сохранены.
+  [OMP](../omp/session-pool.mjs) независимо фильтрует закрытые поля из
+  structuredContent, исключает getters, строки, лишние вложения, недопустимые
+  числа/enum и прошлые поколения; выдаёт одну компактную JSON-строку и ту же
+  проекцию в structuredContent при structured=false/true. Локальные отказы
+  содержат только свою границу, потеря ответа не восстанавливает серверные факты.
+  Успешные receipts, прежние причины, errorCode, tabOperation, grants и generation
+  не получают новых полномочий; автоматических повторов нет. Ограничения и примеры —
+  [здесь](troubleshooting.md#как-читать-tabdiagnostic). Проверки:
+  [серверный контракт](../tests/TabDiagnostics.test.ts),
+  [MCP](../tests/ToolHandler.test.ts), [пул](../omp/tests/session-pool.test.ts),
+  [зарегистрированные команды](../omp/tests/extension.test.ts).
+  MV3 строго `1.2 / protocol 3`, прежние key/ID и отсутствие permissions;
+  [обновление владельцем](unified-update.md#пара-вкладок-opt-in-и-приёмка)
+  обязательно до живой приёмки, старый мост не fallback.
 - [Расширение](../plugins/chrome-devtools/tab-switch-extension/control.js)
   различает служебные документы по фрагменту `marker.html#…`. CDP возвращает
   его отдельно: `frameUrl` в `TabPairs` соединяет `frame.url` и

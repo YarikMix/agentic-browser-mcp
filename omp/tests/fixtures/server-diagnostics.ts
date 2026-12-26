@@ -28,6 +28,7 @@ function sourceModules() {
     'src/ownership/types.ts': true,
     'src/ToolHandler.ts': true,
     'src/McpResponse.ts': true,
+    'src/TabDiagnostics.ts': true,
     'src/tools/ToolDefinition.ts': true,
     'src/tools/categories.ts': true,
     'src/tools/pages.ts': true,
