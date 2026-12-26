@@ -22,7 +22,10 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 import sinon from 'sinon';
 
 import {ReleaseStore} from '../../marketplace/lib/release-store.mjs';
-import {InstalledTabBridgeState} from '../../src/agentChrome/bridge-state.mjs';
+import {
+  InstalledTabBridgeState,
+  readTabBridgePayload,
+} from '../../src/agentChrome/bridge-state.mjs';
 import {acquireUpdateLock} from '../../marketplace/lib/transaction.mjs';
 import {installation} from '../../tests/marketplace/installations.ts';
 import {catalogKey, publicTools, readCatalog} from '../catalog.mjs';
@@ -181,7 +184,7 @@ test('managed tab bridge prepares immutable bytes bound to release and profile u
     );
     assert.equal((await fs.stat(copy)).mode & 0o777, 0o500);
     await f.store.readCurrent();
-    await f.bridge.fence();
+    const attempt = await f.bridge.fence();
     const restarted = new InstalledTabBridgeState(
       await fs.realpath(f.state),
       f.release.directory,
@@ -192,12 +195,61 @@ test('managed tab bridge prepares immutable bytes bound to release and profile u
       },
     );
     assert.equal(await restarted.pending(), true);
-    await restarted.complete();
+    await restarted.complete(attempt);
     assert.equal(await restarted.pending(), false);
     await fs.writeFile(path.join(f.state, 'omp-browser.json'), '{}', {
       mode: 0o600,
     });
     await assert.rejects(restarted.assertCurrent());
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('an old cleanup completion cannot clear the durable barrier of a newer attempt', async () => {
+  const f = await tabBridgeStateFixture();
+  try {
+    const lock = await acquireUpdateLock(f.state);
+    try {
+      await f.bridge.prepare();
+    } finally {
+      await lock.release();
+    }
+    const first = await f.bridge.fence();
+    await f.bridge.complete(first);
+    const second = await f.bridge.fence();
+    assert.notEqual(first.attemptId, second.attemptId);
+    await f.bridge.complete(first);
+    assert.equal(await f.bridge.pending(), true);
+    await f.bridge.complete(second);
+    assert.equal(await f.bridge.pending(), false);
+    assert.equal((await f.store.readCurrent())?.releaseId, f.release.releaseId);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('a modified control.js cannot masquerade as the verified prior stock 1.1 bridge', async () => {
+  const f = await tabBridgeStateFixture();
+  try {
+    const previous = path.join(await fs.realpath(f.root), 'manual-1.1');
+    await fs.cp(path.join(f.plugin, 'tab-switch-extension'), previous, {
+      recursive: true,
+    });
+    const manifest = path.join(previous, 'manifest.json');
+    await fs.writeFile(
+      manifest,
+      (await fs.readFile(manifest, 'utf8')).replace(
+        '"version": "1.2"',
+        '"version": "1.1"',
+      ),
+    );
+    await fs.writeFile(
+      path.join(previous, 'control.js'),
+      '// Изменённый нештатный control.\n',
+    );
+    await readTabBridgePayload(previous, '1.1');
+    await assert.rejects(f.bridge.checkExisting(previous, '1.1'));
   } finally {
     await f.cleanup();
   }

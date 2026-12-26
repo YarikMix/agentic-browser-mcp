@@ -5,7 +5,7 @@
 import {readBrowserTargetSnapshot} from './BrowserTargetSnapshot.js';
 import type {ReadonlyServerConfig} from './config/ServerConfig.js';
 import type {McpPage} from './McpPage.js';
-import type {FileLease} from './ownership/FileLocks.js';
+import type {TabBridgeLease} from './TabBridgeUpdate.js';
 import {
   TabDiagnostics,
   markTabFailure,
@@ -64,8 +64,8 @@ interface Pair {
 type SwitchResult = TabSwitchReceipt | TabSwitchBridgeError;
 
 interface TabPairsOptions {
-  acquireLease(signal: AbortSignal): Promise<FileLease>;
-  beforeOpen(signal: AbortSignal): Promise<void>;
+  acquireLease(signal: AbortSignal): Promise<TabBridgeLease>;
+  beforeOpen(signal: AbortSignal, lease: TabBridgeLease): Promise<void>;
   browser: Browser;
   assertEligible(signal: AbortSignal): Promise<void>;
   ownership: TabOwnershipContext;
@@ -119,7 +119,7 @@ export class TabPairs {
   async #run<T>(
     signal: AbortSignal,
     diagnostic: TabDiagnostics,
-    action: (signal: AbortSignal) => Promise<T>,
+    action: (signal: AbortSignal, lease: TabBridgeLease) => Promise<T>,
   ): Promise<T> {
     const previous = this.#tail;
     const finished = Promise.withResolvers<void>();
@@ -131,7 +131,7 @@ export class TabPairs {
     const abort = (): void => controller.abort(signal.reason);
     signal.addEventListener('abort', abort, {once: true});
     this.#operations.add(controller);
-    let lease: FileLease | undefined;
+    let lease: TabBridgeLease | undefined;
     let failed = false;
     try {
       signal.throwIfAborted();
@@ -145,7 +145,7 @@ export class TabPairs {
       controller.signal.throwIfAborted();
       diagnostic.passed('eligibility');
       diagnostic.phase('ownership');
-      return await action(controller.signal);
+      return await action(controller.signal, lease);
     } catch (error) {
       failed = true;
       const abortReason: unknown = controller.signal.reason ?? signal.reason;
@@ -551,9 +551,9 @@ export class TabPairs {
       this.#validateUrl(url);
     }
     diagnostic.passed('validation');
-    return await this.#run(signal, diagnostic, async operationSignal => {
-      await this.#options.beforeOpen(operationSignal);
-      operationSignal.throwIfAborted();
+    return await this.#run(signal, diagnostic, async (runSignal, lease) => {
+      await this.#options.beforeOpen(runSignal, lease);
+      runSignal.throwIfAborted();
       return await this.#options.ownership.withActiveSession(async () => {
         diagnostic.owned('ownership', true);
         diagnostic.passed('ownership');
@@ -583,16 +583,16 @@ export class TabPairs {
           }
         };
         try {
-          operationSignal.throwIfAborted();
+          runSignal.throwIfAborted();
           diagnostic.phase('bridge', 5000);
           const receipt = await this.#options.bridge.withObservation(
-            operationSignal,
+            runSignal,
             async () => {
               diagnostic.passed('bridge');
               diagnostic.phase('create', 5000);
               let native: NativePair;
               try {
-                native = await this.#options.bridge.createPair(operationSignal);
+                native = await this.#options.bridge.createPair(runSignal);
               } catch (cause) {
                 if (cause instanceof TabSwitchBridgeError) {
                   if (cause.stage === 'bind-marker') {
@@ -700,23 +700,23 @@ export class TabPairs {
                     revisionsVerified = true;
                     diagnostic.owned('ownership', true);
                     diagnostic.phase('verify', 5000);
-                    await this.#live(members, operationSignal, diagnostic);
+                    await this.#live(members, runSignal, diagnostic);
                     await this.#options.bridge.verify(
                       native,
                       native.first.tabId,
-                      operationSignal,
+                      runSignal,
                     );
                     for (const member of members) {
                       await this.#assertMarker(member, diagnostic);
                     }
                     diagnostic.passed('verify');
                     const [firstUrl, secondUrl] = urls;
-                    operationSignal.throwIfAborted();
+                    runSignal.throwIfAborted();
                     stage = 'navigate-first';
                     await this.#navigate(
                       first,
                       firstUrl,
-                      operationSignal,
+                      runSignal,
                       diagnostic,
                     );
                     stage = 'check-first';
@@ -724,7 +724,7 @@ export class TabPairs {
                     await this.#checkOrigins(
                       [first],
                       [firstUrl.origin],
-                      operationSignal,
+                      runSignal,
                       diagnostic,
                     );
                     const firstDocument = await this.#document(
@@ -735,21 +735,21 @@ export class TabPairs {
                     await this.#options.bridge.verify(
                       native,
                       native.first.tabId,
-                      operationSignal,
+                      runSignal,
                     );
                     await this.#checkOrigins(
                       [first],
                       [firstUrl.origin],
-                      operationSignal,
+                      runSignal,
                       diagnostic,
                     );
-                    operationSignal.throwIfAborted();
+                    runSignal.throwIfAborted();
                     diagnostic.passed('check-first');
                     stage = 'navigate-second';
                     await this.#navigate(
                       second,
                       secondUrl,
-                      operationSignal,
+                      runSignal,
                       diagnostic,
                     );
                     stage = 'check-second';
@@ -761,7 +761,7 @@ export class TabPairs {
                     await this.#checkOrigins(
                       members,
                       origins,
-                      operationSignal,
+                      runSignal,
                       diagnostic,
                     );
                     const currentFirst = await this.#document(
@@ -783,7 +783,7 @@ export class TabPairs {
                     await this.#options.bridge.verify(
                       native,
                       native.first.tabId,
-                      operationSignal,
+                      runSignal,
                     );
                     diagnostic.passed('check-second');
                     stage = 'finish';
@@ -802,7 +802,7 @@ export class TabPairs {
                         await observeTabVisibility(
                           first.page.pptrPage,
                           'visible',
-                          operationSignal,
+                          runSignal,
                           {diagnostics: diagnostic, side: 'first'},
                         ),
                       );
@@ -810,7 +810,7 @@ export class TabPairs {
                         await observeTabVisibility(
                           second.page.pptrPage,
                           'hidden',
-                          operationSignal,
+                          runSignal,
                           {diagnostics: diagnostic, side: 'second'},
                         ),
                       );
@@ -822,9 +822,8 @@ export class TabPairs {
                       visibilityFailed = true;
                       diagnostic.fail(
                         cause,
-                        operationSignal.aborted
-                          ? (tabFailureReason(operationSignal.reason) ??
-                              'cancelled')
+                        runSignal.aborted
+                          ? (tabFailureReason(runSignal.reason) ?? 'cancelled')
                           : undefined,
                       );
                       throw cause;
@@ -847,19 +846,19 @@ export class TabPairs {
                     await this.#checkOrigins(
                       members,
                       origins,
-                      operationSignal,
+                      runSignal,
                       diagnostic,
                     );
                     await this.#checkDocuments(
                       members,
                       documents,
-                      operationSignal,
+                      runSignal,
                       diagnostic,
                     );
                     await this.#options.bridge.verify(
                       native,
                       native.first.tabId,
-                      operationSignal,
+                      runSignal,
                     );
                     checkDocumentError();
                     const pair: Pair = {
@@ -877,7 +876,10 @@ export class TabPairs {
                     diagnostic.passed('verify');
                     diagnostic.phase('release');
                     return {
-                      first: {id: first.page.id, targetId: first.page.targetId},
+                      first: {
+                        id: first.page.id,
+                        targetId: first.page.targetId,
+                      },
                       second: {
                         id: second.page.id,
                         targetId: second.page.targetId,
@@ -887,9 +889,8 @@ export class TabPairs {
                   } catch (error) {
                     diagnostic.fail(
                       error,
-                      operationSignal.aborted
-                        ? (tabFailureReason(operationSignal.reason) ??
-                            'cancelled')
+                      runSignal.aborted
+                        ? (tabFailureReason(runSignal.reason) ?? 'cancelled')
                         : undefined,
                     );
                     if (revisionsVerified) {
@@ -915,8 +916,8 @@ export class TabPairs {
         } catch (cause) {
           diagnostic.fail(
             cause,
-            operationSignal.aborted
-              ? (tabFailureReason(operationSignal.reason) ?? 'cancelled')
+            runSignal.aborted
+              ? (tabFailureReason(runSignal.reason) ?? 'cancelled')
               : undefined,
           );
           diagnostic.data.pair =

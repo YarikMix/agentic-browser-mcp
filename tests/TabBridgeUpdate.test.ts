@@ -3,12 +3,17 @@
 // found in the LICENSE file.
 
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import {describe, it} from 'node:test';
 import sinon from 'sinon';
 
-import {InstalledTabBridgeState} from '../src/agentChrome/bridge-state.mjs';
+import {
+  InstalledTabBridgeState,
+  type BridgeUpdateAttempt,
+} from '../src/agentChrome/bridge-state.mjs';
 import {FileLocks} from '../src/ownership/FileLocks.js';
-import {TabBridgeUpdate} from '../src/TabBridgeUpdate.js';
+import {TabBridgeLease, TabBridgeUpdate} from '../src/TabBridgeUpdate.js';
 import {TabSwitchBridge} from '../src/TabSwitchBridge.js';
 import {CdpExtension} from '../src/third_party/browser.js';
 
@@ -33,6 +38,14 @@ function updateFixture() {
   state.pending.callsFake(async () => pending);
   state.fence.callsFake(async () => {
     pending = true;
+    const attempt: BridgeUpdateAttempt = {
+      version: 1,
+      attemptId: '00000000-0000-4000-8000-000000000001',
+      releaseId: 'release-' + 'b'.repeat(64),
+      payloadHash: 'a'.repeat(64),
+      phase: 'pending',
+    };
+    return attempt;
   });
   state.complete.callsFake(async () => {
     pending = false;
@@ -51,6 +64,7 @@ function updateFixture() {
   sinon.stub(extension, 'enabled').get(() => metadata.enabled);
   sinon.stub(extension, 'name').get(() => 'Agentic Browser Tab Switch');
   browser.extensions.onFirstCall().resolves(new Map());
+  browser.extensions.onSecondCall().resolves(new Map());
   browser.extensions.resolves(new Map([[id, extension]]));
   const load = browser.installExtension.resolves(extension);
   connection.send.withArgs('Target.getTargets').resolves({targetInfos: []});
@@ -98,8 +112,8 @@ describe('TabBridgeUpdate', () => {
       f.load,
       f.bridge.withObservation,
       f.disconnect,
-      f.state.complete,
       f.release,
+      f.state.complete,
     );
   });
 
@@ -168,6 +182,91 @@ describe('TabBridgeUpdate', () => {
     });
   }
 
+  it('retains durable uncertainty after lease release fails, including after restart', async () => {
+    const f = updateFixture();
+    f.release.rejects(new Error('Lease release failed'));
+    assert.equal((await f.run()).status, 'uncertain');
+    sinon.assert.notCalled(f.state.complete);
+    assert.equal((await f.run()).status, 'uncertain');
+    sinon.assert.calledOnce(f.connect);
+    sinon.assert.calledOnceWithExactly(f.load, verifiedPath);
+  });
+
+  for (const scope of ['connected', 'activation']) {
+    it(`retains the ${scope} scope barrier until its enclosing lease is released`, async () => {
+      const f = updateFixture();
+      const lease = new TabBridgeLease({release: f.release});
+      const updater = f.make();
+      const result =
+        scope === 'connected'
+          ? await updater.syncConnected(f.browser, f.signal, lease)
+          : await updater.syncUnderLease(f.signal, lease);
+      assert.equal(result.status, 'installed');
+      sinon.assert.notCalled(f.state.complete);
+      f.release.rejects(new Error('Enclosing cleanup failed'));
+      await assert.rejects(lease.release());
+      assert.equal(result.status, 'uncertain');
+      assert.equal((await f.run()).status, 'uncertain');
+      sinon.assert.calledOnceWithExactly(f.load, verifiedPath);
+      sinon.assert.notCalled(f.state.complete);
+    });
+  }
+
+  for (const change of ['disabled', 'newer version']) {
+    it(`blocks when the user changes the bridge to ${change} between pre-load inventories`, async () => {
+      const f = updateFixture();
+      f.metadata.version = '1.1';
+      f.metadata.path = '/isolated/manual-bridge';
+      f.state.checkExisting.resolves();
+      f.browser.extensions.onFirstCall().resolves(new Map([[id, f.extension]]));
+      f.browser.extensions.onSecondCall().callsFake(async () => {
+        if (change === 'disabled') {
+          f.metadata.enabled = false;
+        } else {
+          f.metadata.version = '1.3';
+        }
+        return new Map([[id, f.extension]]);
+      });
+      assert.equal((await f.run()).status, 'blocked');
+      sinon.assert.notCalled(f.load);
+      sinon.assert.notCalled(f.state.fence);
+    });
+  }
+
+  it('refuses modified 1.1 control bytes despite an otherwise correct manifest', async () => {
+    using directory = createTempDir('tab-bridge-altered-1.1-');
+    const previous = path.join(await fs.realpath(directory.path), 'extension');
+    await fs.cp('plugins/chrome-devtools/tab-switch-extension', previous, {
+      recursive: true,
+    });
+    const manifest = path.join(previous, 'manifest.json');
+    await fs.writeFile(
+      manifest,
+      (await fs.readFile(manifest, 'utf8')).replace(
+        '"version": "1.2"',
+        '"version": "1.1"',
+      ),
+    );
+    await fs.writeFile(
+      path.join(previous, 'control.js'),
+      '// Изменённый нештатный control.\n',
+    );
+    const state = new InstalledTabBridgeState(directory.path, directory.path, {
+      buildKind: 'development',
+      pluginVersion: null,
+      sourceCommit: null,
+    });
+    const f = updateFixture();
+    f.metadata.version = '1.1';
+    f.metadata.path = previous;
+    f.browser.extensions.onFirstCall().resolves(new Map([[id, f.extension]]));
+    f.state.checkExisting.callsFake((directory, version) =>
+      state.checkExisting(directory, version),
+    );
+    assert.equal((await f.run()).status, 'blocked');
+    sinon.assert.notCalled(f.load);
+  });
+
   it('lost response survives restart without granting a second load', async () => {
     const f = updateFixture();
     f.load.rejects(new Error('private lost response'));
@@ -180,6 +279,7 @@ describe('TabBridgeUpdate', () => {
   it('verifies the same managed version without reinstallation', async () => {
     const f = updateFixture();
     f.browser.extensions.onFirstCall().resolves(new Map([[id, f.extension]]));
+    f.browser.extensions.onSecondCall().resolves(new Map([[id, f.extension]]));
     assert.equal((await f.run()).status, 'verified');
     sinon.assert.notCalled(f.load);
     sinon.assert.calledOnce(f.bridge.withObservation);
@@ -194,6 +294,7 @@ describe('TabBridgeUpdate', () => {
     sinon.stub(old, 'enabled').get(() => true);
     sinon.stub(old, 'name').get(() => 'Agentic Browser Tab Switch');
     f.browser.extensions.onFirstCall().resolves(new Map([[id, old]]));
+    f.browser.extensions.onSecondCall().resolves(new Map([[id, old]]));
     f.state.checkExisting.resolves();
     assert.equal((await f.run()).status, 'updated');
     sinon.assert.calledOnceWithExactly(f.load, verifiedPath);
@@ -220,7 +321,7 @@ describe('TabBridgeUpdate', () => {
         f.disconnect.rejects(new Error('private cleanup'));
       }
       if (failure === 'post-load inventory') {
-        f.browser.extensions.onSecondCall().resolves(new Map());
+        f.browser.extensions.onThirdCall().resolves(new Map());
       }
       if (failure === 'wrong load ID') {
         const other = sinon.createStubInstance(CdpExtension);
@@ -311,12 +412,16 @@ describe('TabBridgeUpdate', () => {
 
   it('reuses a verified connected browser without a second attach', async () => {
     const f = updateFixture();
+    const lease = new TabBridgeLease({release: f.release});
     assert.equal(
-      (await f.make().syncConnected(f.browser, f.signal)).status,
+      (await f.make().syncConnected(f.browser, f.signal, lease)).status,
       'installed',
     );
     sinon.assert.notCalled(f.connect);
     sinon.assert.notCalled(f.disconnect);
+    sinon.assert.notCalled(f.state.complete);
+    await lease.release();
+    sinon.assert.calledOnce(f.state.complete);
     sinon.assert.calledOnceWithExactly(f.load, verifiedPath);
   });
 

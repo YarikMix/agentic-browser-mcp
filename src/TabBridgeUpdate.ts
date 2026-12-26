@@ -7,7 +7,10 @@ import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 
-import {InstalledTabBridgeState} from './agentChrome/bridge-state.mjs';
+import {
+  InstalledTabBridgeState,
+  type BridgeUpdateAttempt,
+} from './agentChrome/bridge-state.mjs';
 import {
   probeAgentChrome,
   type AgentChromeProbeResult,
@@ -68,9 +71,70 @@ interface UpdateOptions {
 // Порядок: update.lock установщика → этот lease → guards пары; обратного захвата нет.
 const leaseKey = 'tab-switch:127.0.0.1:9333';
 
+export class TabBridgeLease implements FileLease {
+  readonly #lease: FileLease;
+  #held = true;
+  #releasePromise?: Promise<void>;
+  #verified?: {
+    state: InstalledTabBridgeState;
+    attempt: BridgeUpdateAttempt;
+    signal: AbortSignal;
+    result: BridgeUpdateResult;
+  };
+
+  constructor(lease: FileLease) {
+    this.#lease = lease;
+  }
+
+  assertHeld(): void {
+    if (!this.#held) {
+      throw new Error('Tab bridge lease scope ended');
+    }
+  }
+
+  confirm(verification: {
+    state: InstalledTabBridgeState;
+    attempt: BridgeUpdateAttempt;
+    signal: AbortSignal;
+    result: BridgeUpdateResult;
+  }): void {
+    this.assertHeld();
+    if (this.#verified) {
+      throw new Error('Tab bridge attempt already confirmed');
+    }
+    this.#verified = verification;
+  }
+
+  release(): Promise<void> {
+    if (!this.#releasePromise) {
+      this.#held = false;
+      this.#releasePromise = this.#finish();
+    }
+    return this.#releasePromise;
+  }
+
+  async #finish(): Promise<void> {
+    try {
+      await this.#lease.release();
+      if (this.#verified) {
+        const {state, attempt, signal} = this.#verified;
+        signal.throwIfAborted();
+        await state.complete(attempt);
+      }
+    } catch (error) {
+      if (this.#verified) {
+        this.#verified.result.status = 'uncertain';
+        this.#verified.result.stage = 'cleanup';
+        this.#verified.result.code = 'failed';
+      }
+      throw error;
+    }
+  }
+}
+
 export async function acquireTabBridgeLease(
   signal: AbortSignal,
-): Promise<FileLease> {
+): Promise<TabBridgeLease> {
   signal.throwIfAborted();
   const lease = await new FileLocks(DEFAULT_TAB_OWNERSHIP_DIR).tryAcquire(
     leaseKey,
@@ -82,7 +146,7 @@ export async function acquireTabBridgeLease(
     await lease.release();
     signal.throwIfAborted();
   }
-  return lease;
+  return new TabBridgeLease(lease);
 }
 
 export class TabBridgeUpdate {
@@ -93,18 +157,19 @@ export class TabBridgeUpdate {
   }
 
   async sync(signal: AbortSignal): Promise<BridgeUpdateResult> {
-    let lease: FileLease | undefined;
+    let lease: TabBridgeLease | undefined;
     let result: BridgeUpdateResult;
     try {
       if (!(await this.#options.state.enabled())) {
         return {status: 'deferred', stage: 'state', code: 'not-opted-in'};
       }
       signal.throwIfAborted();
-      lease = await this.#options.locks.tryAcquire(leaseKey);
-      if (!lease) {
+      const acquired = await this.#options.locks.tryAcquire(leaseKey);
+      if (!acquired) {
         return {status: 'blocked', stage: 'lease', code: 'busy'};
       }
-      result = await this.#sync(signal);
+      lease = new TabBridgeLease(acquired);
+      result = await this.#sync(signal, lease);
     } catch {
       result = {
         status: 'blocked',
@@ -126,16 +191,21 @@ export class TabBridgeUpdate {
   async syncConnected(
     browser: Browser,
     signal: AbortSignal,
+    lease: TabBridgeLease,
   ): Promise<BridgeUpdateResult> {
-    return await this.#sync(signal, browser);
+    return await this.#sync(signal, lease, browser);
   }
 
-  async syncUnderLease(signal: AbortSignal): Promise<BridgeUpdateResult> {
-    return await this.#sync(signal);
+  async syncUnderLease(
+    signal: AbortSignal,
+    lease: TabBridgeLease,
+  ): Promise<BridgeUpdateResult> {
+    return await this.#sync(signal, lease);
   }
 
   async #sync(
     signal: AbortSignal,
+    lease: TabBridgeLease,
     suppliedBrowser?: Browser,
   ): Promise<BridgeUpdateResult> {
     const {state} = this.#options;
@@ -148,6 +218,7 @@ export class TabBridgeUpdate {
       code: 'unverified',
     };
     let verified = false;
+    let attempt: BridgeUpdateAttempt | undefined;
     let refusalCode: BridgeUpdateResult['code'] = 'unverified';
     const bounded = <T>(value: Promise<T>): Promise<T> =>
       raceWithTimeout(value, {
@@ -159,9 +230,11 @@ export class TabBridgeUpdate {
       browser: Browser,
       endpoint: string,
     ): Promise<void> => {
+      lease.assertHeld();
       signal.throwIfAborted();
       await state.assertCurrent();
       signal.throwIfAborted();
+      lease.assertHeld();
       if (!browser.connected || browser.wsEndpoint() !== endpoint) {
         throw new Error('Browser generation changed');
       }
@@ -192,6 +265,7 @@ export class TabBridgeUpdate {
       if (proof.status !== 'ready') {
         return {status: 'blocked', stage, code: 'unverified'};
       }
+      lease.assertHeld();
       let browser = suppliedBrowser;
       if (!browser) {
         connection = await this.#options.connect(proof.endpoint);
@@ -210,7 +284,16 @@ export class TabBridgeUpdate {
         throw new Error('Tab bridge control is busy');
       }
       const extensions = await bounded(browser.extensions());
-      const installed = extensions.get(TAB_SWITCH_EXTENSION_ID);
+      const entry = extensions.get(TAB_SWITCH_EXTENSION_ID);
+      const installed = entry
+        ? {
+            id: entry.id,
+            name: entry.name,
+            version: entry.version,
+            path: entry.path,
+            enabled: entry.enabled,
+          }
+        : undefined;
       let success: BridgeUpdateResult['status'] = 'installed';
       let needsLoad = true;
       if (installed) {
@@ -260,9 +343,22 @@ export class TabBridgeUpdate {
         refusalCode = 'busy';
         throw new Error('Tab bridge control appeared');
       }
+      const latest = (await bounded(browser.extensions())).get(
+        TAB_SWITCH_EXTENSION_ID,
+      );
+      if (
+        latest?.id !== installed?.id ||
+        latest?.name !== installed?.name ||
+        latest?.version !== installed?.version ||
+        latest?.path !== installed?.path ||
+        latest?.enabled !== installed?.enabled
+      ) {
+        throw new Error('Installed bridge eligibility changed');
+      }
       signal.throwIfAborted();
+      lease.assertHeld();
       fenced = true;
-      await state.fence();
+      attempt = await state.fence();
       signal.throwIfAborted();
       await current(browser, proof.endpoint);
       if (needsLoad) {
@@ -314,10 +410,10 @@ export class TabBridgeUpdate {
         }
       }
     }
-    if (verified) {
+    if (verified && attempt) {
       try {
         signal.throwIfAborted();
-        await state.complete();
+        lease.confirm({state, attempt, signal, result});
       } catch {
         result = {
           status: 'uncertain',
@@ -392,11 +488,13 @@ export async function installedTabBridgeOptIn(): Promise<boolean> {
 export async function syncConnectedTabBridge(
   browser: Browser,
   signal: AbortSignal,
+  lease: TabBridgeLease,
 ): Promise<BridgeUpdateResult> {
   try {
     return await installedUpdater(await installedState()).syncConnected(
       browser,
       signal,
+      lease,
     );
   } catch {
     return {status: 'blocked', stage: 'state', code: 'unverified'};
@@ -431,7 +529,7 @@ export async function withInstalledTabBridgeUpdate<T>(
       },
       sync: async () => {
         assertActive();
-        return await updater.syncUnderLease(signal);
+        return await updater.syncUnderLease(signal, lease);
       },
     });
   } finally {

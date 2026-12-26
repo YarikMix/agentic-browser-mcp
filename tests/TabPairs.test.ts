@@ -8,6 +8,7 @@ import sinon from 'sinon';
 
 import type {ParsedArguments} from '../src/config/mcp-options.js';
 import {OwnershipError} from '../src/ownership/types.js';
+import {TabBridgeLease} from '../src/TabBridgeUpdate.js';
 import {getTabDiagnostic} from '../src/TabDiagnostics.js';
 import {TabPairs} from '../src/TabPairs.js';
 import {
@@ -119,7 +120,9 @@ function pairFixture(options: Partial<ParsedArguments> = {}) {
   const assertEligible = sinon.stub().resolves();
   const beforeOpen = sinon.stub().resolves();
   const release = sinon.stub().resolves();
-  const acquireLease = sinon.stub().resolves({release});
+  const acquireLease = sinon
+    .stub()
+    .callsFake(async () => new TabBridgeLease({release}));
   const pairs = new TabPairs({
     acquireLease,
     beforeOpen,

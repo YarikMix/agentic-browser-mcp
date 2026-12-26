@@ -13,6 +13,11 @@ const manifestKey =
   'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA4sn51HxGKK7IO5m03b/W2TpCOuV27GHtuOJ3sLxdFac3MEG5OoRdD2TkO6u8/jdoRwgL91Qqg43qwQFID8L5KZxWjefU426ooev+Bv7HxY7aGGvbgdk56p9Xuv8gsvXdyn/KWSAgHp+u2mooYiGrkMBlZCoET8wZXYsp1hjW3zk3kDDY1MsgspSxM4BVzjNqu64SwiR1efI/sATs0bOu8BhLPTmRSFO/vpU/mPhEtiffQ1f6mDL5Kg5x0jooc3DwZr18oamByz/NlFHzcHyyzRU0VPvGFPRfija4OORcGKRxXsdyNwR+QZDcF3TdkgMQCWImieHLFj/AZen+8DgTKwIDAQAB';
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const hashPattern = /^[a-f0-9]{64}$/;
+const attemptIdPattern =
+  /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+// Штатный main a486919c2d8e9fad953ad8b4818604c3e4b81ec3, ровно четыре исходных файла 1.1.
+const previousPayloadHash =
+  'd1cf225fe9a3280b1ad9e68589cdb8d1ca192eb2ca6ba354eaa814b1b0456da9';
 const releasePattern = /^[a-zA-Z0-9][a-zA-Z0-9._-]*-[a-f0-9]{64}$/;
 const temporaryPattern =
   /^\.(?:prepare|write)-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
@@ -332,8 +337,9 @@ function intentValid(value) {
 
 function attemptValid(value) {
   return (
-    keys(value, 'payloadHash,phase,releaseId,version') &&
+    keys(value, 'attemptId,payloadHash,phase,releaseId,version') &&
     value.version === 1 &&
+    attemptIdPattern.test(value.attemptId) &&
     releasePattern.test(value.releaseId) &&
     hashPattern.test(value.payloadHash) &&
     ['pending', 'verified'].includes(value.phase)
@@ -351,7 +357,18 @@ export async function validateTabBridgeState(root) {
     if (name === 'intent.json' || name === 'attempt.json') {
       const value = JSON.parse(await read(file, 0o600));
       if (
-        !(name === 'intent.json' ? intentValid(value) : attemptValid(value))
+        !(name === 'intent.json'
+          ? intentValid(value)
+          : attemptValid(value) && value.phase === 'pending')
+      ) {
+        fail();
+      }
+    } else if (name.startsWith('completed-') && name.endsWith('.json')) {
+      const value = JSON.parse(await read(file, 0o600));
+      if (
+        !attemptValid(value) ||
+        value.phase !== 'verified' ||
+        name !== `completed-${value.attemptId}.json`
       ) {
         fail();
       }
@@ -625,7 +642,11 @@ export class InstalledTabBridgeState {
 
   async checkExisting(directory, version) {
     const existing = await readTabBridgePayload(directory, version);
-    if (version === '1.2') {
+    if (version === '1.1') {
+      if (existing.payloadHash !== previousPayloadHash) {
+        fail();
+      }
+    } else if (version === '1.2') {
       const expected = await readTabBridgePayload(
         path.join(this.releaseDirectory, 'tab-switch-extension'),
       );
@@ -641,10 +662,28 @@ export class InstalledTabBridgeState {
       return false;
     }
     const value = JSON.parse(await read(file, 0o600));
-    if (!attemptValid(value)) {
+    if (!attemptValid(value) || value.phase !== 'pending') {
       fail();
     }
-    return value.phase === 'pending';
+    const completionFile = path.join(
+      this.root,
+      'tab-switch',
+      `completed-${value.attemptId}.json`,
+    );
+    if (!(await stat(completionFile))) {
+      return true;
+    }
+    const completion = JSON.parse(await read(completionFile, 0o600));
+    if (
+      !attemptValid(completion) ||
+      completion.phase !== 'verified' ||
+      completion.attemptId !== value.attemptId ||
+      completion.releaseId !== value.releaseId ||
+      completion.payloadHash !== value.payloadHash
+    ) {
+      fail();
+    }
+    return false;
   }
 
   async fence() {
@@ -655,25 +694,31 @@ export class InstalledTabBridgeState {
     const intent = JSON.parse(
       await read(path.join(this.root, 'tab-switch/intent.json'), 0o600),
     );
-    await write(path.join(this.root, 'tab-switch'), 'attempt.json', {
+    const attempt = {
       version: 1,
+      attemptId: randomUUID(),
       releaseId: intent.releaseId,
       payloadHash: intent.payloadHash,
       phase: 'pending',
-    });
+    };
+    await write(path.join(this.root, 'tab-switch'), 'attempt.json', attempt);
+    return attempt;
   }
 
-  async complete() {
+  async complete(attempt) {
+    if (!attemptValid(attempt) || attempt.phase !== 'pending') {
+      fail();
+    }
     await this.assertCurrent();
-    const intent = JSON.parse(
-      await read(path.join(this.root, 'tab-switch/intent.json'), 0o600),
+    // После release публикуем только собственную квитанцию, не переписывая более новую попытку.
+    await write(
+      path.join(this.root, 'tab-switch'),
+      `completed-${attempt.attemptId}.json`,
+      {
+        ...attempt,
+        phase: 'verified',
+      },
     );
-    await write(path.join(this.root, 'tab-switch'), 'attempt.json', {
-      version: 1,
-      releaseId: intent.releaseId,
-      payloadHash: intent.payloadHash,
-      phase: 'verified',
-    });
   }
 
   async legacyProcesses() {

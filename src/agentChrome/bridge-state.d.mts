@@ -6,6 +6,13 @@ export interface BridgeBuildIdentity {
   pluginVersion: string | null;
   sourceCommit: string | null;
 }
+export interface BridgeUpdateAttempt {
+  readonly version: 1;
+  readonly attemptId: string;
+  readonly releaseId: string;
+  readonly payloadHash: string;
+  readonly phase: 'pending';
+}
 export function contentHash(root: string): Promise<string>;
 export function runningCommands(): Promise<string>;
 export function mentionsPath(
@@ -36,7 +43,7 @@ export class InstalledTabBridgeState {
   resolve(): Promise<string>;
   checkExisting(directory: string, version: string): Promise<void>;
   pending(): Promise<boolean>;
-  fence(): Promise<void>;
-  complete(): Promise<void>;
+  fence(): Promise<BridgeUpdateAttempt>;
+  complete(attempt: BridgeUpdateAttempt): Promise<void>;
   legacyProcesses(): Promise<boolean>;
 }

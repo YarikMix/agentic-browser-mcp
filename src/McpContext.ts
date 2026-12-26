@@ -793,7 +793,7 @@ export class McpContext implements Context, BrowserlessContext {
       }
       this.#tabPairs = new TabPairs({
         acquireLease: acquireTabBridgeLease,
-        beforeOpen: async signal => {
+        beforeOpen: async (signal, lease) => {
           if (
             !isNativeAgentChrome({
               platform: os.platform(),
@@ -803,7 +803,7 @@ export class McpContext implements Context, BrowserlessContext {
           ) {
             return;
           }
-          const result = await syncConnectedTabBridge(browser, signal);
+          const result = await syncConnectedTabBridge(browser, signal, lease);
           if (
             result.status === 'installed' ||
             result.status === 'updated' ||
