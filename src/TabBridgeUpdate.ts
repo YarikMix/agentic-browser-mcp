@@ -71,6 +71,18 @@ interface UpdateOptions {
 // Порядок: update.lock установщика → этот lease → guards пары; обратного захвата нет.
 const leaseKey = 'tab-switch:127.0.0.1:9333';
 
+async function readInstalledBridge(browser: Browser) {
+  const {CdpBrowser} = await loadBrowser();
+  if (!(browser instanceof CdpBrowser)) {
+    throw new Error('Tab bridge browser connection is unavailable');
+  }
+  // Puppeteer сохраняет неизменяемые метаданные расширения между inventory-запросами.
+  const {extensions} = await browser._connection.send(
+    'Extensions.getExtensions',
+  );
+  return extensions.find(extension => extension.id === TAB_SWITCH_EXTENSION_ID);
+}
+
 export class TabBridgeLease implements FileLease {
   readonly #lease: FileLease;
   #held = true;
@@ -196,17 +208,36 @@ export class TabBridgeUpdate {
     return await this.#sync(signal, lease, browser);
   }
 
+  async assertNoPending(
+    signal: AbortSignal,
+    lease: TabBridgeLease,
+  ): Promise<void> {
+    lease.assertHeld();
+    signal.throwIfAborted();
+    const {state} = this.#options;
+    await state.enabled();
+    if (await state.pending()) {
+      throw new Error(
+        'Tab bridge management is pending; explicit apply must verify its effect',
+      );
+    }
+    signal.throwIfAborted();
+    lease.assertHeld();
+  }
+
+  // Только явный apply установщика разрешает pending без повторной загрузки.
   async syncUnderLease(
     signal: AbortSignal,
     lease: TabBridgeLease,
   ): Promise<BridgeUpdateResult> {
-    return await this.#sync(signal, lease);
+    return await this.#sync(signal, lease, undefined, true);
   }
 
   async #sync(
     signal: AbortSignal,
     lease: TabBridgeLease,
     suppliedBrowser?: Browser,
+    reconcilePending = false,
   ): Promise<BridgeUpdateResult> {
     const {state} = this.#options;
     let stage: BridgeUpdateResult['stage'] = 'state';
@@ -246,24 +277,43 @@ export class TabBridgeUpdate {
       signal.throwIfAborted();
       await state.assertCurrent();
       if (await state.pending()) {
-        return {status: 'uncertain', stage: 'state', code: 'pending'};
+        if (!reconcilePending) {
+          return {status: 'uncertain', stage: 'state', code: 'pending'};
+        }
+        fenced = true;
+        attempt = await state.pendingAttempt();
+        if (!attempt) {
+          throw new Error('Pending attempt changed');
+        }
       }
       stage = 'payload';
       const verifiedPath = await state.resolve();
       signal.throwIfAborted();
       stage = 'processes';
       if (await state.legacyProcesses()) {
-        return {status: 'deferred', stage, code: 'legacy-process'};
+        return {
+          status: fenced ? 'uncertain' : 'deferred',
+          stage,
+          code: 'legacy-process',
+        };
       }
       signal.throwIfAborted();
       stage = 'listener';
       const proof = await this.#options.probe(signal);
       signal.throwIfAborted();
       if (proof.status === 'closed') {
-        return {status: 'deferred', stage, code: 'closed'};
+        return {
+          status: fenced ? 'uncertain' : 'deferred',
+          stage,
+          code: 'closed',
+        };
       }
       if (proof.status !== 'ready') {
-        return {status: 'blocked', stage, code: 'unverified'};
+        return {
+          status: fenced ? 'uncertain' : 'blocked',
+          stage,
+          code: 'unverified',
+        };
       }
       lease.assertHeld();
       let browser = suppliedBrowser;
@@ -283,17 +333,17 @@ export class TabBridgeUpdate {
         refusalCode = 'busy';
         throw new Error('Tab bridge control is busy');
       }
-      const extensions = await bounded(browser.extensions());
-      const entry = extensions.get(TAB_SWITCH_EXTENSION_ID);
-      const installed = entry
-        ? {
-            id: entry.id,
-            name: entry.name,
-            version: entry.version,
-            path: entry.path,
-            enabled: entry.enabled,
-          }
-        : undefined;
+      const installed = await bounded(readInstalledBridge(browser));
+      if (
+        attempt &&
+        (!installed ||
+          !installed.enabled ||
+          installed.name !== 'Agentic Browser Tab Switch' ||
+          installed.version !== TAB_SWITCH_VERSION ||
+          installed.path !== verifiedPath)
+      ) {
+        throw new Error('Pending bridge effect was not proved');
+      }
       let success: BridgeUpdateResult['status'] = 'installed';
       let needsLoad = true;
       if (installed) {
@@ -348,9 +398,7 @@ export class TabBridgeUpdate {
         refusalCode = 'busy';
         throw new Error('Tab bridge control appeared');
       }
-      const latest = (await bounded(browser.extensions())).get(
-        TAB_SWITCH_EXTENSION_ID,
-      );
+      const latest = await bounded(readInstalledBridge(browser));
       if (
         latest?.id !== installed?.id ||
         latest?.name !== installed?.name ||
@@ -362,8 +410,20 @@ export class TabBridgeUpdate {
       }
       signal.throwIfAborted();
       lease.assertHeld();
-      fenced = true;
-      attempt = await state.fence();
+      if (attempt) {
+        const pending = await state.pendingAttempt();
+        if (
+          !pending ||
+          pending.attemptId !== attempt.attemptId ||
+          pending.releaseId !== attempt.releaseId ||
+          pending.payloadHash !== attempt.payloadHash
+        ) {
+          throw new Error('Pending attempt changed');
+        }
+      } else {
+        fenced = true;
+        attempt = await state.fence();
+      }
       signal.throwIfAborted();
       await current(browser, proof.endpoint);
       if (needsLoad) {
@@ -375,9 +435,7 @@ export class TabBridgeUpdate {
       }
       stage = 'inventory';
       await current(browser, proof.endpoint);
-      const confirmed = (await bounded(browser.extensions())).get(
-        TAB_SWITCH_EXTENSION_ID,
-      );
+      const confirmed = await bounded(readInstalledBridge(browser));
       if (
         !confirmed ||
         confirmed.id !== TAB_SWITCH_EXTENSION_ID ||
@@ -488,6 +546,20 @@ export async function syncInstalledTabBridge(): Promise<BridgeUpdateResult> {
 
 export async function installedTabBridgeOptIn(): Promise<boolean> {
   return await (await installedState()).enabled();
+}
+
+export async function assertInstalledTabBridgeReady(
+  signal: AbortSignal,
+  lease: TabBridgeLease,
+): Promise<void> {
+  try {
+    await installedUpdater(await installedState()).assertNoPending(
+      signal,
+      lease,
+    );
+  } catch {
+    throw new Error('Tab bridge management is pending or unverified');
+  }
 }
 
 export async function syncConnectedTabBridge(

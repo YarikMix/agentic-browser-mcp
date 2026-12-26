@@ -751,6 +751,24 @@ export class InstalledTabBridgeState {
     return attempt !== undefined && !(await this.#completed(attempt));
   }
 
+  async pendingAttempt() {
+    await this.assertCurrent();
+    const attempt = await this.#attempt();
+    if (!attempt || (await this.#completed(attempt))) {
+      return undefined;
+    }
+    const intent = JSON.parse(
+      await read(path.join(this.root, 'tab-switch/intent.json'), 0o600),
+    );
+    if (
+      attempt.releaseId !== intent.releaseId ||
+      attempt.payloadHash !== intent.payloadHash
+    ) {
+      fail();
+    }
+    return attempt;
+  }
+
   async verified() {
     await this.assertCurrent();
     const attempt = await this.#attempt();

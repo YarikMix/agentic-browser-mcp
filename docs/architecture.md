@@ -197,7 +197,12 @@ structured, подделки, границы и потерю транспорт�
   opt-in `--enable-extensions`, не выводит его из категории. Под update.lock
   загружает только проверенный опубликованный GN [updater](../src/TabBridgeUpdate.ts).
   Общий lease пары охватывает activation/prepare/sync и полную уборку;
-  успех возможен лишь после outer release. Immutable payload и intent принадлежат
+  успех возможен лишь после outer release. Обе команды пары под lease проверяют
+  persisted pending до browser effects; switch не запускает синхронизацию.
+  Inventory читает свежие примитивные метаданные через проверенное browser-level
+  соединение, не кэш объектов Puppeteer. Только явный apply может подтвердить
+  точный pending payload и nonce без повторной загрузки, включая hello и cleanup
+  в текущем проверенном поколении браузера. Immutable payload и intent принадлежат
   [private state](../src/agentChrome/bridge-state.mjs), вне releases/prune.
   Preview не исполняет candidate и не подключается к Chrome; unchanged apply
   сверяет мост. Проверки: [installer и профиль](../omp/tests/install.test.ts),

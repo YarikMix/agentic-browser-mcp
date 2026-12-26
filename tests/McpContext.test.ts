@@ -13,6 +13,7 @@ import {afterEach, describe, it} from 'node:test';
 import {pathToFileURL} from 'node:url';
 import sinon from 'sinon';
 
+import {InstalledTabBridgeState} from '../src/agentChrome/bridge-state.mjs';
 import {UncaughtError} from '../src/collectors/PageCollector.js';
 import {ExtensionItemStore} from '../src/collectors/ServiceWorkerCollector.js';
 import type {ParsedArguments} from '../src/config/mcp-options.js';
@@ -87,7 +88,7 @@ import {
 } from './utils.js';
 
 describe('McpContext native tab pairs', () => {
-  async function setupPair() {
+  async function setupPair(options: Partial<ParsedArguments> = {}) {
     sinon.stub(process, 'platform').value('darwin');
     sinon
       .stub(FileLocks.prototype, 'tryAcquire')
@@ -142,6 +143,7 @@ describe('McpContext native tab pairs', () => {
         bringPagesToFront: false,
         channel: 'beta',
         performanceCrux: false,
+        ...options,
       }),
       heapSnapshotManager: sinon.createStubInstance(HeapSnapshotManager),
     });
@@ -216,6 +218,67 @@ describe('McpContext native tab pairs', () => {
       sinon.assert.notCalled(f.second.pptrPage.goto);
     } finally {
       f.context.dispose();
+    }
+  });
+
+  it('checks the native persisted pending barrier for both pair commands without repairing it', async () => {
+    using home = createTempDir('tab-pair-pending-home-');
+    const marker = process.env['CHROME_DEVTOOLS_MCP_NATIVE_TRANSPORT'];
+    delete process.env['CHROME_DEVTOOLS_MCP_NATIVE_TRANSPORT'];
+    const f = await setupPair({browserUrl: 'http://127.0.0.1:9333'});
+    try {
+      const pair = await f.context.openTabPair(
+        {
+          firstUrl: 'https://example.test/a',
+          secondUrl: 'https://example.test/b',
+        },
+        new AbortController().signal,
+      );
+      sinon.stub(os, 'homedir').returns(home.path);
+      process.env['CHROME_DEVTOOLS_MCP_NATIVE_TRANSPORT'] = 'omp-stdio';
+      const enabled = sinon
+        .stub(InstalledTabBridgeState.prototype, 'enabled')
+        .resolves(true);
+      const pending = sinon
+        .stub(InstalledTabBridgeState.prototype, 'pending')
+        .resolves(true);
+      const fence = sinon.stub(InstalledTabBridgeState.prototype, 'fence');
+      const complete = sinon.stub(
+        InstalledTabBridgeState.prototype,
+        'complete',
+      );
+      const resolve = sinon.stub(InstalledTabBridgeState.prototype, 'resolve');
+      await assert.rejects(
+        f.context.switchTab(
+          {fromPageId: pair.first.id, pageId: pair.second.id},
+          new AbortController().signal,
+        ),
+        /pending/,
+      );
+      await assert.rejects(
+        f.context.openTabPair(
+          {
+            firstUrl: 'https://example.test/a',
+            secondUrl: 'https://example.test/b',
+          },
+          new AbortController().signal,
+        ),
+        /pending/,
+      );
+      sinon.assert.calledTwice(enabled);
+      sinon.assert.calledTwice(pending);
+      sinon.assert.notCalled(fence);
+      sinon.assert.notCalled(complete);
+      sinon.assert.notCalled(resolve);
+      sinon.assert.notCalled(f.activate);
+      sinon.assert.calledOnce(f.createPair);
+    } finally {
+      f.context.dispose();
+      if (marker === undefined) {
+        delete process.env['CHROME_DEVTOOLS_MCP_NATIVE_TRANSPORT'];
+      } else {
+        process.env['CHROME_DEVTOOLS_MCP_NATIVE_TRANSPORT'] = marker;
+      }
     }
   });
 

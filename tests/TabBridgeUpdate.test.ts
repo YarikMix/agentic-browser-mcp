@@ -15,7 +15,12 @@ import {
 import {FileLocks} from '../src/ownership/FileLocks.js';
 import {TabBridgeLease, TabBridgeUpdate} from '../src/TabBridgeUpdate.js';
 import {TabSwitchBridge} from '../src/TabSwitchBridge.js';
-import {CdpExtension} from '../src/third_party/browser.js';
+import {
+  BrowserConnection,
+  CdpBrowser,
+  CdpExtension,
+  type ConnectionTransport,
+} from '../src/third_party/browser.js';
 
 import {
   createMockPuppeteerBrowser,
@@ -36,18 +41,20 @@ function updateFixture() {
   state.verified.resolves(false);
   state.legacyProcesses.resolves(false);
   let pending = false;
+  const attempt: BridgeUpdateAttempt = {
+    version: 1,
+    attemptId: '00000000-0000-4000-8000-000000000001',
+    releaseId: 'release-' + 'b'.repeat(64),
+    payloadHash: 'a'.repeat(64),
+    phase: 'pending',
+  };
   state.pending.callsFake(async () => pending);
-  state.fence.callsFake(async () => {
+  state.pendingAttempt.callsFake(async () => (pending ? attempt : undefined));
+  const fence = async () => {
     pending = true;
-    const attempt: BridgeUpdateAttempt = {
-      version: 1,
-      attemptId: '00000000-0000-4000-8000-000000000001',
-      releaseId: 'release-' + 'b'.repeat(64),
-      payloadHash: 'a'.repeat(64),
-      phase: 'pending',
-    };
     return attempt;
-  });
+  };
+  state.fence.callsFake(fence);
   state.complete.callsFake(async () => {
     pending = false;
   });
@@ -58,15 +65,22 @@ function updateFixture() {
   const browser = createMockPuppeteerBrowser(connection);
   browser.wsEndpoint.returns(endpoint);
   const extension = sinon.createStubInstance(CdpExtension);
-  const metadata = {version: '1.2', path: verifiedPath, enabled: true};
+  const metadata = {
+    id,
+    name: 'Agentic Browser Tab Switch',
+    version: '1.2',
+    path: verifiedPath,
+    enabled: true,
+  };
   sinon.stub(extension, 'id').get(() => id);
   sinon.stub(extension, 'version').get(() => metadata.version);
   sinon.stub(extension, 'path').get(() => metadata.path);
   sinon.stub(extension, 'enabled').get(() => metadata.enabled);
   sinon.stub(extension, 'name').get(() => 'Agentic Browser Tab Switch');
-  browser.extensions.onFirstCall().resolves(new Map());
-  browser.extensions.onSecondCall().resolves(new Map());
-  browser.extensions.resolves(new Map([[id, extension]]));
+  const inventory = connection.send.withArgs('Extensions.getExtensions');
+  inventory.onFirstCall().resolves({extensions: []});
+  inventory.onSecondCall().resolves({extensions: []});
+  inventory.callsFake(async () => ({extensions: [{...metadata}]}));
   const load = browser.installExtension.resolves(extension);
   connection.send.withArgs('Target.getTargets').resolves({targetInfos: []});
   const bridge = sinon.createStubInstance(TabSwitchBridge);
@@ -85,6 +99,9 @@ function updateFixture() {
   const signal = new AbortController().signal;
   return {
     state,
+    attempt,
+    fence,
+    inventory,
     locks,
     release,
     browser,
@@ -98,6 +115,14 @@ function updateFixture() {
     connect,
     make,
     run: () => make().sync(signal),
+    apply: async () => {
+      const lease = new TabBridgeLease({release});
+      try {
+        return await make().syncUnderLease(signal, lease);
+      } finally {
+        await lease.release();
+      }
+    },
     signal,
   };
 }
@@ -126,11 +151,15 @@ describe('TabBridgeUpdate', () => {
     'altered payload',
     'busy control',
     'unknown version',
+    'unsupported inventory',
   ]) {
     it(`refuses ${refusal} without loading`, async () => {
       const f = updateFixture();
       if (refusal === 'foreign listener') {
         f.probe.resolves({status: 'blocked'});
+      }
+      if (refusal === 'unsupported inventory') {
+        f.inventory.rejects(new Error('private unsupported protocol'));
       }
       if (refusal === 'stale actor') {
         f.state.assertCurrent.rejects(new Error('stale'));
@@ -140,15 +169,11 @@ describe('TabBridgeUpdate', () => {
       }
       if (refusal === 'disabled bridge') {
         f.metadata.enabled = false;
-        f.browser.extensions
-          .onFirstCall()
-          .resolves(new Map([[id, f.extension]]));
+        f.inventory.onFirstCall().resolves({extensions: [f.metadata]});
       }
       if (refusal === 'newer version' || refusal === 'unknown version') {
         f.metadata.version = refusal === 'newer version' ? '1.3' : '0.9';
-        f.browser.extensions
-          .onFirstCall()
-          .resolves(new Map([[id, f.extension]]));
+        f.inventory.onFirstCall().resolves({extensions: [f.metadata]});
       }
       if (refusal === 'busy control') {
         f.connection.send.withArgs('Target.getTargets').resolves({
@@ -214,23 +239,72 @@ describe('TabBridgeUpdate', () => {
   }
 
   for (const change of ['disabled', 'newer version']) {
-    it(`blocks when the user changes the bridge to ${change} between pre-load inventories`, async () => {
+    it(`blocks ${change} from fresh root inventory despite a real CdpBrowser cached extension`, async () => {
       const f = updateFixture();
-      f.metadata.version = '1.1';
-      f.metadata.path = '/isolated/manual-bridge';
+      const old = {
+        ...f.metadata,
+        version: '1.1',
+        path: '/isolated/manual-bridge',
+      };
+      const changed = {...old};
+      if (change === 'disabled') {
+        changed.enabled = false;
+      } else {
+        changed.version = '1.3';
+      }
+      let reads = 0;
+      const transport: ConnectionTransport = {
+        send(message) {
+          const command = JSON.parse(message);
+          let result: object = {targetInfos: []};
+          if (command.method === 'Extensions.getExtensions') {
+            reads++;
+            result = {extensions: [reads < 3 ? old : changed]};
+          }
+          queueMicrotask(() =>
+            transport.onmessage?.(JSON.stringify({id: command.id, result})),
+          );
+        },
+        close() {},
+      };
+      const connection = new BrowserConnection(
+        endpoint,
+        transport,
+        0,
+        1000,
+        false,
+        undefined,
+        () => undefined,
+      );
+      const browser = new CdpBrowser(
+        connection,
+        [],
+        null,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        true,
+        true,
+        false,
+        undefined,
+        undefined,
+        () => undefined,
+      );
+      const load = sinon
+        .stub(browser, 'installExtension')
+        .resolves(f.extension);
+      f.connect.resolves({browser, disconnect: f.disconnect});
       f.state.checkExisting.resolves();
-      f.browser.extensions.onFirstCall().resolves(new Map([[id, f.extension]]));
-      f.browser.extensions.onSecondCall().callsFake(async () => {
-        if (change === 'disabled') {
-          f.metadata.enabled = false;
-        } else {
-          f.metadata.version = '1.3';
-        }
-        return new Map([[id, f.extension]]);
-      });
-      assert.equal((await f.run()).status, 'blocked');
-      sinon.assert.notCalled(f.load);
-      sinon.assert.notCalled(f.state.fence);
+      try {
+        assert.equal((await browser.extensions()).get(id)?.version, '1.1');
+        assert.equal((await f.run()).status, 'blocked');
+        sinon.assert.notCalled(load);
+        sinon.assert.notCalled(f.state.fence);
+      } finally {
+        connection.dispose();
+      }
     });
   }
 
@@ -260,7 +334,7 @@ describe('TabBridgeUpdate', () => {
     const f = updateFixture();
     f.metadata.version = '1.1';
     f.metadata.path = previous;
-    f.browser.extensions.onFirstCall().resolves(new Map([[id, f.extension]]));
+    f.inventory.onFirstCall().resolves({extensions: [f.metadata]});
     f.state.checkExisting.callsFake((directory, version) =>
       state.checkExisting(directory, version),
     );
@@ -277,11 +351,123 @@ describe('TabBridgeUpdate', () => {
     sinon.assert.notCalled(f.state.complete);
   });
 
+  it('only explicit apply reconciles the exact pending attempt after a lost load response without a second load', async () => {
+    const f = updateFixture();
+    f.load.rejects(new Error('private lost response'));
+    assert.equal((await f.run()).status, 'uncertain');
+    assert.equal((await f.run()).status, 'uncertain');
+    const ordinaryLease = new TabBridgeLease({release: f.release});
+    assert.equal(
+      (await f.make().syncConnected(f.browser, f.signal, ordinaryLease)).status,
+      'uncertain',
+    );
+    await ordinaryLease.release();
+    sinon.assert.notCalled(f.state.complete);
+    assert.deepEqual(await f.apply(), {status: 'verified'});
+    sinon.assert.calledOnceWithExactly(f.load, verifiedPath);
+    sinon.assert.calledOnce(f.state.fence);
+    sinon.assert.calledOnceWithExactly(f.state.complete, f.attempt);
+    sinon.assert.calledOnce(f.bridge.withObservation);
+    assert.equal(await f.state.pending(), false);
+  });
+
+  for (const failure of [
+    'payload mismatch',
+    'payload bytes',
+    'identity',
+    'disabled',
+    'path',
+    'version',
+    'generation',
+    'hello',
+    'cleanup',
+  ]) {
+    it(`keeps pending uncertainty when explicit recovery cannot prove ${failure}`, async () => {
+      const f = updateFixture();
+      f.load.rejects(new Error('private lost response'));
+      assert.equal((await f.run()).status, 'uncertain');
+      if (failure === 'payload mismatch') {
+        f.state.pendingAttempt.rejects(new Error('private mismatch'));
+      } else if (failure === 'payload bytes') {
+        f.state.resolve.rejects(new Error('private changed bytes'));
+      } else if (failure === 'identity') {
+        f.metadata.id = 'other';
+      } else if (failure === 'disabled') {
+        f.metadata.enabled = false;
+      } else if (failure === 'path') {
+        f.metadata.path = '/isolated/other';
+      } else if (failure === 'version') {
+        f.metadata.version = '1.3';
+      } else if (failure === 'generation') {
+        f.probe
+          .onCall(f.probe.callCount + 1)
+          .resolves({status: 'ready', endpoint: endpoint + '-changed'});
+      } else if (failure === 'hello') {
+        f.bridge.withObservation.rejects(new Error('private hello'));
+      } else {
+        f.disconnect.rejects(new Error('private cleanup'));
+      }
+      const result = await f.apply();
+      assert.equal(result.status, 'uncertain');
+      assert.doesNotMatch(JSON.stringify(result), /private|isolated|devtools/);
+      assert.equal(await f.state.pending(), true);
+      sinon.assert.notCalled(f.state.complete);
+      sinon.assert.calledOnceWithExactly(f.load, verifiedPath);
+      sinon.assert.calledOnce(f.state.fence);
+    });
+  }
+
+  it('reconciles a completed load whose original disconnect failed only after new cleanup succeeds', async () => {
+    const f = updateFixture();
+    f.disconnect.onFirstCall().rejects(new Error('private cleanup'));
+    assert.equal((await f.run()).status, 'uncertain');
+    assert.equal(await f.state.pending(), true);
+    sinon.assert.notCalled(f.state.complete);
+    f.bridge.withObservation.resetHistory();
+    f.disconnect.resetHistory();
+    f.release.resetHistory();
+    assert.deepEqual(await f.apply(), {status: 'verified'});
+    sinon.assert.calledOnceWithExactly(f.load, verifiedPath);
+    sinon.assert.calledOnce(f.state.fence);
+    sinon.assert.calledOnceWithExactly(f.state.complete, f.attempt);
+    sinon.assert.callOrder(
+      f.bridge.withObservation,
+      f.disconnect,
+      f.release,
+      f.state.complete,
+    );
+  });
+
+  it('keeps pending when recovery loses its exact nonce before hello', async () => {
+    const f = updateFixture();
+    f.load.rejects(new Error('private lost response'));
+    assert.equal((await f.run()).status, 'uncertain');
+    f.state.pendingAttempt.onSecondCall().resolves({
+      ...f.attempt,
+      attemptId: '00000000-0000-4000-8000-000000000002',
+    });
+    assert.equal((await f.apply()).status, 'uncertain');
+    sinon.assert.notCalled(f.bridge.withObservation);
+    sinon.assert.notCalled(f.state.complete);
+    sinon.assert.calledOnceWithExactly(f.load, verifiedPath);
+  });
+
+  it('does not complete recovered evidence before the enclosing lease cleanup succeeds', async () => {
+    const f = updateFixture();
+    f.load.rejects(new Error('private lost response'));
+    assert.equal((await f.run()).status, 'uncertain');
+    f.release.rejects(new Error('private lease cleanup'));
+    await assert.rejects(f.apply());
+    assert.equal(await f.state.pending(), true);
+    sinon.assert.notCalled(f.state.complete);
+    sinon.assert.calledOnceWithExactly(f.load, verifiedPath);
+  });
+
   it('verifies the same managed version without reinstallation', async () => {
     const f = updateFixture();
     f.state.verified.resolves(true);
-    f.browser.extensions.onFirstCall().resolves(new Map([[id, f.extension]]));
-    f.browser.extensions.onSecondCall().resolves(new Map([[id, f.extension]]));
+    f.inventory.onFirstCall().resolves({extensions: [f.metadata]});
+    f.inventory.onSecondCall().resolves({extensions: [f.metadata]});
     assert.equal((await f.run()).status, 'verified');
     sinon.assert.notCalled(f.load);
     sinon.assert.calledOnce(f.bridge.withObservation);
@@ -289,14 +475,15 @@ describe('TabBridgeUpdate', () => {
 
   it('updates stock unpacked 1.1 without uninstalling it', async () => {
     const f = updateFixture();
-    const old = sinon.createStubInstance(CdpExtension);
-    sinon.stub(old, 'id').get(() => id);
-    sinon.stub(old, 'version').get(() => '1.1');
-    sinon.stub(old, 'path').get(() => '/isolated/manual-bridge');
-    sinon.stub(old, 'enabled').get(() => true);
-    sinon.stub(old, 'name').get(() => 'Agentic Browser Tab Switch');
-    f.browser.extensions.onFirstCall().resolves(new Map([[id, old]]));
-    f.browser.extensions.onSecondCall().resolves(new Map([[id, old]]));
+    const previous = {
+      id,
+      name: 'Agentic Browser Tab Switch',
+      version: '1.1',
+      path: '/isolated/manual-bridge',
+      enabled: true,
+    };
+    f.inventory.onFirstCall().resolves({extensions: [previous]});
+    f.inventory.onSecondCall().resolves({extensions: [previous]});
     f.state.checkExisting.resolves();
     assert.equal((await f.run()).status, 'updated');
     sinon.assert.calledOnceWithExactly(f.load, verifiedPath);
@@ -323,7 +510,7 @@ describe('TabBridgeUpdate', () => {
         f.disconnect.rejects(new Error('private cleanup'));
       }
       if (failure === 'post-load inventory') {
-        f.browser.extensions.onThirdCall().resolves(new Map());
+        f.inventory.onThirdCall().resolves({extensions: []});
       }
       if (failure === 'wrong load ID') {
         const other = sinon.createStubInstance(CdpExtension);
@@ -365,9 +552,13 @@ describe('TabBridgeUpdate', () => {
     const f = updateFixture();
     const controller = new AbortController();
     f.state.fence.callsFake(async () => {
+      const attempt = await f.fence();
       controller.abort();
+      return attempt;
     });
     assert.equal((await f.make().sync(controller.signal)).status, 'uncertain');
+    assert.equal(await f.state.pending(), true);
+    sinon.assert.notCalled(f.state.complete);
     sinon.assert.notCalled(f.load);
   });
 
@@ -415,8 +606,8 @@ describe('TabBridgeUpdate', () => {
   it('keeps repeated synchronized opens read-only without a deployment fence or duplicate hello', async () => {
     const f = updateFixture();
     f.state.verified.resolves(true);
-    f.browser.extensions.onFirstCall().resolves(new Map([[id, f.extension]]));
-    f.browser.extensions.onSecondCall().resolves(new Map([[id, f.extension]]));
+    f.inventory.onFirstCall().resolves({extensions: [f.metadata]});
+    f.inventory.onSecondCall().resolves({extensions: [f.metadata]});
     for (let index = 0; index < 4; index++) {
       const lease = new TabBridgeLease({release: f.release});
       assert.deepEqual(
@@ -434,8 +625,8 @@ describe('TabBridgeUpdate', () => {
   it('does not poison later opens when an already-synchronized open is cancelled', async () => {
     const f = updateFixture();
     const controller = new AbortController();
-    f.browser.extensions.onFirstCall().resolves(new Map([[id, f.extension]]));
-    f.browser.extensions.onSecondCall().resolves(new Map([[id, f.extension]]));
+    f.inventory.onFirstCall().resolves({extensions: [f.metadata]});
+    f.inventory.onSecondCall().resolves({extensions: [f.metadata]});
     f.state.verified.callsFake(async () => {
       controller.abort();
       return true;
@@ -465,8 +656,8 @@ describe('TabBridgeUpdate', () => {
 
   it('still strictly verifies a deferred sync without a completed current-release proof', async () => {
     const f = updateFixture();
-    f.browser.extensions.onFirstCall().resolves(new Map([[id, f.extension]]));
-    f.browser.extensions.onSecondCall().resolves(new Map([[id, f.extension]]));
+    f.inventory.onFirstCall().resolves({extensions: [f.metadata]});
+    f.inventory.onSecondCall().resolves({extensions: [f.metadata]});
     const lease = new TabBridgeLease({release: f.release});
     assert.equal(
       (await f.make().syncConnected(f.browser, f.signal, lease)).status,

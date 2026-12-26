@@ -174,7 +174,13 @@ Upstream — только донор. Исключённые подсистем�
   заменяет ручное обновление. `omp/install.mjs` под update.lock импортирует только
   проверенный опубликованный GN `TabBridgeUpdate.js`; общий lease охватывает
   активацию, prepare, sync и cleanup. Приватный intent отделён от категории,
-  immutable payload живёт вне releases. Unchanged apply тоже сверяет мост;
+  immutable payload живёт вне releases. Обе команды пары проверяют pending под
+  lease до browser effects, switch не синхронизирует и не восстанавливает мост.
+  Inventory обходит immutable-кэш Puppeteer через свежий browser-level CDP-ответ.
+  Только явный apply разрешает точный pending nonce после доказательства его
+  payload/ID/path/version/enabled, hello и cleanup в проверенном поколении;
+  повторной загрузки и сброса несовпадающей попытки нет.
+  Unchanged apply тоже сверяет мост;
   blocked/uncertain не означают поставку и дают CLI exit 2. Закрытая Beta и старый
   MCP откладывают синхронизацию до первой пары после restart OMP владельцем.
   Проверки: [installer](../omp/tests/install.test.ts),

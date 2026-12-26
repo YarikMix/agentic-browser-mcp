@@ -65,6 +65,7 @@ type SwitchResult = TabSwitchReceipt | TabSwitchBridgeError;
 
 interface TabPairsOptions {
   acquireLease(signal: AbortSignal): Promise<TabBridgeLease>;
+  assertNoPending(signal: AbortSignal, lease: TabBridgeLease): Promise<void>;
   beforeOpen(signal: AbortSignal, lease: TabBridgeLease): Promise<void>;
   browser: Browser;
   assertEligible(signal: AbortSignal): Promise<void>;
@@ -141,6 +142,8 @@ export class TabPairs {
       lease = await this.#options.acquireLease(controller.signal);
       controller.signal.throwIfAborted();
       diagnostic.phase('eligibility');
+      await this.#options.assertNoPending(controller.signal, lease);
+      controller.signal.throwIfAborted();
       await this.#options.assertEligible(controller.signal);
       controller.signal.throwIfAborted();
       diagnostic.passed('eligibility');

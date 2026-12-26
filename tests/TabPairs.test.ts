@@ -6,9 +6,11 @@ import assert from 'node:assert/strict';
 import {describe, it} from 'node:test';
 import sinon from 'sinon';
 
+import {InstalledTabBridgeState} from '../src/agentChrome/bridge-state.mjs';
 import type {ParsedArguments} from '../src/config/mcp-options.js';
+import {FileLocks} from '../src/ownership/FileLocks.js';
 import {OwnershipError} from '../src/ownership/types.js';
-import {TabBridgeLease} from '../src/TabBridgeUpdate.js';
+import {TabBridgeLease, TabBridgeUpdate} from '../src/TabBridgeUpdate.js';
 import {getTabDiagnostic} from '../src/TabDiagnostics.js';
 import {TabPairs} from '../src/TabPairs.js';
 import {
@@ -119,12 +121,16 @@ function pairFixture(options: Partial<ParsedArguments> = {}) {
   const publish = sinon.spy();
   const assertEligible = sinon.stub().resolves();
   const beforeOpen = sinon.stub().resolves();
+  const assertNoPending = sinon
+    .stub<[AbortSignal, TabBridgeLease], Promise<void>>()
+    .resolves();
   const release = sinon.stub().resolves();
   const acquireLease = sinon
     .stub()
     .callsFake(async () => new TabBridgeLease({release}));
   const pairs = new TabPairs({
     acquireLease,
+    assertNoPending,
     beforeOpen,
     browser,
     assertEligible,
@@ -153,6 +159,7 @@ function pairFixture(options: Partial<ParsedArguments> = {}) {
     pairs,
     bridge,
     assertEligible,
+    assertNoPending,
     beforeOpen,
     acquireLease,
     release,
@@ -181,6 +188,93 @@ describe('TabPairs', () => {
     sinon.assert.notCalled(f.ownership.withActiveSession);
     sinon.assert.notCalled(f.bridge.withObservation);
     sinon.assert.callOrder(f.acquireLease, f.beforeOpen, f.release);
+  });
+
+  it(
+    'blocks switch dispatch under the lease while a timed-out install promise is still pending',
+    {timeout: 5000},
+    async () => {
+      const f = pairFixture();
+      await f.open();
+      const state = sinon.createStubInstance(InstalledTabBridgeState);
+      state.enabled.resolves(true);
+      state.assertCurrent.resolves();
+      state.resolve.resolves('/isolated/tab-switch/' + 'a'.repeat(64));
+      state.legacyProcesses.resolves(false);
+      let pending = false;
+      state.pending.callsFake(async () => pending);
+      state.fence.callsFake(async () => {
+        pending = true;
+        return {
+          version: 1,
+          attemptId: '00000000-0000-4000-8000-000000000001',
+          releaseId: 'release-' + 'b'.repeat(64),
+          payloadHash: 'a'.repeat(64),
+          phase: 'pending',
+        };
+      });
+      const endpoint =
+        'ws://127.0.0.1:9333/devtools/browser/12345678-1234-4123-8123-123456789abc';
+      f.browser.wsEndpoint.returns(endpoint);
+      f.connection.send
+        .withArgs('Extensions.getExtensions')
+        .resolves({extensions: []});
+      const started = Promise.withResolvers<void>();
+      const install = Promise.withResolvers<never>();
+      f.browser.installExtension.callsFake(() => {
+        started.resolve();
+        return install.promise;
+      });
+      const locks = sinon.createStubInstance(FileLocks);
+      locks.tryAcquire.resolves({release: f.release});
+      const updater = new TabBridgeUpdate({
+        state,
+        locks,
+        probe: async () => ({status: 'ready', endpoint}),
+        connect: async () => ({browser: f.browser, disconnect: async () => {}}),
+        bridge: () => f.bridge,
+      });
+      f.assertNoPending.callsFake((signal, lease) =>
+        updater.assertNoPending(signal, lease),
+      );
+      const clock = sinon.useFakeTimers({
+        toFake: ['setTimeout', 'clearTimeout'],
+      });
+      try {
+        const update = updater.sync(new AbortController().signal);
+        await started.promise;
+        await clock.tickAsync(5001);
+        assert.equal((await update).status, 'uncertain');
+        f.ownership.withOwnedPair.resetHistory();
+        f.bridge.withObservation.resetHistory();
+        await assert.rejects(
+          f.pairs.switch(
+            {fromPageId: 101, pageId: 102},
+            new AbortController().signal,
+          ),
+          /pending/,
+        );
+        sinon.assert.notCalled(f.ownership.withOwnedPair);
+        sinon.assert.notCalled(f.bridge.withObservation);
+        sinon.assert.notCalled(f.bridge.activate);
+        sinon.assert.calledOnce(f.beforeOpen);
+        sinon.assert.notCalled(state.complete);
+        assert.equal(pending, true);
+      } finally {
+        install.reject(new Error('isolated late response'));
+        clock.restore();
+      }
+    },
+  );
+
+  it('blocks open before synchronization when the persisted management barrier is pending', async () => {
+    const f = pairFixture();
+    f.assertNoPending.rejects(new Error('Tab bridge management is pending'));
+    await assert.rejects(f.open(), /pending/);
+    sinon.assert.notCalled(f.beforeOpen);
+    sinon.assert.notCalled(f.ownership.withActiveSession);
+    sinon.assert.notCalled(f.bridge.withObservation);
+    sinon.assert.callOrder(f.acquireLease, f.assertNoPending, f.release);
   });
 
   it('invalidates the pair if lease cleanup fails after successful creation', async () => {

@@ -57,6 +57,7 @@ import type {TraceResult} from './processors/PerformanceTrace.js';
 import type {TabOwnershipContext} from './TabOwnershipContext.js';
 import {
   acquireTabBridgeLease,
+  assertInstalledTabBridgeReady,
   syncConnectedTabBridge,
 } from './TabBridgeUpdate.js';
 import {TabPairs} from './TabPairs.js';
@@ -793,6 +794,17 @@ export class McpContext implements Context, BrowserlessContext {
       }
       this.#tabPairs = new TabPairs({
         acquireLease: acquireTabBridgeLease,
+        assertNoPending: async (signal, lease) => {
+          if (
+            isNativeAgentChrome({
+              platform: os.platform(),
+              marker: process.env['CHROME_DEVTOOLS_MCP_NATIVE_TRANSPORT'],
+              ...this.#config.resolved,
+            })
+          ) {
+            await assertInstalledTabBridgeReady(signal, lease);
+          }
+        },
         beforeOpen: async (signal, lease) => {
           if (
             !isNativeAgentChrome({

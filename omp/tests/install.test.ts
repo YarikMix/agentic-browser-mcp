@@ -208,6 +208,54 @@ test('managed tab bridge prepares immutable bytes bound to release and profile u
   }
 });
 
+test('explicit recovery reads the exact durable pending nonce without changing or clearing it', async () => {
+  const f = await tabBridgeStateFixture();
+  try {
+    const lock = await acquireUpdateLock(f.state);
+    try {
+      await f.bridge.prepare();
+    } finally {
+      await lock.release();
+    }
+    const attempt = await f.bridge.fence();
+    const root = path.join(f.state, 'tab-switch');
+    const before = await snapshot(root);
+    assert.deepEqual(await f.bridge.pendingAttempt(), attempt);
+    assert.deepEqual(await snapshot(root), before);
+    const intentFile = path.join(root, 'intent.json');
+    const bytes = await fs.readFile(intentFile, 'utf8');
+    const intent = JSON.parse(bytes);
+    for (const mismatch of ['releaseId', 'payloadHash']) {
+      const changed = {
+        ...attempt,
+        [mismatch]:
+          mismatch === 'releaseId' ? 'other-' + 'c'.repeat(64) : 'c'.repeat(64),
+      };
+      await fs.writeFile(
+        path.join(root, 'attempt.json'),
+        JSON.stringify(changed) + '\n',
+        {mode: 0o600},
+      );
+      await assert.rejects(f.bridge.pendingAttempt());
+      assert.equal(await f.bridge.pending(), true);
+      assert.deepEqual(
+        JSON.parse(await fs.readFile(intentFile, 'utf8')),
+        intent,
+      );
+    }
+    await fs.writeFile(
+      path.join(root, 'attempt.json'),
+      JSON.stringify(attempt) + '\n',
+      {mode: 0o600},
+    );
+    await f.bridge.complete(attempt);
+    assert.equal(await f.bridge.pendingAttempt(), undefined);
+    assert.equal(await f.bridge.pending(), false);
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test('an old cleanup completion cannot clear the durable barrier of a newer attempt', async () => {
   const f = await tabBridgeStateFixture();
   try {
