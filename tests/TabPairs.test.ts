@@ -7,6 +7,7 @@ import {describe, it} from 'node:test';
 import sinon from 'sinon';
 
 import type {ParsedArguments} from '../src/config/mcp-options.js';
+import {OwnershipError} from '../src/ownership/types.js';
 import {TabPairs} from '../src/TabPairs.js';
 import {
   TabSwitchBridge,
@@ -26,6 +27,7 @@ import {
   createMockTabOwnershipContext,
   createMockVisibilityDocument,
 } from './mocks.js';
+import {createTestTabOwnership} from './utils.js';
 
 function pairFixture(options: Partial<ParsedArguments> = {}) {
   sinon.stub(process, 'platform').value('darwin');
@@ -681,6 +683,185 @@ describe('TabPairs', () => {
     assert.equal(f.selected(), 102);
     assert.equal(guarded, false);
   });
+
+  for (const targetId of ['first', 'second']) {
+    for (const cancelled of [false, true]) {
+      it(
+        `holds the ${targetId} ownership revision through native cleanup and ${cancelled ? 'cancellation' : 'selection'}`,
+        {timeout: 2000},
+        async () => {
+          await using ownership = createTestTabOwnership('browser');
+          const f = pairFixture();
+          let selectedAtGuardExit = 0;
+          f.ownership.registerCreated.callsFake(
+            ownership.tabOwnership.registerCreated.bind(ownership.tabOwnership),
+          );
+          f.ownership.withOwnedPair.callsFake(
+            async (first, second, action) =>
+              await ownership.tabOwnership.withOwnedPair(
+                first,
+                second,
+                async revisions => {
+                  try {
+                    return await action(revisions);
+                  } finally {
+                    selectedAtGuardExit = f.selected();
+                  }
+                },
+              ),
+          );
+          await f.open();
+          const acquire = ownership.store.locks.acquire.bind(
+            ownership.store.locks,
+          );
+          sinon.stub(ownership.store.locks, 'acquire').callsFake(async key => {
+            if (!key.startsWith('tab:')) {
+              return await acquire(key);
+            }
+            const lease = await ownership.store.locks.tryAcquire(key);
+            if (!lease) {
+              throw new OwnershipError('OWNERSHIP_BUSY');
+            }
+            return lease;
+          });
+          const key = {browserId: 'browser', targetId};
+          const before = await ownership.store.readTab(key);
+          assert.ok(before);
+          const cleanupStarted = Promise.withResolvers<void>();
+          const finishCleanup = Promise.withResolvers<void>();
+          f.bridge.withObservation.callsFake(async (_signal, action) => {
+            const result = await action();
+            cleanupStarted.resolve();
+            await finishCleanup.promise;
+            return result;
+          });
+          const controller = new AbortController();
+          let finished = false;
+          const switching = f.pairs.switch(
+            {fromPageId: 101, pageId: 102},
+            controller.signal,
+          );
+          const settled = switching.then(
+            () => {
+              finished = true;
+            },
+            () => {
+              finished = true;
+            },
+          );
+          try {
+            await cleanupStarted.promise;
+            assert.equal(f.selected(), 101);
+            assert.equal(finished, false);
+            await assert.rejects(
+              ownership.tabOwnership.manage(targetId, {action: 'offer'}),
+              {code: 'OWNERSHIP_BUSY'},
+            );
+            await assert.rejects(
+              ownership.tabOwnership.manage(targetId, {action: 'cancel'}),
+              {code: 'OWNERSHIP_BUSY'},
+            );
+            await assert.rejects(
+              ownership.tabOwnership.manage(targetId, {
+                action: 'release',
+                confirm: true,
+              }),
+              {code: 'OWNERSHIP_BUSY'},
+            );
+            assert.deepEqual(await ownership.store.readTab(key), before);
+            if (cancelled) {
+              controller.abort(new Error('Cancelled during native cleanup'));
+              await assert.rejects(
+                ownership.tabOwnership.manage(targetId, {action: 'cancel'}),
+                {code: 'OWNERSHIP_BUSY'},
+              );
+              assert.equal(finished, false);
+              assert.equal(f.selected(), 101);
+            }
+            finishCleanup.resolve();
+            if (cancelled) {
+              await assert.rejects(switching, TabOperationError);
+              assert.equal(f.selected(), 101);
+              assert.equal(selectedAtGuardExit, 101);
+            } else {
+              assert.deepEqual(await switching, {
+                fromPageId: 101,
+                activePageId: 102,
+                visibility: 'confirmed',
+              });
+              assert.equal(f.selected(), 102);
+              assert.equal(selectedAtGuardExit, 102);
+            }
+            await settled;
+            sinon.assert.calledOnceWithExactly(
+              f.bridge.activate,
+              f.native,
+              11,
+              12,
+              f.bridge.withObservation.lastCall.args[0],
+            );
+            for (const member of ['first', 'second']) {
+              await ownership.tabOwnership.manage(member, {action: 'cancel'});
+            }
+            const after = await ownership.store.readTab(key);
+            assert.ok(after);
+            assert.notEqual(after.revision, before.revision);
+            await ownership.tabOwnership.manage(targetId, {
+              action: 'release',
+              confirm: true,
+            });
+            assert.deepEqual(
+              await ownership.tabOwnership.getOwnership(targetId),
+              {state: 'unowned'},
+            );
+          } finally {
+            finishCleanup.resolve();
+            await Promise.allSettled([switching, settled]);
+            f.pairs.dispose();
+          }
+        },
+      );
+    }
+  }
+
+  for (const activated of [false, true]) {
+    it(`invalidates the pair after guard release failure ${activated ? 'without rolling back committed selection' : 'without preserving a wrong-from refusal'}`, async () => {
+      const f = pairFixture();
+      await f.open();
+      const cause = new Error('Ownership guard release failed');
+      f.ownership.withOwnedPair.callsFake(async (_first, _second, action) => {
+        await action(['first-revision', 'second-revision']);
+        throw cause;
+      });
+      await assert.rejects(
+        f.pairs.switch(
+          activated
+            ? {fromPageId: 101, pageId: 102}
+            : {fromPageId: 102, pageId: 101},
+          new AbortController().signal,
+        ),
+        error => {
+          if (activated) {
+            assert.ok(error instanceof TabOperationError);
+            assert.equal(error.cause, cause);
+            assert.equal(error.tabOperation.status, 'uncertain');
+          } else {
+            assert.equal(error, cause);
+          }
+          return true;
+        },
+      );
+      assert.equal(f.selected(), activated ? 102 : 101);
+      await assert.rejects(
+        f.pairs.switch(
+          {fromPageId: 101, pageId: 102},
+          new AbortController().signal,
+        ),
+        /same valid pair/,
+      );
+      assert.equal(f.bridge.activate.callCount, activated ? 1 : 0);
+    });
+  }
 
   it('serializes opposite directions on the context pair queue', async () => {
     const f = pairFixture();

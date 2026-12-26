@@ -729,13 +729,13 @@ export class TabPairs {
       );
       let survivingPageIds: number[] = [];
       try {
-        const result = await this.#options.bridge.withObservation<SwitchResult>(
-          controller.signal,
-          () =>
-            this.#options.ownership.withOwnedPair(
-              pair.first.page.targetId,
-              pair.second.page.targetId,
-              async revisions => {
+        const result = await this.#options.ownership.withOwnedPair(
+          pair.first.page.targetId,
+          pair.second.page.targetId,
+          async revisions => {
+            const result = await this.#options.bridge.withObservation(
+              controller.signal,
+              async (): Promise<SwitchResult> => {
                 const from =
                   pair.first.page.id === input.fromPageId
                     ? pair.first
@@ -909,7 +909,18 @@ export class TabPairs {
                   throw cause;
                 }
               },
-            ),
+            );
+            this.#checkPair(pair);
+            controller.signal.throwIfAborted();
+            if (!(result instanceof TabSwitchBridgeError)) {
+              this.#options.select(
+                pair.first.page.id === input.pageId
+                  ? pair.first.page
+                  : pair.second.page,
+              );
+            }
+            return result;
+          },
         );
         this.#checkPair(pair);
         controller.signal.throwIfAborted();
@@ -917,11 +928,6 @@ export class TabPairs {
           preservePair = true;
           throw result;
         }
-        this.#options.select(
-          pair.first.page.id === input.pageId
-            ? pair.first.page
-            : pair.second.page,
-        );
         return result;
       } catch (cause) {
         if (!preservePair) {
