@@ -31,7 +31,6 @@ import {SnapshotFormatter} from './formatters/SnapshotFormatter.js';
 import {WebAuthnFormatter} from './formatters/WebAuthnFormatter.js';
 import type {McpContext} from './McpContext.js';
 import type {McpPage} from './McpPage.js';
-import {getTabDiagnostic, type TabDiagnostic} from './TabDiagnostics.js';
 import {OwnershipError} from './ownership/types.js';
 import type {
   DuplicateStringGroup,
@@ -49,6 +48,7 @@ import {
   type InsightName,
   type TraceResult,
 } from './processors/PerformanceTrace.js';
+import {getTabDiagnostic, type TabDiagnostic} from './TabDiagnostics.js';
 import {TextSnapshot} from './TextSnapshot.js';
 import {
   DevTools,

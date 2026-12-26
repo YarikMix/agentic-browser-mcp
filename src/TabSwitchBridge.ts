@@ -13,7 +13,6 @@ import {
   type TabDiagnosticReason,
   type TabBridgeStage as BridgeStage,
 } from './TabDiagnostics.js';
-
 import type {
   CdpBrowser,
   BrowserCDPSession,

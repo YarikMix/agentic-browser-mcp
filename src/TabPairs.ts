@@ -5,13 +5,13 @@
 import {readBrowserTargetSnapshot} from './BrowserTargetSnapshot.js';
 import type {ReadonlyServerConfig} from './config/ServerConfig.js';
 import type {McpPage} from './McpPage.js';
-import type {TabOwnershipContext} from './TabOwnershipContext.js';
 import {
   TabDiagnostics,
   markTabFailure,
   tabFailureReason,
   type TabSide,
 } from './TabDiagnostics.js';
+import type {TabOwnershipContext} from './TabOwnershipContext.js';
 import {
   TabSwitchBridgeError,
   type NativePair,

@@ -13,13 +13,13 @@ import type {TargetUniverse} from '../src/devtools/DevtoolsUtils.js';
 import {ConsoleFormatter} from '../src/formatters/ConsoleFormatter.js';
 import type {McpContext} from '../src/McpContext.js';
 import {McpResponse} from '../src/McpResponse.js';
-import {TabDiagnostics} from '../src/TabDiagnostics.js';
 import {
   parseRawTraceBuffer,
   traceResultIsSuccess,
   type InsightName,
   type TraceResult,
 } from '../src/processors/PerformanceTrace.js';
+import {TabDiagnostics} from '../src/TabDiagnostics.js';
 import {TextSnapshot} from '../src/TextSnapshot.js';
 import {DevTools} from '../src/third_party/browser.js';
 import {
