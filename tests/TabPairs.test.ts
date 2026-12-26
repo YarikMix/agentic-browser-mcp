@@ -34,6 +34,7 @@ import {
 import {createTestTabOwnership} from './utils.js';
 
 function pairFixture(options: Partial<ParsedArguments> = {}) {
+  const events: string[] = [];
   sinon.stub(process, 'platform').value('darwin');
   const connection = createMockPuppeteerConnection();
   const browser = createMockPuppeteerBrowser(connection);
@@ -89,7 +90,14 @@ function pairFixture(options: Partial<ParsedArguments> = {}) {
   first.pptrPage.browser.returns(browser);
   second.pptrPage.browser.returns(browser);
   const bridge = sinon.createStubInstance(TabSwitchBridge);
-  bridge.withObservation.callsFake(async (_signal, action) => await action());
+  bridge.withObservation.callsFake(async (_signal, action) => {
+    events.push('observation');
+    try {
+      return await action();
+    } finally {
+      events.push('observation-cleanup');
+    }
+  });
   const native: NativePair = {
     windowId: 7,
     first: {tabId: 11, targetId: 'first'},
@@ -120,11 +128,15 @@ function pairFixture(options: Partial<ParsedArguments> = {}) {
   let selected = 0;
   const publish = sinon.spy();
   const assertEligible = sinon.stub().resolves();
-  const beforeOpen = sinon.stub().resolves();
+  const beforeOpen = sinon.stub().callsFake(async () => {
+    events.push('beforeOpen');
+  });
   const assertNoPending = sinon
     .stub<[AbortSignal, TabBridgeLease], Promise<void>>()
     .resolves();
-  const release = sinon.stub().resolves();
+  const release = sinon.stub().callsFake(async () => {
+    events.push('release');
+  });
   const acquireLease = sinon
     .stub()
     .callsFake(async () => new TabBridgeLease({release}));
@@ -156,6 +168,7 @@ function pairFixture(options: Partial<ParsedArguments> = {}) {
       signal,
     );
   return {
+    events,
     pairs,
     bridge,
     assertEligible,
@@ -298,16 +311,24 @@ describe('TabPairs', () => {
   it('holds the common lease through bridge teardown and never updates during switch', async () => {
     const f = pairFixture();
     await f.open();
-    sinon.assert.callOrder(f.beforeOpen, f.bridge.withObservation, f.release);
-    f.release.resetHistory();
-    f.bridge.withObservation.resetHistory();
+    assert.deepEqual(f.events, [
+      'beforeOpen',
+      'observation',
+      'observation-cleanup',
+      'release',
+    ]);
+    f.events.length = 0;
     await f.pairs.switch(
       {fromPageId: 101, pageId: 102},
       new AbortController().signal,
     );
     sinon.assert.calledOnce(f.beforeOpen);
     sinon.assert.calledTwice(f.acquireLease);
-    sinon.assert.callOrder(f.bridge.withObservation, f.release);
+    assert.deepEqual(f.events, [
+      'observation',
+      'observation-cleanup',
+      'release',
+    ]);
   });
 
   it('reports the preserved reverse proof without dispatching a wrong-from activation', async () => {

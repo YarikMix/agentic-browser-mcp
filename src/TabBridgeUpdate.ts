@@ -21,7 +21,7 @@ import {readBrowserTargetSnapshot} from './BrowserTargetSnapshot.js';
 import {DEFAULT_TAB_OWNERSHIP_DIR} from './config/mcp-options.js';
 import {FileLocks, type FileLease} from './ownership/FileLocks.js';
 import {TabSwitchBridge} from './TabSwitchBridge.js';
-import type {Browser} from './third_party/browser.js';
+import type {Browser, Protocol} from './third_party/browser.js';
 import {loadBrowser} from './third_party/index.js';
 import {isCookieProtocolLoggingEnabled} from './utils/logger.js';
 import {raceWithTimeout} from './utils/raceWithTimeout.js';
@@ -71,7 +71,9 @@ interface UpdateOptions {
 // Порядок: update.lock установщика → этот lease → guards пары; обратного захвата нет.
 const leaseKey = 'tab-switch:127.0.0.1:9333';
 
-async function readInstalledBridge(browser: Browser) {
+async function readInstalledBridge(
+  browser: Browser,
+): Promise<Protocol.Extensions.ExtensionInfo | undefined> {
   const {CdpBrowser} = await loadBrowser();
   if (!(browser instanceof CdpBrowser)) {
     throw new Error('Tab bridge browser connection is unavailable');

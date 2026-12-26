@@ -34,6 +34,7 @@ const endpoint =
   'ws://127.0.0.1:9333/devtools/browser/12345678-1234-4123-8123-123456789abc';
 
 function updateFixture() {
+  const events: string[] = [];
   const state = sinon.createStubInstance(InstalledTabBridgeState);
   state.enabled.resolves(true);
   state.resolve.resolves(verifiedPath);
@@ -52,14 +53,18 @@ function updateFixture() {
   state.pendingAttempt.callsFake(async () => (pending ? attempt : undefined));
   const fence = async () => {
     pending = true;
+    events.push('fence');
     return attempt;
   };
   state.fence.callsFake(fence);
   state.complete.callsFake(async () => {
     pending = false;
+    events.push('complete');
   });
   const locks = sinon.createStubInstance(FileLocks);
-  const release = sinon.stub().resolves();
+  const release = sinon.stub().callsFake(async () => {
+    events.push('release');
+  });
   locks.tryAcquire.resolves({release});
   const connection = createMockPuppeteerConnection();
   const browser = createMockPuppeteerBrowser(connection);
@@ -76,12 +81,24 @@ function updateFixture() {
   inventory.onFirstCall().resolves({extensions: []});
   inventory.onSecondCall().resolves({extensions: []});
   inventory.callsFake(async () => ({extensions: [{...metadata}]}));
-  const load = browser.installExtension.resolves(extension);
+  const load = browser.installExtension.callsFake(async () => {
+    events.push('load');
+    return extension;
+  });
   connection.send.withArgs('Target.getTargets').resolves({targetInfos: []});
   const bridge = sinon.createStubInstance(TabSwitchBridge);
-  bridge.withObservation.callsFake(async (_signal, action) => await action());
+  bridge.withObservation.callsFake(async (_signal, action) => {
+    events.push('hello');
+    try {
+      return await action();
+    } finally {
+      events.push('hello-cleanup');
+    }
+  });
   const probe = sinon.stub().resolves({status: 'ready', endpoint});
-  const disconnect = sinon.stub().resolves();
+  const disconnect = sinon.stub().callsFake(async () => {
+    events.push('disconnect');
+  });
   const connect = sinon.stub().resolves({browser, disconnect});
   const make = (locking: Pick<FileLocks, 'tryAcquire'> = locks) =>
     new TabBridgeUpdate({
@@ -93,6 +110,7 @@ function updateFixture() {
     });
   const signal = new AbortController().signal;
   return {
+    events,
     state,
     attempt,
     fence,
@@ -128,14 +146,15 @@ describe('TabBridgeUpdate', () => {
     assert.equal((await f.run()).status, 'installed');
     sinon.assert.calledOnceWithExactly(f.load, verifiedPath);
     sinon.assert.calledOnce(f.state.fence);
-    sinon.assert.callOrder(
-      f.state.fence,
-      f.load,
-      f.bridge.withObservation,
-      f.disconnect,
-      f.release,
-      f.state.complete,
-    );
+    assert.deepEqual(f.events, [
+      'fence',
+      'load',
+      'hello',
+      'hello-cleanup',
+      'disconnect',
+      'release',
+      'complete',
+    ]);
   });
 
   for (const refusal of [
@@ -154,6 +173,7 @@ describe('TabBridgeUpdate', () => {
         f.probe.resolves({status: 'blocked'});
       }
       if (refusal === 'unsupported inventory') {
+        f.inventory.resetBehavior();
         f.inventory.rejects(new Error('private unsupported protocol'));
       }
       if (refusal === 'stale actor') {
@@ -418,19 +438,18 @@ describe('TabBridgeUpdate', () => {
     assert.equal((await f.run()).status, 'uncertain');
     assert.equal(await f.state.pending(), true);
     sinon.assert.notCalled(f.state.complete);
-    f.bridge.withObservation.resetHistory();
-    f.disconnect.resetHistory();
-    f.release.resetHistory();
+    f.events.length = 0;
     assert.deepEqual(await f.apply(), {status: 'verified'});
     sinon.assert.calledOnceWithExactly(f.load, verifiedPath);
     sinon.assert.calledOnce(f.state.fence);
     sinon.assert.calledOnceWithExactly(f.state.complete, f.attempt);
-    sinon.assert.callOrder(
-      f.bridge.withObservation,
-      f.disconnect,
-      f.release,
-      f.state.complete,
-    );
+    assert.deepEqual(f.events, [
+      'hello',
+      'hello-cleanup',
+      'disconnect',
+      'release',
+      'complete',
+    ]);
   });
 
   it('keeps pending when recovery loses its exact nonce before hello', async () => {
