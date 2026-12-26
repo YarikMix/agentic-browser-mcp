@@ -997,7 +997,13 @@ export class BrowserSessionPool {
         },
       };
     }
-    const structured = result.details?.structuredContent;
+    let structured = result.details?.structuredContent;
+    const omitTabDiagnostic =
+      (toolName === 'open_tab_pair' || toolName === 'switch_tab') &&
+      result.isError !== true &&
+      result.details?.isError !== true &&
+      object(structured) &&
+      Object.hasOwn(structured, 'tabDiagnostic');
     let content = result.content;
     const raw = result.details?.rawContent;
     if (object(structured) && Array.isArray(raw)) {
@@ -1034,11 +1040,19 @@ export class BrowserSessionPool {
       if (
         content.length === blocks + 1 &&
         last?.type === 'text' &&
-        last.text ===
-          '```json\n' + JSON.stringify(structured, null, 2) + '\n```'
+        // Для успеха пары лишний слот SDK удаляем без чтения запрещённого поля.
+        (omitTabDiagnostic
+          ? last.text.startsWith('```json\n{') && last.text.endsWith('\n```')
+          : last.text ===
+            '```json\n' + JSON.stringify(structured, null, 2) + '\n```')
       ) {
         content = content.slice(0, -1);
       }
+    }
+    if (omitTabDiagnostic) {
+      const descriptors = Object.getOwnPropertyDescriptors(structured);
+      delete descriptors.tabDiagnostic;
+      structured = Object.defineProperties({}, descriptors);
     }
     return {
       ...result,

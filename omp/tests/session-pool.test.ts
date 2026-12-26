@@ -581,7 +581,13 @@ for (const structured of [false, true]) {
           responseTool: tool,
           response: {
             content: [{type: 'text', text: JSON.stringify(receipt)}],
-            structuredContent: receipt,
+            structuredContent: {
+              ...receipt,
+              tabDiagnostic: {
+                status: 'success',
+                url: 'https://SECRET_example.test/',
+              },
+            },
           },
         });
         const success = await pool.execute(
@@ -601,6 +607,7 @@ for (const structured of [false, true]) {
           success.details.structuredContent.tabDiagnostic,
           undefined,
         );
+        assert.doesNotMatch(text(success), /SECRET_/);
         assert.deepEqual(
           success.details.structuredContent[
             tool === 'open_tab_pair' ? 'tabPair' : 'tabSwitch'
@@ -670,6 +677,121 @@ for (const structured of [false, true]) {
         stage: 'availability',
         reason: 'unavailable',
       });
+    } finally {
+      await pool.close();
+      await f.close();
+    }
+  });
+}
+
+for (const structured of [false, true]) {
+  test(`pair success drops diagnostic getter and SDK decoy but preserves raw fences structured=${structured}`, async () => {
+    const f = await fixture();
+    const pool = await f.pool({
+      ...f.config,
+      args: [...f.config.args, `--experimentalStructuredContent=${structured}`],
+    });
+    const NativeTool = f.bridge.MCPTool;
+    let getterCalls = 0;
+    try {
+      const listed = await pool.execute(
+        'host-root',
+        'list_pages',
+        {},
+        callContext(),
+      );
+      const generation =
+        listed.details.structuredContent.agentBrowser.generation;
+      f.bridge.MCPTool = class extends NativeTool {
+        override async execute(
+          ...args: Parameters<InstanceType<typeof NativeTool>['execute']>
+        ) {
+          const result = await super.execute(...args);
+          Object.defineProperty(
+            result.details.structuredContent,
+            'tabDiagnostic',
+            {
+              get() {
+                getterCalls++;
+                throw new Error('SECRET_getter');
+              },
+            },
+          );
+          return result;
+        }
+      };
+      const image = {type: 'image', data: 'aGVsbG8=', mimeType: 'image/png'};
+      const rawFence = '```json\n{"tabDiagnostic":{"status":"success"}}\n```';
+      const raw = [
+        {type: 'text', text: 'Receipt'},
+        image,
+        {type: 'text', text: rawFence},
+      ];
+      for (const tool of ['open_tab_pair', 'switch_tab']) {
+        const receipt =
+          tool === 'open_tab_pair'
+            ? {
+                tabPair: {
+                  first: {id: 1, targetId: 'a'},
+                  second: {id: 2, targetId: 'b'},
+                  activePageId: 1,
+                },
+              }
+            : {
+                tabSwitch: {
+                  fromPageId: 1,
+                  activePageId: 2,
+                  visibility: 'confirmed',
+                },
+              };
+        await f.control({
+          responseTool: tool,
+          response: {
+            content: raw,
+            structuredContent: {
+              ...receipt,
+              tabDiagnostic: {
+                status: 'success',
+                url: 'https://SECRET_tail.test/',
+              },
+            },
+            _meta: {fixture: 'retained'},
+          },
+        });
+        const result = await pool.execute(
+          'host-root',
+          tool,
+          tool === 'open_tab_pair'
+            ? {
+                firstUrl: 'https://example.test/a',
+                secondUrl: 'https://example.test/b',
+                browserGeneration: generation,
+              }
+            : {fromPageId: 1, pageId: 2, browserGeneration: generation},
+          callContext(),
+        );
+        assert.equal(result.isError, undefined);
+        assert.equal(result.details.structuredContent.tabDiagnostic, undefined);
+        assert.equal(getterCalls, 0);
+        assert.doesNotMatch(text(result), /SECRET_/);
+        assert.deepEqual(result.content, raw);
+        assert.deepEqual(result.details.rawContent, raw);
+        assert.deepEqual(result.details.mcpMeta, {fixture: 'retained'});
+        assert.deepEqual(
+          result.details.structuredContent[
+            tool === 'open_tab_pair' ? 'tabPair' : 'tabSwitch'
+          ],
+          receipt[tool === 'open_tab_pair' ? 'tabPair' : 'tabSwitch'],
+        );
+        assert.equal(
+          result.details.structuredContent.agentBrowser.generation,
+          generation,
+        );
+        assert.equal(
+          (await f.trace()).filter(call => call.params?.name === tool).length,
+          1,
+        );
+      }
     } finally {
       await pool.close();
       await f.close();
