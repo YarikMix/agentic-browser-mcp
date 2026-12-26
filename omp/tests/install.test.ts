@@ -886,6 +886,128 @@ test('extension management survives interrupted link and a later release update 
   }
 });
 
+test('extension management recovers an interrupted release-store publication without another opt-in or candidate execution', async () => {
+  const f = await bridgeInstallerFixture();
+  const next = await installation('release', '1.18.0-y.1234567');
+  try {
+    const module = 'server/out/Default/gen/src/TabBridgeUpdate.js';
+    const trace = path.join(f.root, 'bridge-imports.jsonl');
+    await fs.writeFile(
+      path.join(next.plugin, module),
+      `await fs.appendFile(${JSON.stringify(trace)}, JSON.stringify(fileURLToPath(import.meta.url)) + '\\n');\n` +
+        (await fs.readFile(path.join(f.plugin, module), 'utf8')),
+    );
+    await fs.cp(
+      path.join(workspace, 'plugins/chrome-devtools/tab-switch-extension'),
+      path.join(next.plugin, 'tab-switch-extension'),
+      {recursive: true},
+    );
+    const {installOmpBrowser} = await f.installer();
+    await installOmpBrowser(
+      {...f.options, enableExtensions: true, apply: true},
+      f.dependencies,
+    );
+    const intentFile = path.join(state, 'tab-switch/intent.json');
+    const beforeIntent = await fs.readFile(intentFile);
+    const beforeProfile = await fs.readFile(
+      path.join(state, 'omp-browser.json'),
+    );
+    const links = f.links.length;
+    const rename = fs.rename.bind(fs);
+    const interrupted = sinon
+      .stub(fs, 'rename')
+      .callsFake(async (source, destination) => {
+        if (
+          path.dirname(String(destination)) ===
+          path.join(await fs.realpath(state), 'releases')
+        ) {
+          throw new Error(
+            'Interrupted release-store publication before rename',
+          );
+        }
+        await rename(source, destination);
+      });
+    try {
+      await assert.rejects(
+        installOmpBrowser(
+          {pluginDir: next.plugin, apply: true},
+          f.dependencies,
+        ),
+        {code: 'OMP_BROWSER_INSTALL_FAILED'},
+      );
+    } finally {
+      interrupted.restore();
+    }
+    assert.equal((await f.store.readCurrent())?.releaseId, f.prior.releaseId);
+    assert.equal(f.links.length, links);
+    assert.deepEqual(await fs.readFile(intentFile), beforeIntent);
+    assert.deepEqual(
+      await fs.readFile(path.join(state, 'omp-browser.json')),
+      beforeProfile,
+    );
+    await assert.rejects(fs.lstat(trace), {code: 'ENOENT'});
+    const publications = await fs.readdir(path.join(state, '.publications'));
+    assert.equal(publications.length, 1);
+    const publication = JSON.parse(
+      await fs.readFile(
+        path.join(state, '.publications', publications[0]),
+        'utf8',
+      ),
+    );
+    const stageIdentity = await fs.lstat(
+      path.join(state, '.staging', publication.stage),
+    );
+    assert.equal(publication.ino, stageIdentity.ino);
+    await assert.rejects(
+      fs.lstat(path.join(state, 'releases', publication.releaseId)),
+      {code: 'ENOENT'},
+    );
+    await assert.rejects(
+      fs.lstat(path.join(state, '.records', publication.releaseId + '.json')),
+      {code: 'ENOENT'},
+    );
+
+    const result = await installOmpBrowser(
+      {pluginDir: next.plugin, apply: true},
+      f.dependencies,
+    );
+    assert.equal(result.status, 'installed');
+    assert.equal(result.tabBridge.status, 'verified');
+    const current = await f.store.readCurrent();
+    assert.ok(current);
+    assert.equal(current.releaseId, publication.releaseId);
+    const recoveredIdentity = await fs.lstat(current.directory);
+    assert.equal(recoveredIdentity.ino, stageIdentity.ino);
+    assert.equal(recoveredIdentity.dev, stageIdentity.dev);
+    assert.deepEqual(await fs.readdir(path.join(state, '.publications')), []);
+    assert.deepEqual(await fs.readdir(path.join(state, '.staging')), []);
+    const intent = JSON.parse(await fs.readFile(intentFile, 'utf8'));
+    const priorIntent = JSON.parse(beforeIntent.toString('utf8'));
+    assert.equal(intent.releaseId, current.releaseId);
+    assert.notEqual(intent.releaseId, priorIntent.releaseId);
+    assert.equal(
+      intent.profileHash,
+      createHash('sha256').update(beforeProfile).digest('hex'),
+    );
+    assert.equal(intent.payloadHash, priorIntent.payloadHash);
+    assert.deepEqual(intent.files, priorIntent.files);
+    assert.deepEqual(
+      await fs.readFile(path.join(state, 'omp-browser.json')),
+      beforeProfile,
+    );
+    assert.deepEqual(
+      (await fs.readFile(trace, 'utf8'))
+        .trim()
+        .split('\n')
+        .map(line => JSON.parse(line)),
+      [path.join(current.directory, module)],
+    );
+  } finally {
+    await next.cleanup();
+    await f.cleanup();
+  }
+});
+
 test('extension CLI rejects duplicate opt-in flags', async () => {
   // Проверяем загрузку CLI на границе установщика без запуска хоста.
   const {runInstallerCli} = await import('../install.mjs');
