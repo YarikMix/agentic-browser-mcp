@@ -43,6 +43,7 @@ export class InstalledTabBridgeState {
   resolve(): Promise<string>;
   checkExisting(directory: string, version: string): Promise<void>;
   pending(): Promise<boolean>;
+  verified(): Promise<boolean>;
   fence(): Promise<BridgeUpdateAttempt>;
   complete(attempt: BridgeUpdateAttempt): Promise<void>;
   legacyProcesses(): Promise<boolean>;

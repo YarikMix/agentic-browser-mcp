@@ -15,6 +15,7 @@ import {test} from 'bun:test';
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import {createHash} from 'node:crypto';
+import {constants} from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {PassThrough} from 'node:stream';
@@ -25,6 +26,7 @@ import {ReleaseStore} from '../../marketplace/lib/release-store.mjs';
 import {
   InstalledTabBridgeState,
   readTabBridgePayload,
+  type BridgeUpdateAttempt,
 } from '../../src/agentChrome/bridge-state.mjs';
 import {acquireUpdateLock} from '../../marketplace/lib/transaction.mjs';
 import {installation} from '../../tests/marketplace/installations.ts';
@@ -217,13 +219,96 @@ test('an old cleanup completion cannot clear the durable barrier of a newer atte
     }
     const first = await f.bridge.fence();
     await f.bridge.complete(first);
-    const second = await f.bridge.fence();
+    const proofDirectory = path.join(
+      await fs.realpath(f.state),
+      'tab-switch',
+      `attempt-${first.attemptId}`,
+    );
+    const originalOpen = fs.open;
+    let second: BridgeUpdateAttempt | undefined;
+    const opened = sinon
+      .stub(fs, 'open')
+      .callsFake(async (file, flags, mode) => {
+        const handle = await originalOpen(file, flags, mode);
+        try {
+          if (
+            typeof file === 'string' &&
+            path.dirname(file) === proofDirectory &&
+            path.basename(file).startsWith('.write-') &&
+            typeof flags === 'number' &&
+            (flags & constants.O_CREAT) !== 0
+          ) {
+            second = await f.bridge.fence();
+          }
+          return handle;
+        } catch (error) {
+          await handle.close();
+          throw error;
+        }
+      });
+    try {
+      await assert.rejects(f.bridge.complete(first));
+    } finally {
+      opened.restore();
+    }
+    assert.ok(second);
     assert.notEqual(first.attemptId, second.attemptId);
-    await f.bridge.complete(first);
     assert.equal(await f.bridge.pending(), true);
     await f.bridge.complete(second);
+    await assert.rejects(f.bridge.complete(first));
     assert.equal(await f.bridge.pending(), false);
+    assert.equal(await f.bridge.verified(), true);
     assert.equal((await f.store.readCurrent())?.releaseId, f.release.releaseId);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+test('repeated explicit verification retains only the current bounded completion state', async () => {
+  const f = await tabBridgeStateFixture();
+  try {
+    const lock = await acquireUpdateLock(f.state);
+    try {
+      await f.bridge.prepare();
+    } finally {
+      await lock.release();
+    }
+    const bridgeRoot = path.join(f.state, 'tab-switch');
+    const orphan = 'attempt-00000000-0000-4000-8000-000000000001';
+    const temporary = '.write-00000000-0000-4000-8000-000000000002';
+    for (let index = 0; index < 8; index++) {
+      await fs.mkdir(path.join(bridgeRoot, orphan), {mode: 0o700});
+      await fs.writeFile(
+        path.join(bridgeRoot, temporary),
+        'partial private publication',
+        {mode: 0o600},
+      );
+      const attempt = await f.bridge.fence();
+      await assert.rejects(fs.lstat(path.join(bridgeRoot, temporary)), {
+        code: 'ENOENT',
+      });
+      assert.equal(await f.bridge.pending(), true);
+      await f.bridge.complete(attempt);
+      assert.equal(await f.bridge.verified(), true);
+      const proofNames = (await fs.readdir(bridgeRoot)).filter(name =>
+        name.startsWith('attempt-'),
+      );
+      assert.deepEqual(proofNames, [`attempt-${attempt.attemptId}`]);
+      assert.deepEqual(await fs.readdir(path.join(bridgeRoot, proofNames[0])), [
+        'completed.json',
+      ]);
+      assert.equal(
+        (await f.store.readCurrent())?.releaseId,
+        f.release.releaseId,
+      );
+    }
+    const before = await snapshot(bridgeRoot);
+    for (let index = 0; index < 4; index++) {
+      assert.equal(await f.bridge.pending(), false);
+      assert.equal(await f.bridge.verified(), true);
+      await f.bridge.resolve();
+    }
+    assert.deepEqual(await snapshot(bridgeRoot), before);
   } finally {
     await f.cleanup();
   }

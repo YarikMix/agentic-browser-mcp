@@ -33,6 +33,7 @@ function updateFixture() {
   state.enabled.resolves(true);
   state.resolve.resolves(verifiedPath);
   state.assertCurrent.resolves();
+  state.verified.resolves(false);
   state.legacyProcesses.resolves(false);
   let pending = false;
   state.pending.callsFake(async () => pending);
@@ -278,6 +279,7 @@ describe('TabBridgeUpdate', () => {
 
   it('verifies the same managed version without reinstallation', async () => {
     const f = updateFixture();
+    f.state.verified.resolves(true);
     f.browser.extensions.onFirstCall().resolves(new Map([[id, f.extension]]));
     f.browser.extensions.onSecondCall().resolves(new Map([[id, f.extension]]));
     assert.equal((await f.run()).status, 'verified');
@@ -408,6 +410,74 @@ describe('TabBridgeUpdate', () => {
       finish.resolve();
     }
     assert.equal((await first).status, 'installed');
+  });
+
+  it('keeps repeated synchronized opens read-only without a deployment fence or duplicate hello', async () => {
+    const f = updateFixture();
+    f.state.verified.resolves(true);
+    f.browser.extensions.onFirstCall().resolves(new Map([[id, f.extension]]));
+    f.browser.extensions.onSecondCall().resolves(new Map([[id, f.extension]]));
+    for (let index = 0; index < 4; index++) {
+      const lease = new TabBridgeLease({release: f.release});
+      assert.deepEqual(
+        await f.make().syncConnected(f.browser, f.signal, lease),
+        {status: 'verified'},
+      );
+      await lease.release();
+    }
+    sinon.assert.notCalled(f.load);
+    sinon.assert.notCalled(f.state.fence);
+    sinon.assert.notCalled(f.state.complete);
+    sinon.assert.notCalled(f.bridge.withObservation);
+  });
+
+  it('does not poison later opens when an already-synchronized open is cancelled', async () => {
+    const f = updateFixture();
+    const controller = new AbortController();
+    f.browser.extensions.onFirstCall().resolves(new Map([[id, f.extension]]));
+    f.browser.extensions.onSecondCall().resolves(new Map([[id, f.extension]]));
+    f.state.verified.callsFake(async () => {
+      controller.abort();
+      return true;
+    });
+    const cancelledLease = new TabBridgeLease({release: f.release});
+    assert.equal(
+      (
+        await f
+          .make()
+          .syncConnected(f.browser, controller.signal, cancelledLease)
+      ).status,
+      'blocked',
+    );
+    await cancelledLease.release();
+    f.state.verified.resolves(true);
+    const nextLease = new TabBridgeLease({release: f.release});
+    assert.equal(
+      (await f.make().syncConnected(f.browser, f.signal, nextLease)).status,
+      'verified',
+    );
+    await nextLease.release();
+    sinon.assert.notCalled(f.load);
+    sinon.assert.notCalled(f.state.fence);
+    sinon.assert.notCalled(f.state.complete);
+    sinon.assert.notCalled(f.bridge.withObservation);
+  });
+
+  it('still strictly verifies a deferred sync without a completed current-release proof', async () => {
+    const f = updateFixture();
+    f.browser.extensions.onFirstCall().resolves(new Map([[id, f.extension]]));
+    f.browser.extensions.onSecondCall().resolves(new Map([[id, f.extension]]));
+    const lease = new TabBridgeLease({release: f.release});
+    assert.equal(
+      (await f.make().syncConnected(f.browser, f.signal, lease)).status,
+      'verified',
+    );
+    sinon.assert.calledOnce(f.state.fence);
+    sinon.assert.calledOnce(f.bridge.withObservation);
+    sinon.assert.notCalled(f.state.complete);
+    await lease.release();
+    sinon.assert.calledOnce(f.state.complete);
+    sinon.assert.notCalled(f.load);
   });
 
   it('reuses a verified connected browser without a second attach', async () => {

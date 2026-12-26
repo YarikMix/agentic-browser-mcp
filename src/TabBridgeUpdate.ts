@@ -318,6 +318,11 @@ export class TabBridgeUpdate {
         }
       }
       await current(browser, proof.endpoint);
+      if (suppliedBrowser && !needsLoad && (await state.verified())) {
+        await current(browser, proof.endpoint);
+        // Обычное открытие уже проверит hello в своём control до создания пары.
+        return {status: 'verified'};
+      }
       // Проверяем байты повторно непосредственно перед публикацией необратимого барьера.
       if ((await state.resolve()) !== verifiedPath) {
         throw new Error('Payload changed');

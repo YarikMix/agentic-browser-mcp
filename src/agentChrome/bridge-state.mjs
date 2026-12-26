@@ -346,12 +346,71 @@ function attemptValid(value) {
   );
 }
 
+async function readAttemptDirectory(root, attemptId) {
+  await directory(root, 0o700);
+  const entries = await fs.readdir(root);
+  if (entries.length > 2) {
+    fail();
+  }
+  let completion;
+  for (const name of entries) {
+    const bytes = await read(path.join(root, name), 0o600);
+    if (name === 'completed.json') {
+      completion = JSON.parse(bytes);
+      if (
+        !attemptValid(completion) ||
+        completion.phase !== 'verified' ||
+        (attemptId !== undefined && completion.attemptId !== attemptId)
+      ) {
+        fail();
+      }
+    } else if (!name.startsWith('.write-') || !temporaryPattern.test(name)) {
+      fail();
+    }
+  }
+  return completion;
+}
+
+async function clearPublicationTemps(root) {
+  for (const name of await fs.readdir(root)) {
+    if (name.startsWith('.write-') && temporaryPattern.test(name)) {
+      await read(path.join(root, name), 0o600);
+      await fs.unlink(path.join(root, name));
+    }
+  }
+  await syncDirectory(root);
+}
+
+async function clearRetiredAttempt(root) {
+  const retired = path.join(root, '.retired-attempt');
+  if (!(await stat(retired))) {
+    return;
+  }
+  await readAttemptDirectory(retired);
+  for (const name of await fs.readdir(retired)) {
+    await fs.unlink(path.join(retired, name));
+  }
+  await fs.rmdir(retired);
+  await syncDirectory(root);
+}
+
+async function retireAttempt(root, attemptId) {
+  const source = path.join(root, `attempt-${attemptId}`);
+  await readAttemptDirectory(source, attemptId);
+  await clearRetiredAttempt(root);
+  // После rename поздний писатель старой попытки не сможет создать квитанцию по прежнему пути.
+  await fs.rename(source, path.join(root, '.retired-attempt'));
+  await syncDirectory(root);
+  await clearRetiredAttempt(root);
+}
+
 /** Адресная allowlist не разрешает произвольные записи в release-store. */
 export async function validateTabBridgeState(root) {
   if (!(await stat(root))) {
     return;
   }
   await directory(root, 0o700);
+  let attemptDirectories = 0;
   for (const name of await fs.readdir(root)) {
     const file = path.join(root, name);
     if (name === 'intent.json' || name === 'attempt.json') {
@@ -363,15 +422,16 @@ export async function validateTabBridgeState(root) {
       ) {
         fail();
       }
-    } else if (name.startsWith('completed-') && name.endsWith('.json')) {
-      const value = JSON.parse(await read(file, 0o600));
-      if (
-        !attemptValid(value) ||
-        value.phase !== 'verified' ||
-        name !== `completed-${value.attemptId}.json`
-      ) {
+    } else if (
+      name.startsWith('attempt-') &&
+      attemptIdPattern.test(name.slice(8))
+    ) {
+      if (++attemptDirectories > 2) {
         fail();
       }
+      await readAttemptDirectory(file, name.slice(8));
+    } else if (name === '.retired-attempt') {
+      await readAttemptDirectory(file);
     } else if (hashPattern.test(name)) {
       const payload = await readTabBridgePayload(file, '1.2', true);
       if (payload.payloadHash !== name) {
@@ -605,6 +665,7 @@ export class InstalledTabBridgeState {
     if (digest((await this.#profile()).bytes) !== digest(profileBytes)) {
       fail();
     }
+    await clearPublicationTemps(bridge);
     await write(bridge, 'intent.json', {
       releaseId: id,
       profileHash: digest(profileBytes),
@@ -656,34 +717,53 @@ export class InstalledTabBridgeState {
     }
   }
 
-  async pending() {
+  async #attempt() {
     const file = path.join(this.root, 'tab-switch/attempt.json');
     if (!(await stat(file))) {
-      return false;
+      return undefined;
     }
     const value = JSON.parse(await read(file, 0o600));
     if (!attemptValid(value) || value.phase !== 'pending') {
       fail();
     }
-    const completionFile = path.join(
-      this.root,
-      'tab-switch',
-      `completed-${value.attemptId}.json`,
+    return value;
+  }
+
+  async #completed(attempt) {
+    const completion = await readAttemptDirectory(
+      path.join(this.root, 'tab-switch', `attempt-${attempt.attemptId}`),
+      attempt.attemptId,
     );
-    if (!(await stat(completionFile))) {
-      return true;
+    if (!completion) {
+      return false;
     }
-    const completion = JSON.parse(await read(completionFile, 0o600));
     if (
-      !attemptValid(completion) ||
-      completion.phase !== 'verified' ||
-      completion.attemptId !== value.attemptId ||
-      completion.releaseId !== value.releaseId ||
-      completion.payloadHash !== value.payloadHash
+      completion.releaseId !== attempt.releaseId ||
+      completion.payloadHash !== attempt.payloadHash
     ) {
       fail();
     }
-    return false;
+    return true;
+  }
+
+  async pending() {
+    const attempt = await this.#attempt();
+    return attempt !== undefined && !(await this.#completed(attempt));
+  }
+
+  async verified() {
+    await this.assertCurrent();
+    const attempt = await this.#attempt();
+    if (!attempt || !(await this.#completed(attempt))) {
+      return false;
+    }
+    const intent = JSON.parse(
+      await read(path.join(this.root, 'tab-switch/intent.json'), 0o600),
+    );
+    return (
+      attempt.releaseId === intent.releaseId &&
+      attempt.payloadHash === intent.payloadHash
+    );
   }
 
   async fence() {
@@ -694,6 +774,19 @@ export class InstalledTabBridgeState {
     const intent = JSON.parse(
       await read(path.join(this.root, 'tab-switch/intent.json'), 0o600),
     );
+    const root = path.join(this.root, 'tab-switch');
+    const previous = await this.#attempt();
+    await clearPublicationTemps(root);
+    await clearRetiredAttempt(root);
+    for (const name of await fs.readdir(root)) {
+      if (
+        name.startsWith('attempt-') &&
+        attemptIdPattern.test(name.slice(8)) &&
+        name.slice(8) !== previous?.attemptId
+      ) {
+        await retireAttempt(root, name.slice(8));
+      }
+    }
     const attempt = {
       version: 1,
       attemptId: randomUUID(),
@@ -701,7 +794,14 @@ export class InstalledTabBridgeState {
       payloadHash: intent.payloadHash,
       phase: 'pending',
     };
-    await write(path.join(this.root, 'tab-switch'), 'attempt.json', attempt);
+    await fs.mkdir(path.join(root, `attempt-${attempt.attemptId}`), {
+      mode: 0o700,
+    });
+    await syncDirectory(root);
+    await write(root, 'attempt.json', attempt);
+    if (previous) {
+      await retireAttempt(root, previous.attemptId);
+    }
     return attempt;
   }
 
@@ -710,10 +810,19 @@ export class InstalledTabBridgeState {
       fail();
     }
     await this.assertCurrent();
-    // После release публикуем только собственную квитанцию, не переписывая более новую попытку.
+    const current = await this.#attempt();
+    if (
+      !current ||
+      current.attemptId !== attempt.attemptId ||
+      current.releaseId !== attempt.releaseId ||
+      current.payloadHash !== attempt.payloadHash
+    ) {
+      fail();
+    }
+    // Каталог старой попытки удаляется, а поздний писатель не создаёт его заново.
     await write(
-      path.join(this.root, 'tab-switch'),
-      `completed-${attempt.attemptId}.json`,
+      path.join(this.root, 'tab-switch', `attempt-${attempt.attemptId}`),
+      'completed.json',
       {
         ...attempt,
         phase: 'verified',
