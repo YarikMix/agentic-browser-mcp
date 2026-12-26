@@ -7,6 +7,7 @@ import {describe, it} from 'node:test';
 import sinon from 'sinon';
 
 import type {ParsedArguments} from '../src/config/mcp-options.js';
+import {OwnershipError} from '../src/ownership/types.js';
 import {TabPairs} from '../src/TabPairs.js';
 import {
   TabSwitchBridge,
@@ -26,6 +27,7 @@ import {
   createMockTabOwnershipContext,
   createMockVisibilityDocument,
 } from './mocks.js';
+import {createTestTabOwnership} from './utils.js';
 
 function pairFixture(options: Partial<ParsedArguments> = {}) {
   sinon.stub(process, 'platform').value('darwin');
@@ -90,7 +92,18 @@ function pairFixture(options: Partial<ParsedArguments> = {}) {
     second: {tabId: 12, targetId: 'second'},
   };
   bridge.createPair.resolves(native);
-  bridge.verify.resolves();
+  bridge.verify.callsFake(async (_pair, activeTabId) => {
+    const active =
+      first.document.visibilityState === 'visible'
+        ? native.first
+        : native.second;
+    if (activeTabId !== active.tabId) {
+      throw new TabSwitchBridgeError('Native pair direction rejected', {
+        stage: 'verify',
+        refusalReason: 'PAIR_CHANGED',
+      });
+    }
+  });
   bridge.activate.callsFake(async (_pair, from) => {
     first.emit(from === 11 ? 'hidden' : 'visible');
     second.emit(from === 11 ? 'visible' : 'hidden');
@@ -671,6 +684,185 @@ describe('TabPairs', () => {
     assert.equal(guarded, false);
   });
 
+  for (const targetId of ['first', 'second']) {
+    for (const cancelled of [false, true]) {
+      it(
+        `holds the ${targetId} ownership revision through native cleanup and ${cancelled ? 'cancellation' : 'selection'}`,
+        {timeout: 2000},
+        async () => {
+          await using ownership = createTestTabOwnership('browser');
+          const f = pairFixture();
+          let selectedAtGuardExit = 0;
+          f.ownership.registerCreated.callsFake(
+            ownership.tabOwnership.registerCreated.bind(ownership.tabOwnership),
+          );
+          f.ownership.withOwnedPair.callsFake(
+            async (first, second, action) =>
+              await ownership.tabOwnership.withOwnedPair(
+                first,
+                second,
+                async revisions => {
+                  try {
+                    return await action(revisions);
+                  } finally {
+                    selectedAtGuardExit = f.selected();
+                  }
+                },
+              ),
+          );
+          await f.open();
+          const acquire = ownership.store.locks.acquire.bind(
+            ownership.store.locks,
+          );
+          sinon.stub(ownership.store.locks, 'acquire').callsFake(async key => {
+            if (!key.startsWith('tab:')) {
+              return await acquire(key);
+            }
+            const lease = await ownership.store.locks.tryAcquire(key);
+            if (!lease) {
+              throw new OwnershipError('OWNERSHIP_BUSY');
+            }
+            return lease;
+          });
+          const key = {browserId: 'browser', targetId};
+          const before = await ownership.store.readTab(key);
+          assert.ok(before);
+          const cleanupStarted = Promise.withResolvers<void>();
+          const finishCleanup = Promise.withResolvers<void>();
+          f.bridge.withObservation.callsFake(async (_signal, action) => {
+            const result = await action();
+            cleanupStarted.resolve();
+            await finishCleanup.promise;
+            return result;
+          });
+          const controller = new AbortController();
+          let finished = false;
+          const switching = f.pairs.switch(
+            {fromPageId: 101, pageId: 102},
+            controller.signal,
+          );
+          const settled = switching.then(
+            () => {
+              finished = true;
+            },
+            () => {
+              finished = true;
+            },
+          );
+          try {
+            await cleanupStarted.promise;
+            assert.equal(f.selected(), 101);
+            assert.equal(finished, false);
+            await assert.rejects(
+              ownership.tabOwnership.manage(targetId, {action: 'offer'}),
+              {code: 'OWNERSHIP_BUSY'},
+            );
+            await assert.rejects(
+              ownership.tabOwnership.manage(targetId, {action: 'cancel'}),
+              {code: 'OWNERSHIP_BUSY'},
+            );
+            await assert.rejects(
+              ownership.tabOwnership.manage(targetId, {
+                action: 'release',
+                confirm: true,
+              }),
+              {code: 'OWNERSHIP_BUSY'},
+            );
+            assert.deepEqual(await ownership.store.readTab(key), before);
+            if (cancelled) {
+              controller.abort(new Error('Cancelled during native cleanup'));
+              await assert.rejects(
+                ownership.tabOwnership.manage(targetId, {action: 'cancel'}),
+                {code: 'OWNERSHIP_BUSY'},
+              );
+              assert.equal(finished, false);
+              assert.equal(f.selected(), 101);
+            }
+            finishCleanup.resolve();
+            if (cancelled) {
+              await assert.rejects(switching, TabOperationError);
+              assert.equal(f.selected(), 101);
+              assert.equal(selectedAtGuardExit, 101);
+            } else {
+              assert.deepEqual(await switching, {
+                fromPageId: 101,
+                activePageId: 102,
+                visibility: 'confirmed',
+              });
+              assert.equal(f.selected(), 102);
+              assert.equal(selectedAtGuardExit, 102);
+            }
+            await settled;
+            sinon.assert.calledOnceWithExactly(
+              f.bridge.activate,
+              f.native,
+              11,
+              12,
+              f.bridge.withObservation.lastCall.args[0],
+            );
+            for (const member of ['first', 'second']) {
+              await ownership.tabOwnership.manage(member, {action: 'cancel'});
+            }
+            const after = await ownership.store.readTab(key);
+            assert.ok(after);
+            assert.notEqual(after.revision, before.revision);
+            await ownership.tabOwnership.manage(targetId, {
+              action: 'release',
+              confirm: true,
+            });
+            assert.deepEqual(
+              await ownership.tabOwnership.getOwnership(targetId),
+              {state: 'unowned'},
+            );
+          } finally {
+            finishCleanup.resolve();
+            await Promise.allSettled([switching, settled]);
+            f.pairs.dispose();
+          }
+        },
+      );
+    }
+  }
+
+  for (const activated of [false, true]) {
+    it(`invalidates the pair after guard release failure ${activated ? 'without rolling back committed selection' : 'without preserving a wrong-from refusal'}`, async () => {
+      const f = pairFixture();
+      await f.open();
+      const cause = new Error('Ownership guard release failed');
+      f.ownership.withOwnedPair.callsFake(async (_first, _second, action) => {
+        await action(['first-revision', 'second-revision']);
+        throw cause;
+      });
+      await assert.rejects(
+        f.pairs.switch(
+          activated
+            ? {fromPageId: 101, pageId: 102}
+            : {fromPageId: 102, pageId: 101},
+          new AbortController().signal,
+        ),
+        error => {
+          if (activated) {
+            assert.ok(error instanceof TabOperationError);
+            assert.equal(error.cause, cause);
+            assert.equal(error.tabOperation.status, 'uncertain');
+          } else {
+            assert.equal(error, cause);
+          }
+          return true;
+        },
+      );
+      assert.equal(f.selected(), activated ? 102 : 101);
+      await assert.rejects(
+        f.pairs.switch(
+          {fromPageId: 101, pageId: 102},
+          new AbortController().signal,
+        ),
+        /same valid pair/,
+      );
+      assert.equal(f.bridge.activate.callCount, activated ? 1 : 0);
+    });
+  }
+
   it('serializes opposite directions on the context pair queue', async () => {
     const f = pairFixture();
     await f.open();
@@ -691,6 +883,263 @@ describe('TabPairs', () => {
     assert.equal(f.selected(), 101);
     sinon.assert.calledTwice(f.bridge.activate);
   });
+
+  for (const afterRoundTrip of [false, true]) {
+    it(`uses the manually selected B after ${afterRoundTrip ? 'A-B-A and a same-origin reload' : 'opening'} without reversing or repeating the command`, async () => {
+      const f = pairFixture();
+      await f.open();
+      if (afterRoundTrip) {
+        for (const [fromPageId, pageId] of [
+          [101, 102],
+          [102, 101],
+        ]) {
+          await f.pairs.switch(
+            {fromPageId, pageId},
+            new AbortController().signal,
+          );
+        }
+      }
+      f.first.emit('hidden');
+      f.second.emit('visible');
+      if (afterRoundTrip) {
+        f.first.navigate('https://example.test/a');
+      }
+      assert.equal(f.selected(), 101);
+      f.bridge.activate.resetHistory();
+      f.bridge.verify.resetHistory();
+      assert.deepEqual(
+        await f.pairs.switch(
+          {fromPageId: 102, pageId: 101},
+          new AbortController().signal,
+        ),
+        {fromPageId: 102, activePageId: 101, visibility: 'confirmed'},
+      );
+      const signal = f.bridge.activate.firstCall.args[3];
+      sinon.assert.calledOnceWithExactly(
+        f.bridge.activate,
+        f.native,
+        12,
+        11,
+        signal,
+      );
+      sinon.assert.calledWithExactly(
+        f.bridge.verify.firstCall,
+        f.native,
+        12,
+        signal,
+      );
+      assert.equal(f.selected(), 101);
+      assert.deepEqual(
+        await f.pairs.switch(
+          {fromPageId: 101, pageId: 102},
+          new AbortController().signal,
+        ),
+        {fromPageId: 101, activePageId: 102, visibility: 'confirmed'},
+      );
+      sinon.assert.calledTwice(f.bridge.activate);
+      sinon.assert.calledWithExactly(
+        f.bridge.activate.secondCall,
+        f.native,
+        11,
+        12,
+        f.bridge.activate.secondCall.args[3],
+      );
+      sinon.assert.calledOnce(f.first.pptrPage.goto);
+      sinon.assert.calledOnce(f.second.pptrPage.goto);
+    });
+  }
+
+  it('proves a wrong from by read-only verification and allows a later explicit valid switch', async () => {
+    const f = pairFixture();
+    await f.open();
+    f.bridge.verify.resetHistory();
+    await assert.rejects(
+      f.pairs.switch(
+        {fromPageId: 102, pageId: 101},
+        new AbortController().signal,
+      ),
+      error => {
+        assert.ok(error instanceof TabSwitchBridgeError);
+        assert.equal(error.refusalReason, 'PAIR_CHANGED');
+        return true;
+      },
+    );
+    const signal = f.bridge.verify.firstCall.args[2];
+    sinon.assert.calledTwice(f.bridge.verify);
+    sinon.assert.calledWithExactly(
+      f.bridge.verify.firstCall,
+      f.native,
+      12,
+      signal,
+    );
+    sinon.assert.calledWithExactly(
+      f.bridge.verify.secondCall,
+      f.native,
+      11,
+      signal,
+    );
+    sinon.assert.notCalled(f.bridge.activate);
+    assert.equal(f.selected(), 101);
+    assert.equal(f.first.listeners.size + f.second.listeners.size, 0);
+    await f.pairs.switch(
+      {fromPageId: 101, pageId: 102},
+      new AbortController().signal,
+    );
+    sinon.assert.calledOnceWithExactly(
+      f.bridge.activate,
+      f.native,
+      11,
+      12,
+      f.bridge.activate.firstCall.args[3],
+    );
+    assert.equal(f.selected(), 102);
+  });
+
+  for (const failure of [
+    'message-only',
+    'wrong-stage',
+    'possible-effect',
+    'refusal-cleanup',
+    'external-change',
+    'opposite-lost',
+    'cancelled',
+    'document-changed',
+    'invalidated',
+    'observer-cleanup',
+    'native-cleanup',
+  ]) {
+    it(`invalidates a wrong-from pair after ${failure} without activating either direction`, async () => {
+      const f = pairFixture();
+      await f.open();
+      const controller = new AbortController();
+      f.bridge.verify.resetHistory();
+      const refusal = new TabSwitchBridgeError('PAIR_CHANGED', {
+        stage: failure === 'wrong-stage' ? 'activate' : 'verify',
+        refusalReason:
+          failure === 'external-change' ? 'EXTERNAL_CHANGE' : 'PAIR_CHANGED',
+        effectPossible: failure === 'possible-effect',
+        cleanupErrors:
+          failure === 'refusal-cleanup' ? [new Error('Cleanup failed')] : [],
+      });
+      f.bridge.verify
+        .onFirstCall()
+        .rejects(
+          failure === 'message-only' ? new Error('PAIR_CHANGED') : refusal,
+        );
+      if (failure === 'opposite-lost') {
+        f.bridge.verify.onSecondCall().rejects(refusal);
+      }
+      if (
+        failure === 'cancelled' ||
+        failure === 'document-changed' ||
+        failure === 'invalidated'
+      ) {
+        f.bridge.verify.onSecondCall().callsFake(async () => {
+          if (failure === 'cancelled') {
+            controller.abort(new Error('Cancelled during proof'));
+          } else if (failure === 'document-changed') {
+            f.first.navigate('https://example.test/replaced-during-proof');
+          } else {
+            f.pairs.invalidate(f.a);
+          }
+        });
+      }
+      if (failure === 'observer-cleanup') {
+        const push = f.first.sessions.push.bind(f.first.sessions);
+        sinon.stub(f.first.sessions, 'push').callsFake((...sessions) => {
+          for (const session of sessions) {
+            session.detach.callsFake(async () => {
+              if (session.send.calledWith('Page.createIsolatedWorld')) {
+                throw new Error('Observer cleanup failed');
+              }
+            });
+          }
+          return push(...sessions);
+        });
+      }
+      if (failure === 'native-cleanup') {
+        f.bridge.withObservation.callsFake(async (_signal, action) => {
+          await action();
+          throw new TabSwitchBridgeError('Native cleanup failed', {
+            cleanupErrors: [new Error('Cleanup failed')],
+          });
+        });
+      }
+      await assert.rejects(
+        f.pairs.switch({fromPageId: 102, pageId: 101}, controller.signal),
+      );
+      const proofExpected = ![
+        'message-only',
+        'wrong-stage',
+        'possible-effect',
+        'refusal-cleanup',
+        'external-change',
+      ].includes(failure);
+      assert.equal(f.bridge.verify.callCount, proofExpected ? 2 : 1);
+      await assert.rejects(
+        f.pairs.switch(
+          {fromPageId: 101, pageId: 102},
+          new AbortController().signal,
+        ),
+        /same valid pair/,
+      );
+      sinon.assert.notCalled(f.bridge.activate);
+      assert.equal(f.selected(), 101);
+    });
+  }
+
+  for (const invalidation of [
+    'verify',
+    'document-read',
+    'final-verify',
+    'native-cleanup',
+  ]) {
+    it(`rejects pair invalidation during ${invalidation} without later activation or selection`, async () => {
+      const f = pairFixture();
+      await f.open();
+      f.bridge.verify.resetHistory();
+      if (invalidation === 'verify' || invalidation === 'final-verify') {
+        const call = invalidation === 'verify' ? 0 : 2;
+        f.bridge.verify.onCall(call).callsFake(async () => {
+          f.pairs.invalidate(f.a);
+        });
+      } else if (invalidation === 'document-read') {
+        const push = f.first.sessions.push.bind(f.first.sessions);
+        sinon.stub(f.first.sessions, 'push').callsFake((...sessions) => {
+          for (const session of sessions) {
+            session.detach.callsFake(async () => f.pairs.invalidate(f.a));
+          }
+          return push(...sessions);
+        });
+      } else {
+        f.bridge.withObservation.callsFake(async (_signal, action) => {
+          const result = await action();
+          f.pairs.invalidate(f.a);
+          return result;
+        });
+      }
+      await assert.rejects(
+        f.pairs.switch(
+          {fromPageId: 101, pageId: 102},
+          new AbortController().signal,
+        ),
+      );
+      assert.equal(f.selected(), 101);
+      assert.equal(
+        f.bridge.activate.callCount,
+        invalidation === 'final-verify' || invalidation === 'native-cleanup'
+          ? 1
+          : 0,
+      );
+      await assert.rejects(
+        f.pairs.switch(
+          {fromPageId: 101, pageId: 102},
+          new AbortController().signal,
+        ),
+        /same valid pair/,
+      );
+    });
+  }
 
   it('allows same-origin navigation between commands', async () => {
     const f = pairFixture();

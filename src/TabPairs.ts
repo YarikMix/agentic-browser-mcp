@@ -45,8 +45,9 @@ interface Pair {
   first: Member;
   second: Member;
   origins: readonly [string, string];
-  activePageId: number;
 }
+
+type SwitchResult = TabSwitchReceipt | TabSwitchBridgeError;
 
 interface TabPairsOptions {
   browser: Browser;
@@ -221,6 +222,15 @@ export class TabPairs {
       member.page.url() !== markerUrl
     ) {
       throw new Error('The original tab pair marker document changed');
+    }
+  }
+
+  #checkPair(pair: Pair): void {
+    if (
+      this.#pairs.get(pair.first.page.id) !== pair ||
+      this.#pairs.get(pair.second.page.id) !== pair
+    ) {
+      throw new Error('Tab pair was invalidated during switching');
     }
   }
 
@@ -579,7 +589,6 @@ export class TabPairs {
                       first,
                       second,
                       origins,
-                      activePageId: first.page.id,
                     };
                     this.#pairs.set(first.page.id, pair);
                     this.#pairs.set(second.page.id, pair);
@@ -696,15 +705,15 @@ export class TabPairs {
         input.pageId <= 0 ||
         input.fromPageId === input.pageId ||
         !pair ||
-        this.#pairs.get(input.pageId) !== pair ||
-        pair.activePageId !== input.fromPageId
+        this.#pairs.get(input.pageId) !== pair
       ) {
         throw new Error(
-          'Switch requires distinct explicit IDs of the same valid pair and its confirmed active source',
+          'Switch requires distinct explicit IDs of the same valid pair',
         );
       }
       let sent = false;
       let safeActivationRefusal = false;
+      let preservePair = false;
       const controller = new AbortController();
       const abort = (): void => controller.abort(operationSignal.reason);
       operationSignal.addEventListener('abort', abort, {once: true});
@@ -720,13 +729,13 @@ export class TabPairs {
       );
       let survivingPageIds: number[] = [];
       try {
-        return await this.#options.bridge.withObservation(
-          controller.signal,
-          () =>
-            this.#options.ownership.withOwnedPair(
-              pair.first.page.targetId,
-              pair.second.page.targetId,
-              async revisions => {
+        const result = await this.#options.ownership.withOwnedPair(
+          pair.first.page.targetId,
+          pair.second.page.targetId,
+          async revisions => {
+            const result = await this.#options.bridge.withObservation(
+              controller.signal,
+              async (): Promise<SwitchResult> => {
                 const from =
                   pair.first.page.id === input.fromPageId
                     ? pair.first
@@ -737,12 +746,36 @@ export class TabPairs {
                 const toNative =
                   pair.first === to ? pair.native.first : pair.native.second;
                 try {
+                  this.#checkPair(pair);
                   this.#checkRevisions(members, revisions);
-                  await this.#options.bridge.verify(
-                    pair.native,
-                    fromNative.tabId,
-                    controller.signal,
-                  );
+                  let refusal: TabSwitchBridgeError | undefined;
+                  try {
+                    await this.#options.bridge.verify(
+                      pair.native,
+                      fromNative.tabId,
+                      controller.signal,
+                    );
+                  } catch (cause) {
+                    if (
+                      !(cause instanceof TabSwitchBridgeError) ||
+                      cause.stage !== 'verify' ||
+                      cause.refusalReason !== 'PAIR_CHANGED' ||
+                      cause.effectPossible ||
+                      cause.cleanupErrors.length
+                    ) {
+                      throw cause;
+                    }
+                    controller.signal.throwIfAborted();
+                    this.#checkPair(pair);
+                    // Проверяем только исправность пары, не меняя направление команды.
+                    await this.#options.bridge.verify(
+                      pair.native,
+                      toNative.tabId,
+                      controller.signal,
+                    );
+                    refusal = cause;
+                  }
+                  this.#checkPair(pair);
                   await this.#checkOrigins(
                     members,
                     pair.origins,
@@ -756,14 +789,14 @@ export class TabPairs {
                     observations.push(
                       await observeTabVisibility(
                         from.page.pptrPage,
-                        'visible',
+                        refusal ? 'hidden' : 'visible',
                         controller.signal,
                       ),
                     );
                     observations.push(
                       await observeTabVisibility(
                         to.page.pptrPage,
-                        'hidden',
+                        refusal ? 'visible' : 'hidden',
                         controller.signal,
                       ),
                     );
@@ -777,47 +810,52 @@ export class TabPairs {
                       documents,
                       controller.signal,
                     );
-                    for (const observation of observations) {
-                      await observation.arm();
+                    if (!refusal) {
+                      for (const observation of observations) {
+                        await observation.arm();
+                      }
                     }
                     for (const observation of observations) {
                       await observation.assertInitial();
                     }
-                    const proofs = Promise.all(
-                      observations.map(observation => observation.confirm()),
-                    );
-                    void proofs.catch(error => controller.abort(error));
+                    this.#checkPair(pair);
                     controller.signal.throwIfAborted();
-                    sent = true;
-                    // Ждём завершения самого моста даже после abort: guard нельзя отпустить раньше мутации.
-                    try {
-                      await this.#options.bridge.activate(
+                    if (!refusal) {
+                      const proofs = Promise.all(
+                        observations.map(observation => observation.confirm()),
+                      );
+                      void proofs.catch(error => controller.abort(error));
+                      sent = true;
+                      // Ждём завершения самого моста даже после abort: guard нельзя отпустить раньше мутации.
+                      try {
+                        await this.#options.bridge.activate(
+                          pair.native,
+                          fromNative.tabId,
+                          toNative.tabId,
+                          controller.signal,
+                        );
+                      } catch (cause) {
+                        safeActivationRefusal =
+                          cause instanceof TabSwitchBridgeError &&
+                          !cause.effectPossible;
+                        throw cause;
+                      }
+                      await proofs;
+                      await this.#checkOrigins(
+                        members,
+                        pair.origins,
+                        controller.signal,
+                      );
+                      await this.#options.bridge.verify(
                         pair.native,
-                        fromNative.tabId,
                         toNative.tabId,
                         controller.signal,
                       );
-                    } catch (cause) {
-                      safeActivationRefusal =
-                        cause instanceof TabSwitchBridgeError &&
-                        !cause.effectPossible;
-                      throw cause;
+                      for (const observation of observations) {
+                        await observation.confirm();
+                      }
+                      controller.signal.throwIfAborted();
                     }
-                    await proofs;
-                    await this.#checkOrigins(
-                      members,
-                      pair.origins,
-                      controller.signal,
-                    );
-                    await this.#options.bridge.verify(
-                      pair.native,
-                      toNative.tabId,
-                      controller.signal,
-                    );
-                    for (const observation of observations) {
-                      await observation.confirm();
-                    }
-                    controller.signal.throwIfAborted();
                   } catch (cause) {
                     failed = true;
                     throw cause;
@@ -843,23 +881,18 @@ export class TabPairs {
                     documents,
                     controller.signal,
                   );
-                  if (
-                    this.#pairs.get(pair.first.page.id) !== pair ||
-                    this.#pairs.get(pair.second.page.id) !== pair ||
-                    pair.activePageId !== input.fromPageId
-                  ) {
-                    throw new Error(
-                      'Tab pair was invalidated during switching',
-                    );
+                  this.#checkPair(pair);
+                  controller.signal.throwIfAborted();
+                  if (refusal) {
+                    return refusal;
                   }
                   await this.#options.bridge.verify(
                     pair.native,
                     toNative.tabId,
                     controller.signal,
                   );
+                  this.#checkPair(pair);
                   controller.signal.throwIfAborted();
-                  pair.activePageId = to.page.id;
-                  this.#options.select(to.page);
                   return {
                     fromPageId: from.page.id,
                     activePageId: to.page.id,
@@ -876,10 +909,30 @@ export class TabPairs {
                   throw cause;
                 }
               },
-            ),
+            );
+            this.#checkPair(pair);
+            controller.signal.throwIfAborted();
+            if (!(result instanceof TabSwitchBridgeError)) {
+              this.#options.select(
+                pair.first.page.id === input.pageId
+                  ? pair.first.page
+                  : pair.second.page,
+              );
+            }
+            return result;
+          },
         );
+        this.#checkPair(pair);
+        controller.signal.throwIfAborted();
+        if (result instanceof TabSwitchBridgeError) {
+          preservePair = true;
+          throw result;
+        }
+        return result;
       } catch (cause) {
-        this.invalidate(pair.first.page);
+        if (!preservePair) {
+          this.invalidate(pair.first.page);
+        }
         if (sent && !survivingPageIds.length) {
           try {
             survivingPageIds = await this.#survivingIds(members);
