@@ -824,7 +824,25 @@ describe('TabSwitchBridge', () => {
     const f = bridgeFixture();
     const signal = new AbortController().signal;
     const pair = await f.bridge.createPair(signal);
-    f.get.rejects(new Error('PAIR_CHANGED'));
+    f.control.send
+      .withArgs(
+        'Runtime.evaluate',
+        sinon.match.has(
+          'expression',
+          sinon.match(/^globalThis\.tabSwitchControl\.verify\(/),
+        ),
+      )
+      .resolves({
+        result: {
+          type: 'object',
+          value: {
+            ok: false,
+            reason: 'API_FAILED',
+            effectPossible: false,
+            cause: {message: 'PAIR_CHANGED'},
+          },
+        },
+      });
     await assert.rejects(f.bridge.verify(pair, 11, signal), error => {
       assert.ok(error instanceof TabSwitchBridgeError);
       assert.equal(error.refusalReason, 'API_FAILED');
