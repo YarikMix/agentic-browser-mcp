@@ -65,6 +65,10 @@ export class TabOwnershipContext {
     return await this.#registry.getOwnership(this.#key(targetId));
   }
 
+  getOwnedRevisionLocked(targetId: string): Promise<string> {
+    return this.#registry.getOwnedRevisionLocked(this.#key(targetId));
+  }
+
   async assertOwner(targetId: string): Promise<void> {
     await this.#registry.assertOwner(this.#key(targetId));
   }

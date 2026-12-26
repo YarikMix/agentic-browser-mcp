@@ -38,6 +38,7 @@ import {McpContext} from '../src/McpContext.js';
 import {McpPage} from '../src/McpPage.js';
 import {McpResponse} from '../src/McpResponse.js';
 import {McpWorker, type WorkerType} from '../src/McpWorker.js';
+import {NavigationObservation} from '../src/NavigationDiagnostic.js';
 import {TabRegistry} from '../src/ownership/TabRegistry.js';
 import {TabSession} from '../src/ownership/TabSession.js';
 import type {
@@ -127,6 +128,9 @@ export function createMockTabOwnershipContext(): MockTabOwnershipContext {
       await action([`${first}-revision`, `${second}-revision`]),
   );
   ownership.registerCreated.callsFake(async targetId => `${targetId}-revision`);
+  ownership.getOwnedRevisionLocked.callsFake(
+    async targetId => `${targetId}-revision`,
+  );
   ownership.withUnownedTab.callsFake(async (_target, action) => await action());
   ownership.withOwnedNetworkTab.callsFake(
     async (_target, action) => await action(),
@@ -372,6 +376,18 @@ export function createMockPuppeteerPage(): MockPuppeteerPage {
       cdpListener.emit(eventName, data);
     },
   };
+  const frameSession = createMockCDPSession({targetId: '<mock>'});
+  frameSession.on.callsFake((name, handler) => {
+    cdpSession.on(name, handler);
+    return frameSession;
+  });
+  frameSession.off.callsFake((name, handler) => {
+    cdpSession.off(name, handler);
+    return frameSession;
+  });
+  mainFrameStub._client.returns(frameSession);
+  mainFrameStub._id = 'main';
+  mainFrameStub._loaderId = 'old';
   // @ts-expect-error internal API
   page._client = sinon.stub().returns(cdpSession);
 
@@ -409,6 +425,8 @@ export function createMockPuppeteerPage(): MockPuppeteerPage {
   });
 
   page.emulateFocusedPage.resolves();
+  page.url.returns('about:blank');
+  page.getDefaultNavigationTimeout.returns(10000);
   page.evaluateHandle.resolves(createMockElementHandle().handle);
 
   return Object.assign(page, {
@@ -656,6 +674,7 @@ export function createMockMcpPage(
   page.url.callsFake(() => pptrPage.url());
   page.getTitle.returns('');
   page.isClosed.callsFake(() => Boolean(pptrPage.isClosed()));
+  page.beginNavigation.callsFake(options => new NavigationObservation(options));
   page.waitForEventsAfterAction.callsFake(async action => {
     await action(new AbortController().signal);
     return {};
@@ -777,6 +796,8 @@ export function createMockMcpContext(
   context.getTargetInfos.resolves(new Map());
   context.getPageOwnership.resolves({state: 'unowned', canClose: false});
   context.networkOverrideMeasurementState.returns('inactive');
+  context.getNavigationOwnershipRevision.resolves('revision-a');
+  context.getLateNavigationDiagnostic.resolves(undefined);
   context.withOwnedPage.callsFake(async (_pageId, action) => await action());
   // Real queues, so handler tests observe the real scheduling.
   const taskRunner = options.taskRunner ?? new TaskRunner();

@@ -91,12 +91,124 @@ import {
   createTempDir,
   createTestTabOwnership,
   getMockBrowser,
+  getMockResponse,
   getTextContent,
   settle,
   withMcpContext,
 } from './utils.js';
 
 describe('ToolHandler', () => {
+  for (const structured of [false, true]) {
+    for (const fallback of [false, true]) {
+      it(`keeps navigation evidence and cause in the response (structured=${structured}, fallback=${fallback})`, async () => {
+        const args = createMockParsedArguments({
+          experimentalStructuredContent: structured,
+        });
+        const page = createMockMcpPage({id: 7});
+        const context = createMockMcpContext({selectedPage: page});
+        context.ensureBrowser.resolves(createMockPuppeteerBrowser());
+        const error = new Error('original', {cause: new TypeError('inner')});
+        page.pptrPage.reload.rejects(error);
+        if (fallback) {
+          sinon
+            .stub(McpResponse.prototype, 'handle')
+            .rejects(new Error('formatter'));
+        }
+        const result = await new ToolHandler(
+          navigatePage(args),
+          createMockServerConfig(args),
+          async () => context,
+          () => {},
+        ).handle({type: 'reload'});
+        assert.equal(result.isError, true);
+        assert.ok(result.structuredContent);
+        assert.equal(
+          Reflect.get(result.structuredContent, 'navigationDiagnostic')
+            .operation,
+          'navigate_page',
+        );
+        assert.equal(
+          Reflect.get(result.structuredContent, 'diagnostic').message,
+          'Error: original\nCause: TypeError: inner',
+        );
+        assert.match(
+          getTextContent(result.content[0]),
+          /"navigationDiagnostic":/,
+        );
+      });
+    }
+
+    for (const operation of ['new_page', 'navigate_page']) {
+      for (const fallback of [false, true]) {
+        it(`keeps HTTP 503 observable for ${operation} with structured=${structured}, fallback=${fallback}`, async () => {
+          const args = createMockParsedArguments({
+            experimentalStructuredContent: structured,
+          });
+          const page = createMockMcpPage({id: 7});
+          page.pptrPage.reload.resolves(getMockResponse({status: 503}));
+          page.pptrPage.goto.resolves(getMockResponse({status: 503}));
+          const context = createMockMcpContext({selectedPage: page});
+          context.newPage.resolves(page);
+          context.ensureBrowser.resolves(createMockPuppeteerBrowser());
+          if (fallback) {
+            sinon
+              .stub(McpResponse.prototype, 'handle')
+              .rejects(new Error('formatter'));
+          }
+          const tool =
+            operation === 'new_page' ? newPage(args) : navigatePage(args);
+          const params =
+            operation === 'new_page'
+              ? {url: 'https://example.test/'}
+              : {type: 'reload'};
+          const result = await new ToolHandler(
+            tool,
+            createMockServerConfig(args),
+            async () => context,
+            () => {},
+          ).handle(params);
+          assert.equal(result.isError === true, fallback);
+          assert.ok(result.structuredContent);
+          const d = Reflect.get(
+            result.structuredContent,
+            'navigationDiagnostic',
+          );
+          assert.equal(d.outcome, 'http-error');
+          assert.equal(d.httpStatus, 503);
+        });
+      }
+    }
+
+    for (const operation of ['new_page', 'navigate_page']) {
+      it(`provides minimal ${operation} evidence before browser setup with structured=${structured}`, async () => {
+        const args = createMockParsedArguments({
+          experimentalStructuredContent: structured,
+        });
+        const tool =
+          operation === 'new_page' ? newPage(args) : navigatePage(args);
+        const result = await new ToolHandler(
+          tool,
+          createMockServerConfig(args),
+          async () => {
+            throw new Error('setup');
+          },
+          () => {},
+        ).handle({url: 'https://example.test/'});
+        assert.ok(result.structuredContent);
+        assert.deepEqual(
+          Reflect.get(result.structuredContent, 'navigationDiagnostic'),
+          {
+            operation,
+            mode: 'unknown',
+            outcome: 'refused',
+            stage: 'setup',
+            reason: 'unavailable',
+          },
+        );
+      });
+    }
+  }
+
   for (const structured of [false, true]) {
     for (const failure of [
       'setup',

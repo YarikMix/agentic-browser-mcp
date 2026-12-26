@@ -12,6 +12,7 @@ import type {ReadonlyServerConfig} from './config/ServerConfig.js';
 import type {McpContext} from './McpContext.js';
 import type {McpPage} from './McpPage.js';
 import type {McpResponse} from './McpResponse.js';
+import {earlyNavigationDiagnostic} from './NavigationDiagnostic.js';
 import {earlyTabDiagnostic} from './TabDiagnostics.js';
 import {ClearcutLogger} from './telemetry/ClearcutLogger.js';
 import type {Browser} from './third_party/browser.js';
@@ -252,12 +253,16 @@ function errorResult(
   const diagnostic = formatToolDiagnostic(error, stage);
   const code = getToolErrorCode(error);
   const tabDiagnostic = earlyTabDiagnostic(toolName, stage);
+  const navigationDiagnostic = earlyNavigationDiagnostic(toolName, stage);
   return {
     content: [
       {
         type: 'text',
         text: [
           ...(tabDiagnostic ? [JSON.stringify({tabDiagnostic})] : []),
+          ...(navigationDiagnostic
+            ? [JSON.stringify({navigationDiagnostic})]
+            : []),
           diagnostic.message,
         ].join('\n'),
       },
@@ -266,6 +271,7 @@ function errorResult(
       errorMessage: diagnostic.message,
       diagnostic,
       ...(tabDiagnostic ? {tabDiagnostic} : {}),
+      ...(navigationDiagnostic ? {navigationDiagnostic} : {}),
       ...(code ? {errorCode: code} : {}),
     },
     isError: true,
@@ -400,6 +406,10 @@ export class ToolHandler {
       response.setTabDiagnostic(
         response.tabDiagnostic ?? earlyTabDiagnostic(tool.name, stage),
       );
+      response.setNavigationDiagnostic(
+        response.navigationDiagnostic ??
+          earlyNavigationDiagnostic(tool.name, stage),
+      );
     }
     signal.throwIfAborted();
     return await response.handle(context);
@@ -436,6 +446,10 @@ export class ToolHandler {
       );
       response.setTabDiagnostic(
         response.tabDiagnostic ?? earlyTabDiagnostic(tool.name, 'connection'),
+      );
+      response.setNavigationDiagnostic(
+        response.navigationDiagnostic ??
+          earlyNavigationDiagnostic(tool.name, 'connection'),
       );
       return await response.handle(context);
     }
@@ -513,6 +527,10 @@ export class ToolHandler {
       response.setError(err, stage);
       response.setTabDiagnostic(
         response.tabDiagnostic ?? earlyTabDiagnostic(tool.name, stage),
+      );
+      response.setNavigationDiagnostic(
+        response.navigationDiagnostic ??
+          earlyNavigationDiagnostic(tool.name, stage),
       );
     }
     signal.throwIfAborted();
@@ -672,10 +690,24 @@ export class ToolHandler {
       }
       if (this.#config.resolved.experimentalStructuredContent) {
         result.structuredContent = structuredContent as Record<string, unknown>;
-      } else if (response.diagnostic) {
+      } else if (
+        response.diagnostic ||
+        response.navigationDiagnostic ||
+        response.navigationPages.length
+      ) {
         result.structuredContent = {
-          diagnostic: response.diagnostic,
-          errorMessage: response.diagnostic.message,
+          ...(response.diagnostic
+            ? {
+                diagnostic: response.diagnostic,
+                errorMessage: response.diagnostic.message,
+              }
+            : {}),
+          ...(response.navigationDiagnostic
+            ? {navigationDiagnostic: response.navigationDiagnostic}
+            : {}),
+          ...(response.navigationPages.length
+            ? {pages: response.navigationPages}
+            : {}),
           ...(response.errorCode ? {errorCode: response.errorCode} : {}),
           ...(response.createdPage ? {createdPage: response.createdPage} : {}),
           ...(response.tabOperation
@@ -694,8 +726,10 @@ export class ToolHandler {
       }
       signal.throwIfAborted();
       logger?.(`${tool.name} error`);
-      if (response?.diagnostic) {
-        const diagnostic = response.diagnostic;
+      response?.completeNavigationDelivery();
+      if (response && (response.diagnostic || response.navigationDiagnostic)) {
+        const diagnostic =
+          response.diagnostic ?? formatToolDiagnostic(err, 'response');
         const code = response.errorCode;
         return {
           content: [
@@ -708,6 +742,11 @@ export class ToolHandler {
                   : undefined,
                 response.tabDiagnostic
                   ? JSON.stringify({tabDiagnostic: response.tabDiagnostic})
+                  : undefined,
+                response.navigationDiagnostic
+                  ? JSON.stringify({
+                      navigationDiagnostic: response.navigationDiagnostic,
+                    })
                   : undefined,
                 diagnostic.message,
               ]
@@ -727,6 +766,9 @@ export class ToolHandler {
               : {}),
             ...(response.tabDiagnostic
               ? {tabDiagnostic: response.tabDiagnostic}
+              : {}),
+            ...(response.navigationDiagnostic
+              ? {navigationDiagnostic: response.navigationDiagnostic}
               : {}),
             ...(response.reconnected ? {reconnected: true} : {}),
           },

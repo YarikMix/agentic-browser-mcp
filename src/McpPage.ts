@@ -16,9 +16,15 @@ import {
 } from './devtools/DevtoolsUtils.js';
 import type {ElementCssStyles} from './formatters/CssFormatter.js';
 import {LogpointManager} from './LogpointManager.js';
+import {
+  NavigationObservation,
+  type NavigationOptions,
+  type NavigationDiagnostic,
+} from './NavigationDiagnostic.js';
 import {TextSnapshot} from './TextSnapshot.js';
 import {
   CdpFrame,
+  type CDPSession,
   type Locator,
   type Dialog,
   type ElementHandle,
@@ -227,6 +233,8 @@ export class McpPage implements ContextPage {
 
   #networkCollector?: NetworkCollector;
   #consoleCollector?: ConsoleCollector;
+  #navigationObservation?: NavigationObservation;
+  #navigationSource?: {frame: CdpFrame; session: CDPSession; frameId: string};
 
   #locatorClass: typeof Locator;
   #navigationTimeout: number;
@@ -924,6 +932,59 @@ export class McpPage implements ContextPage {
     return new WaitForHelper(this.pptrPage, cpuMultiplier, networkMultiplier);
   }
 
+  beginNavigation(options: NavigationOptions): NavigationObservation {
+    this.invalidateNavigationDiagnostic();
+    let observation: NavigationObservation;
+    let effectiveOptions = options;
+    try {
+      effectiveOptions = {
+        ...options,
+        timeoutMs:
+          options.timeoutMs ?? this.pptrPage.getDefaultNavigationTimeout(),
+      };
+      const frame = this.pptrPage.mainFrame();
+      if (frame instanceof CdpFrame && !this.#disposed && !this.isClosed()) {
+        const session = frame._client();
+        this.#navigationSource = {frame, session, frameId: frame._id};
+        observation = new NavigationObservation(effectiveOptions, {
+          page: this.pptrPage,
+          session,
+          frameId: frame._id,
+          loaderId: frame._loaderId,
+        });
+      } else {
+        observation = new NavigationObservation(effectiveOptions);
+      }
+    } catch {
+      this.#navigationSource = undefined;
+      observation = new NavigationObservation(effectiveOptions);
+    }
+    this.#navigationObservation = observation;
+    return observation;
+  }
+
+  readNavigationDiagnostic(revision: string): NavigationDiagnostic | undefined {
+    const source = this.#navigationSource;
+    if (
+      !source ||
+      this.#disposed ||
+      this.isClosed() ||
+      source.frame !== this.pptrPage.mainFrame() ||
+      source.frame._id !== source.frameId ||
+      source.frame._client() !== source.session
+    ) {
+      this.invalidateNavigationDiagnostic();
+      return undefined;
+    }
+    return this.#navigationObservation?.readLate(revision);
+  }
+
+  invalidateNavigationDiagnostic(): void {
+    this.#navigationObservation?.dispose();
+    this.#navigationObservation = undefined;
+    this.#navigationSource = undefined;
+  }
+
   waitForEventsAfterAction(
     action: (signal: AbortSignal) => Promise<unknown>,
     options?: {
@@ -1240,6 +1301,7 @@ export class McpPage implements ContextPage {
   }
 
   dispose(): void {
+    this.invalidateNavigationDiagnostic();
     this.#disposed = true;
     this.#isRunningPerformanceTrace = false;
     void this.#popupCapture?.document.dispose();

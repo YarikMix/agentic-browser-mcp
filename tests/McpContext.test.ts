@@ -863,6 +863,30 @@ describe('McpContext ownership core', () => {
     };
   }
 
+  it('binds navigation evidence to the current owner revision and revokes it on ownership change', async () => {
+    await using f = await fixture();
+    await f.ownership.registerCreated('tab', async () => {});
+    const first = await f.context.getNavigationOwnershipRevision(f.page.id);
+    assert.ok(first);
+    await f.context.getLateNavigationDiagnostic(f.page.id);
+    sinon.assert.calledOnceWithExactly(f.page.readNavigationDiagnostic, first);
+    await f.context.managePageOwnership(f.page.id, {
+      action: 'release',
+      confirm: true,
+    });
+    sinon.assert.calledOnce(f.page.invalidateNavigationDiagnostic);
+    assert.equal(
+      await f.context.getLateNavigationDiagnostic(f.page.id),
+      undefined,
+    );
+    await f.context.managePageOwnership(f.page.id, {
+      action: 'adopt',
+      confirm: true,
+    });
+    const next = await f.context.getNavigationOwnershipRevision(f.page.id);
+    assert.notEqual(next, first);
+  });
+
   it('uses real ownership for overrides on adopted targets and denies unowned targets', async () => {
     await using f = await fixture();
     const input: NetworkOverrideInput = {

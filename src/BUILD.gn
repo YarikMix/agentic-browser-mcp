@@ -16,6 +16,7 @@ for_agents_module("core") {
     "BrowserTargetSnapshot.ts",
     "LogpointManager.ts",
     "McpWorker.ts",
+    "NavigationDiagnostic.ts",
     "TabBridgeUpdate.ts",
     "TabDiagnostics.ts",
     "TabOwnershipContext.ts",

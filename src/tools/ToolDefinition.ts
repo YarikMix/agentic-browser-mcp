@@ -15,6 +15,11 @@ import type {
 } from '../formatters/HeapSnapshotFormatter.js';
 import type {McpWorker} from '../McpWorker.js';
 import type {
+  NavigationDiagnostic,
+  NavigationObservation,
+  NavigationOptions,
+} from '../NavigationDiagnostic.js';
+import type {
   CookieListInput,
   CookieDeleteInput,
   CookieListing,
@@ -290,6 +295,8 @@ export class ElementLookupError extends Error {
 }
 
 export interface Response {
+  setNavigationDiagnostic(value: NavigationDiagnostic | undefined): void;
+  setIncludeLateNavigationDiagnostics(): void;
   setCreatedPage(page: ContextPage): void;
   setTabPair(value: TabPairReceipt): void;
   setTabSwitch(value: TabSwitchReceipt): void;
@@ -493,6 +500,7 @@ export type Context = Readonly<{
     signal?: AbortSignal,
   ): Promise<CookieDeletion>;
   getPageOwnership(pageId: number): Promise<PageOwnershipView>;
+  getNavigationOwnershipRevision(pageId: number): Promise<string | undefined>;
   assertPageOwner(pageId: number): Promise<void>;
   withOwnedPage<T>(pageId: number, action: () => Promise<T>): Promise<T>;
   getTabSessionInfo(): Promise<SessionInfo>;
@@ -688,6 +696,7 @@ export type ContextPage = Readonly<{
   readonly pptrPage: Page;
   readonly cpuThrottlingRate: number;
   readonly networkConditions: string | null;
+  beginNavigation(options: NavigationOptions): NavigationObservation;
   init(options?: {emulateFocus?: boolean}): Promise<void>;
   settleFocusEmulation(): Promise<void> | undefined;
   getAXNodeByUid(uid: string): TextSnapshotNode | undefined;
