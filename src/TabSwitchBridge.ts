@@ -215,6 +215,14 @@ export class TabSwitchBridge {
         return pair;
       } catch (cause) {
         const failedStage = operation.stage;
+        const primaryBridge: TabDiagnostics['data']['bridge'] = operation
+          .diagnostic?.data.bridge
+          ? {
+              ...operation.diagnostic.data.bridge,
+              stage: failedStage,
+              reason: tabFailureReason(cause) ?? 'bridge-unavailable',
+            }
+          : undefined;
         const cleanupErrors: unknown[] = [];
         let unresolvedMarkers =
           cause instanceof TabSwitchBridgeError && cause.stage === 'create'
@@ -240,6 +248,14 @@ export class TabSwitchBridge {
             operation.diagnostic?.cleanup(error, 'bridge');
             cleanupErrors.push(error);
           }
+        }
+        if (operation.diagnostic && primaryBridge) {
+          const cleanupBridge = operation.diagnostic.data.bridge;
+          operation.diagnostic.data.bridge = {
+            ...primaryBridge,
+            events: cleanupBridge?.events,
+            eventsTruncated: cleanupBridge?.eventsTruncated,
+          };
         }
         throw new TabSwitchBridgeError('pair creation failed', {
           cause,

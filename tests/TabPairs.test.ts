@@ -220,6 +220,108 @@ describe('TabPairs', () => {
     assert.equal(f.selected(), 101);
   });
 
+  for (const operation of ['open', 'switch'] as const) {
+    for (const sampling of ['failed', 'disconnected', 'empty'] as const) {
+      it(`distinguishes ${sampling} survivor sampling after uncertain ${operation}`, async () => {
+        const f = pairFixture();
+        if (operation === 'switch') {
+          await f.open();
+        }
+        const primary = new TabSwitchBridgeError('Response lost', {
+          effectPossible: true,
+        });
+        const fail = async (): Promise<never> => {
+          if (sampling === 'failed') {
+            f.connection.send
+              .withArgs('Target.getTargets')
+              .rejects(new Error('Snapshot unavailable'));
+          } else if (sampling === 'disconnected') {
+            Object.defineProperty(f.browser, 'connected', {get: () => false});
+          } else {
+            f.connection.send
+              .withArgs('Target.getTargets')
+              .resolves({targetInfos: []});
+          }
+          throw primary;
+        };
+        if (operation === 'open') {
+          f.second.pptrPage.goto.callsFake(fail);
+        } else {
+          f.bridge.activate.callsFake(fail);
+        }
+        await assert.rejects(
+          operation === 'open'
+            ? f.open()
+            : f.pairs.switch(
+                {fromPageId: 101, pageId: 102},
+                new AbortController().signal,
+              ),
+          error => {
+            assert.ok(error instanceof TabOperationError);
+            assert.equal(error.cause, primary);
+            assert.deepEqual(error.tabOperation.survivingPageIds, []);
+            assert.equal(
+              error.tabOperation.unresolvedMarkers,
+              operation === 'open' ? 1 : 0,
+            );
+            const d = getTabDiagnostic(error);
+            assert.ok(d);
+            assert.equal(d.status, 'uncertain');
+            if (sampling === 'empty') {
+              assert.deepEqual(d.remaining, {
+                pages: 0,
+                markers: operation === 'open' ? 1 : 0,
+              });
+            } else {
+              assert.equal(d.remaining, undefined);
+            }
+            return true;
+          },
+        );
+        assert.equal(f.selected(), operation === 'open' ? 0 : 101);
+        sinon.assert.notCalled(f.first.pptrPage.close);
+        sinon.assert.notCalled(f.second.pptrPage.close);
+      });
+    }
+  }
+
+  it('reports completed observer preparation before an arming failure', async () => {
+    const f = pairFixture();
+    await f.open();
+    const primary = new Error('Arming failed');
+    const push = f.first.sessions.push.bind(f.first.sessions);
+    sinon.stub(f.first.sessions, 'push').callsFake((...sessions) => {
+      for (const session of sessions) {
+        session.on('Runtime.executionContextCreated', () => {
+          session.send
+            .withArgs(
+              'Runtime.evaluate',
+              sinon.match.has('expression', sinon.match(/\.arm\(\)$/)),
+            )
+            .rejects(primary);
+        });
+      }
+      return push(...sessions);
+    });
+    await assert.rejects(
+      f.pairs.switch(
+        {fromPageId: 101, pageId: 102},
+        new AbortController().signal,
+      ),
+      error => {
+        assert.equal(error, primary);
+        const d = getTabDiagnostic(error);
+        assert.ok(d);
+        assert.equal(d.stage, 'arm');
+        assert.equal(d.lastPassed, 'observe');
+        assert.equal(d.dispatch, false);
+        return true;
+      },
+    );
+    sinon.assert.notCalled(f.bridge.activate);
+    assert.equal(f.selected(), 101);
+  });
+
   it('retains a document read failure when detaching that session also fails', async () => {
     const f = pairFixture();
     await f.open();

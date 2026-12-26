@@ -201,10 +201,12 @@ export class TabPairs {
     return targets;
   }
 
-  async #survivingIds(members: readonly Member[]): Promise<number[]> {
+  async #survivingIds(
+    members: readonly Member[],
+  ): Promise<number[] | undefined> {
     const browser = this.#options.browser;
     if (this.#disposed || !browser.connected) {
-      return [];
+      return undefined;
     }
     const targets = await readBrowserTargetSnapshot(browser);
     return members
@@ -360,6 +362,7 @@ export class TabPairs {
       );
     }
     diagnostic.owned('revision', true);
+    diagnostic.passed('revision');
   }
 
   async #checkOrigins(
@@ -524,12 +527,13 @@ export class TabPairs {
     return await this.#run(signal, diagnostic, operationSignal =>
       this.#options.ownership.withActiveSession(async () => {
         diagnostic.owned('ownership', true);
+        diagnostic.passed('ownership');
         const members: Member[] = [];
         let effectPossible = false;
         let stage: TabPairStage = 'create';
         let cleanupAttempted = false;
         const cleanupErrors: unknown[] = [];
-        let survivingPageIds: number[] = [];
+        let survivingPageIds: number[] | undefined;
         const cleanup = async (): Promise<void> => {
           diagnostic.phase('cleanup');
           cleanupAttempted = true;
@@ -555,6 +559,7 @@ export class TabPairs {
           const receipt = await this.#options.bridge.withObservation(
             operationSignal,
             async () => {
+              diagnostic.passed('bridge');
               diagnostic.phase('create', 5000);
               let native: NativePair;
               try {
@@ -661,6 +666,7 @@ export class TabPairs {
                     }
                   };
                   try {
+                    diagnostic.phase('revision');
                     this.#checkRevisions(members, revisions, diagnostic);
                     revisionsVerified = true;
                     diagnostic.owned('ownership', true);
@@ -674,6 +680,7 @@ export class TabPairs {
                     for (const member of members) {
                       await this.#assertMarker(member, diagnostic);
                     }
+                    diagnostic.passed('verify');
                     const [firstUrl, secondUrl] = urls;
                     operationSignal.throwIfAborted();
                     stage = 'navigate-first';
@@ -708,6 +715,7 @@ export class TabPairs {
                       diagnostic,
                     );
                     operationSignal.throwIfAborted();
+                    diagnostic.passed('check-first');
                     stage = 'navigate-second';
                     await this.#navigate(
                       second,
@@ -748,6 +756,7 @@ export class TabPairs {
                       native.first.tabId,
                       operationSignal,
                     );
+                    diagnostic.passed('check-second');
                     stage = 'finish';
                     diagnostic.phase('observe', 5000);
                     releaseDocuments = this.#watchDocuments(members, error => {
@@ -779,6 +788,7 @@ export class TabPairs {
                       for (const observation of observations) {
                         await observation.assertInitial();
                       }
+                      diagnostic.passed('observe');
                     } catch (cause) {
                       visibilityFailed = true;
                       diagnostic.fail(
@@ -896,7 +906,7 @@ export class TabPairs {
           for (const member of members) {
             this.invalidate(member.page);
           }
-          if (effectPossible && !survivingPageIds.length) {
+          if (effectPossible && !survivingPageIds?.length) {
             try {
               survivingPageIds = await this.#survivingIds(members);
             } catch (error) {
@@ -931,7 +941,7 @@ export class TabPairs {
             throw cause;
           }
           for (const member of members) {
-            if (survivingPageIds.includes(member.page.id)) {
+            if (survivingPageIds?.includes(member.page.id)) {
               this.#options.publish(member.page);
             }
           }
@@ -946,16 +956,18 @@ export class TabPairs {
                 (!member.navigationStarted ||
                   member.page.url().startsWith(TAB_SWITCH_MARKER_URL)),
             ).length + missingMarkers;
-          diagnostic.data.remaining = {
-            pages: Math.min(2, survivingPageIds.length),
-            markers: Math.min(2, unresolvedMarkers),
-          };
+          if (survivingPageIds) {
+            diagnostic.data.remaining = {
+              pages: Math.min(2, survivingPageIds.length),
+              markers: Math.min(2, unresolvedMarkers),
+            };
+          }
           throw new TabOperationError(
             'Tab pair creation is uncertain; inspect surviving pages before retrying.',
             {
               cause,
               stage,
-              survivingPageIds,
+              survivingPageIds: survivingPageIds ?? [],
               unresolvedMarkers,
               cleanupErrors,
             },
@@ -1005,6 +1017,7 @@ export class TabPairs {
       }
       const expected =
         pair.first.page.id === input.fromPageId ? 'first' : 'second';
+      diagnostic.passed('source');
       diagnostic.data.expected = {
         active: expected,
         first: expected === 'first' ? 'visible' : 'hidden',
@@ -1032,7 +1045,7 @@ export class TabPairs {
       const releaseDocuments = this.#watchDocuments(members, error =>
         controller.abort(error),
       );
-      let survivingPageIds: number[] = [];
+      let survivingPageIds: number[] | undefined;
       try {
         diagnostic.phase('ownership');
         const result = await this.#options.ownership.withOwnedPair(
@@ -1040,10 +1053,12 @@ export class TabPairs {
           pair.second.page.targetId,
           async revisions => {
             diagnostic.owned('ownership', true);
+            diagnostic.passed('ownership');
             diagnostic.phase('bridge', 5000);
             const result = await this.#options.bridge.withObservation(
               controller.signal,
               async (): Promise<SwitchResult> => {
+                diagnostic.passed('bridge');
                 const from =
                   pair.first.page.id === input.fromPageId
                     ? pair.first
@@ -1089,18 +1104,22 @@ export class TabPairs {
                     refusal = cause;
                   }
                   this.#checkPair(pair);
+                  diagnostic.passed('source');
+                  diagnostic.phase('origin');
                   await this.#checkOrigins(
                     members,
                     pair.origins,
                     controller.signal,
                     diagnostic,
                   );
+                  diagnostic.passed('origin');
                   diagnostic.phase('document');
                   const documents = await Promise.all(
                     members.map(member =>
                       this.#document(member.page, diagnostic),
                     ),
                   );
+                  diagnostic.passed('document');
                   let failed = false;
                   diagnostic.phase('observe', 5000);
                   try {
@@ -1132,11 +1151,13 @@ export class TabPairs {
                       controller.signal,
                       diagnostic,
                     );
+                    diagnostic.passed('observe');
                     if (!refusal) {
                       diagnostic.phase('arm', 5000);
                       for (const observation of observations) {
                         await observation.arm();
                       }
+                      diagnostic.passed('arm');
                     }
                     for (const observation of observations) {
                       await observation.assertInitial();
@@ -1174,6 +1195,7 @@ export class TabPairs {
                       diagnostic.data.dispatch = true;
                       diagnostic.data.chromeCall = true;
                       diagnostic.data.effect = true;
+                      diagnostic.passed('dispatch');
                       diagnostic.phase('visibility', 5000);
                       await proofs;
                       diagnostic.passed('visibility');
@@ -1193,6 +1215,7 @@ export class TabPairs {
                         await observation.confirm();
                       }
                       controller.signal.throwIfAborted();
+                      diagnostic.passed('verify');
                     }
                   } catch (cause) {
                     failed = true;
@@ -1234,6 +1257,7 @@ export class TabPairs {
                   this.#checkPair(pair);
                   controller.signal.throwIfAborted();
                   if (refusal) {
+                    diagnostic.passed('verify');
                     return refusal;
                   }
                   await this.#options.bridge.verify(
@@ -1243,6 +1267,7 @@ export class TabPairs {
                   );
                   this.#checkPair(pair);
                   controller.signal.throwIfAborted();
+                  diagnostic.passed('verify');
                   return {
                     fromPageId: from.page.id,
                     activePageId: to.page.id,
@@ -1303,7 +1328,7 @@ export class TabPairs {
           diagnostic.data.pair = 'invalidated';
           this.invalidate(pair.first.page);
         }
-        if (sent && !survivingPageIds.length) {
+        if (sent && !survivingPageIds?.length) {
           try {
             survivingPageIds = await this.#survivingIds(members);
           } catch (error) {
@@ -1314,15 +1339,17 @@ export class TabPairs {
         if (!sent || safeActivationRefusal) {
           throw cause;
         }
-        diagnostic.data.remaining = {
-          pages: Math.min(2, survivingPageIds.length),
-          markers: 0,
-        };
+        if (survivingPageIds) {
+          diagnostic.data.remaining = {
+            pages: Math.min(2, survivingPageIds.length),
+            markers: 0,
+          };
+        }
         throw new TabOperationError(
           'Tab switch is uncertain; the pair is invalid. Do not retry activation.',
           {
             cause,
-            survivingPageIds,
+            survivingPageIds: survivingPageIds ?? [],
             unresolvedMarkers: 0,
             cleanupErrors,
           },

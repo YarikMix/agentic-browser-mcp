@@ -1641,6 +1641,81 @@ describe('TabSwitchBridge', () => {
     sinon.assert.notCalled(f.remove);
   });
 
+  it('retains primary marker metadata when rollback returns a refusal with evidence', async () => {
+    const f = bridgeFixture();
+    const signal = new AbortController().signal;
+    const diagnostics = new TabDiagnostics('open');
+    f.markers[0].send.withArgs('Runtime.evaluate').resolves({
+      result: {type: 'object', value: {}},
+    });
+    const discard = f.control.send.withArgs(
+      'Runtime.evaluate',
+      sinon.match.has(
+        'expression',
+        sinon.match(/^globalThis\.tabSwitchControl\.discard\(/),
+      ),
+    );
+    discard.resolves({
+      result: {
+        type: 'object',
+        value: {
+          ok: false,
+          reason: 'API_FAILED',
+          effectPossible: true,
+          evidence: {
+            method: 'discard',
+            chromeCall: true,
+            effect: 'unknown',
+            reason: 'api-failed',
+            events: [
+              {
+                scope: 'pair',
+                type: 'removed',
+                side: 'first',
+                order: 1,
+                afterDispatch: true,
+              },
+            ],
+            eventsTruncated: false,
+          },
+        },
+      },
+    });
+    await assert.rejects(
+      f.bridge.withObservation(
+        signal,
+        async () => await f.bridge.createPair(signal),
+        diagnostics,
+      ),
+      error => {
+        assert.ok(error instanceof TabSwitchBridgeError);
+        assert.equal(error.stage, 'bind-marker');
+        assert.equal(error.cleanupErrors.length, 1);
+        return true;
+      },
+    );
+    const d = diagnostics.finish('uncertain');
+    assert.equal(d.reason, 'marker-changed');
+    assert.equal(d.bridge?.stage, 'bind-marker');
+    assert.equal(d.bridge?.reason, 'marker-changed');
+    assert.notEqual(d.bridge?.method, 'discard');
+    assert.ok(
+      d.bridge?.events?.some(
+        event => event.type === 'removed' && event.side === 'first',
+      ),
+    );
+    assert.deepEqual(d.cleanup, {
+      count: 1,
+      errors: [{kind: 'bridge', type: 'error', count: 1}],
+    });
+    sinon.assert.calledOnce(discard);
+    sinon.assert.calledOnce(f.create);
+    sinon.assert.calledOnce(f.rootRelease);
+    sinon.assert.notCalled(f.markers[1].send);
+    sinon.assert.notCalled(f.update);
+    sinon.assert.notCalled(f.remove);
+  });
+
   it('keeps the marker evaluation cause when its parent-session release also fails', async () => {
     const f = bridgeFixture();
     const original = new Error('Marker evaluation failed');
