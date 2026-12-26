@@ -23,12 +23,12 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 import sinon from 'sinon';
 
 import {ReleaseStore} from '../../marketplace/lib/release-store.mjs';
+import {acquireUpdateLock} from '../../marketplace/lib/transaction.mjs';
 import {
   InstalledTabBridgeState,
   readTabBridgePayload,
   type BridgeUpdateAttempt,
 } from '../../src/agentChrome/bridge-state.mjs';
-import {acquireUpdateLock} from '../../marketplace/lib/transaction.mjs';
 import {installation} from '../../tests/marketplace/installations.ts';
 import {catalogKey, publicTools, readCatalog} from '../catalog.mjs';
 import {packageRelease} from '../package-release.mjs';

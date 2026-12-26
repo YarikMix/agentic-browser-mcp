@@ -15,9 +15,9 @@ import {
   probeAgentChrome,
   type AgentChromeProbeResult,
 } from './agentChrome/startup.mjs';
-import {BUILD_INFO} from './buildInfo.js';
 import {BrowserManager} from './BrowserManager.js';
 import {readBrowserTargetSnapshot} from './BrowserTargetSnapshot.js';
+import {BUILD_INFO} from './buildInfo.js';
 import {DEFAULT_TAB_OWNERSHIP_DIR} from './config/mcp-options.js';
 import {FileLocks, type FileLease} from './ownership/FileLocks.js';
 import {TabSwitchBridge} from './TabSwitchBridge.js';

@@ -54,12 +54,12 @@ import type {
   HeapQueryOptions,
 } from './processors/HeapSnapshotManager.js';
 import type {TraceResult} from './processors/PerformanceTrace.js';
-import type {TabOwnershipContext} from './TabOwnershipContext.js';
 import {
   acquireTabBridgeLease,
   assertInstalledTabBridgeReady,
   syncConnectedTabBridge,
 } from './TabBridgeUpdate.js';
+import type {TabOwnershipContext} from './TabOwnershipContext.js';
 import {TabPairs} from './TabPairs.js';
 import {TabSwitchBridge} from './TabSwitchBridge.js';
 import {

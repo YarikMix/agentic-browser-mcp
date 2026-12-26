@@ -13,24 +13,23 @@ import {randomUUID} from 'node:crypto';
 import {constants} from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import {isDeepStrictEqual} from 'node:util';
 import {pathToFileURL} from 'node:url';
-
-import {
-  readTabBridgePayload,
-  validateTabBridgeState,
-} from '../src/agentChrome/bridge-state.mjs';
+import {isDeepStrictEqual} from 'node:util';
 
 import {probeStdio, verifyRuntime} from '../marketplace/lib/probe.mjs';
-import {inspectTabBridgeModules} from '../marketplace/lib/switch-assets.mjs';
 import {
   ReleaseStore,
   inspectPlugin,
 } from '../marketplace/lib/release-store.mjs';
+import {inspectTabBridgeModules} from '../marketplace/lib/switch-assets.mjs';
 import {
   acquireUpdateLock,
   checkPrivateState,
 } from '../marketplace/lib/transaction.mjs';
+import {
+  readTabBridgePayload,
+  validateTabBridgeState,
+} from '../src/agentChrome/bridge-state.mjs';
 
 import {readCatalog, publicTools, writeCatalog} from './catalog.mjs';
 import {

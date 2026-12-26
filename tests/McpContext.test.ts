@@ -23,6 +23,7 @@ import {McpContext} from '../src/McpContext.js';
 import {McpPage} from '../src/McpPage.js';
 import type {NetworkOverrideInput} from '../src/network/NetworkOverrideRule.js';
 import {NetworkOverrides} from '../src/network/NetworkOverrides.js';
+import {FileLocks} from '../src/ownership/FileLocks.js';
 import {OwnershipStore} from '../src/ownership/OwnershipStore.js';
 import {TabRegistry} from '../src/ownership/TabRegistry.js';
 import {TabSession} from '../src/ownership/TabSession.js';
@@ -33,7 +34,6 @@ import {
   type TraceResult,
   traceResultIsSuccess,
 } from '../src/processors/PerformanceTrace.js';
-import {FileLocks} from '../src/ownership/FileLocks.js';
 import {TabOwnershipContext} from '../src/TabOwnershipContext.js';
 import {TabSwitchBridge} from '../src/TabSwitchBridge.js';
 import {TextSnapshot} from '../src/TextSnapshot.js';
