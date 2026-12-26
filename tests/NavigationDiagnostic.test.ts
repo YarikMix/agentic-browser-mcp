@@ -5,16 +5,26 @@
 import assert from 'node:assert';
 import {describe, it} from 'node:test';
 import sinon from 'sinon';
-import type {Protocol} from '../src/third_party/browser.js';
 
 import {
   NavigationObservation,
   classifyNavigationNetError,
 } from '../src/NavigationDiagnostic.js';
-import {createMockCDPSession, createMockPuppeteerPage} from './mocks.js';
+import {
+  createMockCDPSession,
+  createMockPuppeteerPage,
+  createMockMcpPage,
+  createMockMcpContext,
+  createMockParsedArguments,
+  createMockServerConfig,
+} from './mocks.js';
+import {McpResponse} from '../src/McpResponse.js';
+import {CDPSessionEvent, type Protocol} from '../src/third_party/browser.js';
+import {listPages, navigatePage} from '../src/tools/pages.js';
 
 function fixture() {
   const page = createMockPuppeteerPage();
+  page.isClosed.returns(false);
   const session = createMockCDPSession();
   const observation = new NavigationObservation(
     {
@@ -24,7 +34,13 @@ function fixture() {
       timeoutMs: 10000,
       ownershipRevision: 'revision-a',
     },
-    {page, session, frameId: 'main', loaderId: 'old'},
+    {
+      page,
+      session,
+      frameId: 'main',
+      loaderId: 'old',
+      disconnectedEvent: CDPSessionEvent.Disconnected,
+    },
   );
   function start(loaderId = 'loader', frameId = 'main') {
     session.emit('Page.frameStartedNavigating', {
@@ -181,6 +197,110 @@ describe('NavigationDiagnostic', () => {
     }
   });
 
+  it('keeps a late DNS failure during awaited initScript cleanup out of the initial timeout and returns it on mine-list', async () => {
+    const clock = sinon.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'performance'],
+    });
+    const f = fixture();
+    const page = createMockMcpPage({id: 7, pptrPage: f.page});
+    const context = createMockMcpContext({selectedPage: page});
+    const args = createMockParsedArguments();
+    const response = new McpResponse(createMockServerConfig());
+    const cleanupStarted = Promise.withResolvers<void>();
+    const cleanup = Promise.withResolvers<void>();
+    const error = timeout().cause;
+    page.beginNavigation.returns(f.observation);
+    f.page.evaluateOnNewDocument.resolves({identifier: 'fixture-script'});
+    f.page.goto.callsFake(async () => {
+      f.start();
+      f.request();
+      throw error;
+    });
+    f.page.removeScriptToEvaluateOnNewDocument.callsFake(async () => {
+      cleanupStarted.resolve();
+      await cleanup.promise;
+    });
+    const navigation = navigatePage(args)
+      .handler(
+        {
+          params: {
+            type: 'url',
+            url: 'https://example.test/document',
+            initScript: 'void 0',
+          },
+          page,
+        },
+        response,
+        context,
+      )
+      .then(
+        () => assert.fail('Expected the original navigation timeout'),
+        actual => assert.strictEqual(actual, error),
+      );
+    try {
+      await cleanupStarted.promise;
+      clock.tick(12);
+      f.fail();
+      clock.tick(5);
+      cleanup.reject(new Error('Synthetic script cleanup failure'));
+      await navigation;
+      const initial = response.navigationDiagnostic;
+      assert.ok(initial);
+      assert.equal(initial.netError, undefined);
+      assert.equal(initial.reason, 'load-timeout');
+      assert.equal(initial.outcome, 'uncertain');
+      assert.equal(initial.elapsedMs, 0);
+      assert.equal(initial.cleanupFailed, true);
+      assert.equal(f.session.listenerCount('Network.loadingFailed'), 0);
+      context.getPageOwnership.resolves({
+        state: 'self',
+        ownerSessionId: 'fixture-owner',
+        canClose: true,
+      });
+      context.getLateNavigationDiagnostic.callsFake(async () =>
+        f.observation.readLate('revision-a'),
+      );
+      const listing = new McpResponse(createMockServerConfig());
+      await listPages(args).handler(
+        {params: {ownership: 'mine'}},
+        listing,
+        context,
+      );
+      const result = await listing.handle(context);
+      const next = Reflect.get(result.structuredContent, 'pages')[0]
+        .navigationDiagnostic;
+      assert.equal(next.reason, 'load-timeout');
+      assert.equal(next.netError, undefined);
+      assert.equal(next.late.netError, 'net::ERR_NAME_NOT_RESOLVED');
+      assert.equal(next.late.state, 'complete');
+      assert.equal(initial.netError, undefined);
+      assert.equal(clock.countTimers(), 1);
+    } finally {
+      cleanup.resolve();
+      await navigation;
+      f.observation.dispose();
+      clock.restore();
+    }
+  });
+
+  it('does not publish or discard an initial failure while cleanup is still pending', () => {
+    const f = fixture();
+    const error = timeout();
+    f.observation.dispatch();
+    f.start();
+    f.request();
+    f.observation.markFailure(error);
+    assert.equal(f.observation.readLate('revision-a'), undefined);
+    f.fail();
+    const initial = f.observation.finish({error});
+    assert.equal(initial?.reason, 'load-timeout');
+    assert.equal(
+      f.observation.readLate('revision-a')?.late?.netError,
+      'net::ERR_NAME_NOT_RESOLVED',
+    );
+    f.observation.dispose();
+  });
+
   it('does not restart the 60000 ms deadline after asynchronous cleanup', () => {
     const clock = sinon.useFakeTimers({
       toFake: ['setTimeout', 'clearTimeout', 'performance'],
@@ -190,7 +310,7 @@ describe('NavigationDiagnostic', () => {
       f.observation.dispatch();
       f.start();
       f.request();
-      f.observation.markFailure();
+      f.observation.markFailure(timeout());
       clock.tick(59999);
       f.observation.finish({error: timeout()});
       assert.ok(f.observation.readLate('revision-a'));
@@ -244,7 +364,8 @@ describe('NavigationDiagnostic', () => {
       } else if (invalidate === 'navigation') {
         f.start('other-loader');
       } else if (invalidate === 'disconnect') {
-        f.session.emit('Disconnected', undefined);
+        f.session.emit(CDPSessionEvent.Disconnected, undefined);
+        assert.equal(f.page.isClosed(), false);
       } else if (invalidate === 'close') {
         f.page.emit('close', undefined);
       } else {
@@ -252,6 +373,7 @@ describe('NavigationDiagnostic', () => {
       }
       assert.equal(f.observation.readLate('revision-a'), undefined);
       assert.equal(f.session.listenerCount('Network.loadingFailed'), 0);
+      assert.equal(f.session.listenerCount(CDPSessionEvent.Disconnected), 0);
       assert.equal(f.page.listenerCount('close'), 0);
     });
   }

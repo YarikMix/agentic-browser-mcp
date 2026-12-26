@@ -24,6 +24,7 @@ import {
 import {TextSnapshot} from './TextSnapshot.js';
 import {
   CdpFrame,
+  CDPSessionEvent,
   type CDPSession,
   type Locator,
   type Dialog,
@@ -949,6 +950,7 @@ export class McpPage implements ContextPage {
         observation = new NavigationObservation(effectiveOptions, {
           page: this.pptrPage,
           session,
+          disconnectedEvent: CDPSessionEvent.Disconnected,
           frameId: frame._id,
           loaderId: frame._loaderId,
         });

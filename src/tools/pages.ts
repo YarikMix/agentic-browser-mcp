@@ -429,7 +429,7 @@ export const newPage: ToolFactory = defineTool((args: ParsedArguments) => {
             {timeout: request.params.timeout},
           );
         } catch (error) {
-          observation.markFailure();
+          observation.markFailure({cause: error});
           const live = !page.isClosed();
           if (live) {
             response.setCreatedPage(page);
@@ -598,8 +598,8 @@ export const navigatePage: PageToolFactory = definePageTool(
                 }
                 observation.phase('post-action');
               } catch (cause) {
-                observation.markFailure();
                 navigationFailure = {cause};
+                observation.markFailure(navigationFailure);
               }
             },
             {
@@ -625,8 +625,8 @@ export const navigatePage: PageToolFactory = definePageTool(
             throw navigationFailure.cause;
           }
         } catch (cause) {
-          observation.markFailure();
           failure = navigationFailure ?? {cause};
+          observation.markFailure(failure);
           throw failure.cause;
         } finally {
           if (includePages) {

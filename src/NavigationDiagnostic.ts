@@ -4,6 +4,7 @@
 
 import type {
   CDPSession,
+  CDPSessionEvent,
   HTTPResponse,
   Page,
   Protocol,
@@ -240,6 +241,7 @@ export interface NavigationOptions {
 interface Source {
   page: Page;
   session: CDPSession;
+  disconnectedEvent: typeof CDPSessionEvent.Disconnected;
   frameId: string;
   loaderId: string;
 }
@@ -417,7 +419,7 @@ export class NavigationObservation {
         () => session.off('Page.frameStartedNavigating', this.#started),
         () => session.off('Page.frameNavigated', this.#committed),
         () => session.off('Page.navigatedWithinDocument', this.#sameDocument),
-        () => session.off('Disconnected', this.#disconnected),
+        () => session.off(source.disconnectedEvent, this.#disconnected),
         () => page.off('close', this.#closed),
       );
       this.#factCleanup.push(
@@ -435,7 +437,7 @@ export class NavigationObservation {
       session.on('Network.loadingFailed', this.#failure);
       session.on('Network.loadingFinished', this.#finished);
       session.on('Page.lifecycleEvent', this.#lifecycle);
-      session.on('Disconnected', this.#disconnected);
+      session.on(source.disconnectedEvent, this.#disconnected);
       page.on('close', this.#closed);
     } catch {
       this.#incomplete = true;
@@ -446,11 +448,13 @@ export class NavigationObservation {
   phase(stage: NavigationStage): void {
     this.#stage = stage;
   }
-  markFailure(): void {
+  markFailure(error: {cause: unknown}): void {
     if (this.#failedAtMs !== undefined) {
       return;
     }
     this.#failedAtMs = performance.now();
+    this.#initial = this.#createDiagnostic({error});
+    this.#initialEventCount = this.#events.length;
     if (
       !this.#attempted ||
       !this.#requestId ||
@@ -895,14 +899,45 @@ export class NavigationObservation {
     return this.#requestId ? 'response' : 'dispatch';
   }
   finish(completion: Completion): NavigationDiagnostic | undefined {
-    if (this.#initial) {
+    if (this.#settled) {
       return this.#initial;
     }
+    if (completion.error) {
+      this.markFailure(completion.error);
+    }
+    const initial = this.#initial ?? this.#createDiagnostic(completion);
     this.#settled = true;
+    if (!initial) {
+      this.dispose();
+      return undefined;
+    }
+    let diagnostic = initial;
+    if (
+      (completion.cleanupFailed && !initial.cleanupFailed) ||
+      (completion.selectionRestoreFailed && !initial.selectionRestoreFailed) ||
+      (this.#beforeUnload && this.#beforeUnload !== initial.beforeUnload)
+    ) {
+      diagnostic = {
+        ...initial,
+        ...(completion.cleanupFailed ? {cleanupFailed: true} : {}),
+        ...(completion.selectionRestoreFailed
+          ? {selectionRestoreFailed: true}
+          : {}),
+        ...(this.#beforeUnload ? {beforeUnload: this.#beforeUnload} : {}),
+      };
+      freezeDiagnostic(diagnostic);
+      observationStarts.set(diagnostic, this.#startedMs);
+    }
+    this.#initial = diagnostic;
+    if (this.#invalid || this.#expiry === undefined) {
+      this.dispose();
+    }
+    return diagnostic;
+  }
+  #createDiagnostic(completion: Completion): NavigationDiagnostic | undefined {
     const {error, cleanupFailed, selectionRestoreFailed} = completion;
     const httpError = (this.#facts.httpStatus ?? 0) >= 400;
     if (!error && !this.navigationFailed && !httpError && !cleanupFailed) {
-      this.dispose();
       return undefined;
     }
     let outcome: NavigationDiagnostic['outcome'] = 'uncertain';
@@ -976,13 +1011,6 @@ export class NavigationObservation {
     };
     freezeDiagnostic(diagnostic);
     observationStarts.set(diagnostic, this.#startedMs);
-    this.#initial = diagnostic;
-    this.#initialEventCount = this.#events.length;
-    if (error && !this.#invalid && !this.#terminal) {
-      this.markFailure();
-    } else {
-      this.dispose();
-    }
     return diagnostic;
   }
   #observationState(): 'available' | 'incomplete' | 'unavailable' {
@@ -992,6 +1020,9 @@ export class NavigationObservation {
     return this.#incomplete ? 'incomplete' : 'available';
   }
   readLate(revision: string): NavigationDiagnostic | undefined {
+    if (!this.#settled) {
+      return undefined;
+    }
     if (
       this.#invalid ||
       !this.#initial ||
