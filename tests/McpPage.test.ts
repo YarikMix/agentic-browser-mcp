@@ -719,6 +719,66 @@ describe('McpPage', () => {
   }
 
   describe('lazy initialization', () => {
+    it('reports the applied navigation timeout including an explicit disabled timeout', async () => {
+      const {mcpPage, pptrPage} = await createMcpPage();
+      pptrPage.getDefaultNavigationTimeout.returns(25000);
+      const scaled = mcpPage.beginNavigation({
+        operation: 'navigate_page',
+        mode: 'reload',
+      });
+      scaled.dispatch();
+      assert.equal(
+        scaled.finish({error: {cause: new Error('fixture')}})?.timeoutMs,
+        25000,
+      );
+      const disabled = mcpPage.beginNavigation({
+        operation: 'navigate_page',
+        mode: 'reload',
+        timeoutMs: 0,
+      });
+      disabled.dispatch();
+      assert.equal(
+        disabled.finish({error: {cause: new Error('fixture')}})?.timeoutMs,
+        0,
+      );
+      mcpPage.dispose();
+    });
+
+    it('replaces one navigation observation and releases its existing-session listeners on dispose', async () => {
+      const {mcpPage, pptrPage} = await createMcpPage();
+      const source = pptrPage.cdpSession;
+      const first = mcpPage.beginNavigation({
+        operation: 'navigate_page',
+        mode: 'reload',
+      });
+      first.dispatch();
+      const second = mcpPage.beginNavigation({
+        operation: 'navigate_page',
+        mode: 'back',
+      });
+      second.dispatch();
+      assert.equal(
+        source.on
+          .getCalls()
+          .filter(call => call.args[0] === 'Network.loadingFailed').length,
+        2,
+      );
+      assert.equal(
+        source.off
+          .getCalls()
+          .filter(call => call.args[0] === 'Network.loadingFailed').length,
+        1,
+      );
+      mcpPage.dispose();
+      assert.equal(
+        source.off
+          .getCalls()
+          .filter(call => call.args[0] === 'Network.loadingFailed').length,
+        2,
+      );
+      sinon.assert.neverCalledWith(source.send, 'Network.enable');
+      sinon.assert.neverCalledWith(source.send, 'Page.enable');
+    });
     for (const replaceNetworkCollector of [false, true]) {
       it(`forwards the navigation limit to collectors (replacement: ${replaceNetworkCollector})`, async () => {
         const pptrPage = createMockPuppeteerPage();

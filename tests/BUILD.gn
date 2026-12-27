@@ -46,6 +46,7 @@ for_agents_test_module("root_tests") {
     "McpResponse.test.ts",
     "McpServer.test.ts",
     "McpWorker.test.ts",
+    "NavigationDiagnostic.test.ts",
     "TabBridgeUpdate.test.ts",
     "TabDiagnostics.test.ts",
     "TabPairs.test.ts",

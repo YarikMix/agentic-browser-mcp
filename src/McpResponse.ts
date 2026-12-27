@@ -31,6 +31,10 @@ import {SnapshotFormatter} from './formatters/SnapshotFormatter.js';
 import {WebAuthnFormatter} from './formatters/WebAuthnFormatter.js';
 import type {McpContext} from './McpContext.js';
 import type {McpPage} from './McpPage.js';
+import {
+  navigationDiagnosticAtDelivery,
+  type NavigationDiagnostic,
+} from './NavigationDiagnostic.js';
 import {OwnershipError} from './ownership/types.js';
 import type {
   DuplicateStringGroup,
@@ -111,6 +115,13 @@ interface ContextAnalysisOptions
 
 export class McpResponse implements Response {
   #includePages = false;
+  #includeLateNavigationDiagnostics = false;
+  #navigationDiagnostic?: NavigationDiagnostic;
+  #navigationPages: Array<{
+    id: number;
+    targetId: string;
+    navigationDiagnostic: NavigationDiagnostic;
+  }> = [];
   #createdPage?: {id: number; targetId: string};
   #tabPair?: TabPairReceipt;
   #tabSwitch?: TabSwitchReceipt;
@@ -197,6 +208,34 @@ export class McpResponse implements Response {
 
   constructor(config: ReadonlyServerConfig) {
     this.#config = config;
+  }
+
+  get navigationDiagnostic(): NavigationDiagnostic | undefined {
+    return this.#navigationDiagnostic;
+  }
+
+  get navigationPages(): Array<{
+    id: number;
+    targetId: string;
+    navigationDiagnostic: NavigationDiagnostic;
+  }> {
+    return this.#navigationPages;
+  }
+
+  setNavigationDiagnostic(value: NavigationDiagnostic | undefined): void {
+    this.#navigationDiagnostic = value;
+  }
+
+  completeNavigationDelivery(): void {
+    if (this.#navigationDiagnostic) {
+      this.#navigationDiagnostic = navigationDiagnosticAtDelivery(
+        this.#navigationDiagnostic,
+      );
+    }
+  }
+
+  setIncludeLateNavigationDiagnostics(): void {
+    this.#includeLateNavigationDiagnostics = true;
   }
 
   get createdPage(): {id: number; targetId: string} | undefined {
@@ -1091,6 +1130,7 @@ export class McpResponse implements Response {
       tabSwitch?: TabSwitchReceipt;
       tabOperation?: TabOperationError['tabOperation'];
       tabDiagnostic?: TabDiagnostic;
+      navigationDiagnostic?: NavigationDiagnostic;
       errorCode?: string;
       tabId?: string;
       networkRequest?: object;
@@ -1181,6 +1221,7 @@ export class McpResponse implements Response {
       return ownership;
     };
     const response = [];
+    this.#navigationPages = [];
     if (this.#tabPair) {
       structuredContent.tabPair = this.#tabPair;
     }
@@ -1398,6 +1439,26 @@ Call ${handleDialog(this.#config.resolved).name} to handle it before continuing.
           parts.push(
             `${page.text}${context.isPageSelected(mcpPage) ? ' [selected]' : ''}${contextLabel}${formatWebAuthnLabel(mcpPage)}`,
           );
+          if (
+            this.#includeLateNavigationDiagnostics &&
+            this.#pagesOwnershipFilter === 'mine' &&
+            (await getOwnershipView(mcpPage)).state === 'self'
+          ) {
+            const navigationDiagnostic =
+              await context.getLateNavigationDiagnostic(mcpPage.id);
+            if (navigationDiagnostic) {
+              page.structured.navigationDiagnostic = navigationDiagnostic;
+              this.#navigationPages.push({
+                id: mcpPage.id,
+                targetId: mcpPage.targetId,
+                navigationDiagnostic,
+              });
+              parts.push(
+                `Navigation diagnostic for pageId=${mcpPage.id} targetId=${mcpPage.targetId}`,
+              );
+              parts.push(JSON.stringify({navigationDiagnostic}));
+            }
+          }
           structuredPages.push(page.structured);
         }
         response.push(...parts);
@@ -2034,6 +2095,7 @@ Call ${handleDialog(this.#config.resolved).name} to handle it before continuing.
       response.push(formatter.toString());
     }
 
+    this.completeNavigationDelivery();
     if (data.errorMessage) {
       if (this.#tabDiagnostic) {
         structuredContent.tabDiagnostic = this.#tabDiagnostic;
@@ -2046,6 +2108,13 @@ Call ${handleDialog(this.#config.resolved).name} to handle it before continuing.
       if (code) {
         structuredContent.errorCode = code;
       }
+    }
+
+    if (this.#navigationDiagnostic) {
+      structuredContent.navigationDiagnostic = this.#navigationDiagnostic;
+      response.push(
+        JSON.stringify({navigationDiagnostic: this.#navigationDiagnostic}),
+      );
     }
 
     const text: TextContent = {
@@ -2172,6 +2241,7 @@ function createStructuredPage(
   selected: boolean;
   targetId: string;
   ownership: PageOwnershipView;
+  navigationDiagnostic?: NavigationDiagnostic;
   isolatedContext?: string;
   webauthn?: string;
 } {
@@ -2184,6 +2254,7 @@ function createStructuredPage(
     selected: boolean;
     targetId: string;
     ownership: PageOwnershipView;
+    navigationDiagnostic?: NavigationDiagnostic;
     isolatedContext?: string;
     webauthn?: string;
   } = {

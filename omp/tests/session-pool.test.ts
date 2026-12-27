@@ -6,7 +6,7 @@
 
 import {spyOn, test} from 'bun:test';
 import assert from 'node:assert/strict';
-import {once} from 'node:events';
+import {EventEmitter, once} from 'node:events';
 import {chmod, readFile, rm, writeFile} from 'node:fs/promises';
 import http from 'node:http';
 import path from 'node:path';
@@ -33,6 +33,660 @@ import {
 } from './fixtures/server-diagnostics.js';
 
 const text = (value: unknown) => JSON.stringify(value);
+
+for (const structured of [false, true]) {
+  test(`unrelated tool text and raw blocks remain unchanged structured=${structured}`, async () => {
+    const f = await fixture();
+    const pool = await f.pool({
+      ...f.config,
+      args: [...f.config.args, `--experimentalStructuredContent=${structured}`],
+    });
+    const content = [
+      {
+        type: 'text',
+        text: 'before\n{"navigationDiagnostic":"user value"}\nafter\nNavigation diagnostic for pageId=1 targetId=user-value',
+      },
+    ];
+    try {
+      const listed = await pool.execute(
+        'host-root',
+        'list_pages',
+        {ownership: 'mine'},
+        callContext(),
+      );
+      const generation =
+        listed.details.structuredContent.agentBrowser.generation;
+      for (const bound of [false, true]) {
+        await f.control({
+          responseTool: 'evaluate_script',
+          response: {content, structuredContent: {result: 'unchanged'}},
+        });
+        const result = await pool.execute(
+          'host-root',
+          'evaluate_script',
+          {
+            function: '() => 1',
+            pageId: 1,
+            ...(bound ? {browserGeneration: generation} : {}),
+          },
+          callContext(),
+        );
+        assert.deepEqual(result.content, content);
+        assert.deepEqual(result.details.rawContent, content);
+      }
+    } finally {
+      await pool.close();
+      await f.close();
+    }
+  });
+
+  test(`early navigation errors preserve literal user diagnostic text structured=${structured}`, async () => {
+    const f = await fixture();
+    const pool = await f.pool({
+      ...f.config,
+      args: [...f.config.args, `--experimentalStructuredContent=${structured}`],
+    });
+    const message =
+      'original cause\n{"navigationDiagnostic":"user value"}\nafter';
+    const expected = {
+      operation: 'new_page',
+      mode: 'unknown',
+      outcome: 'refused',
+      stage: 'validation',
+      reason: 'invalid-input',
+    };
+    try {
+      await f.control({
+        responseTool: 'new_page',
+        response: {
+          isError: true,
+          content: [
+            {
+              type: 'text',
+              text:
+                JSON.stringify({navigationDiagnostic: expected}) +
+                '\n' +
+                message,
+            },
+          ],
+          structuredContent: {
+            navigationDiagnostic: expected,
+            errorMessage: message,
+            diagnostic: {stage: 'validation', message},
+          },
+        },
+      });
+      const result = await pool.execute(
+        'host-root',
+        'new_page',
+        {url: 'https://example.test/'},
+        callContext(),
+      );
+      assert.deepEqual(
+        result.details.structuredContent.navigationDiagnostic,
+        expected,
+      );
+      assert.equal(
+        result.details.structuredContent.diagnostic.message,
+        message,
+      );
+      assert.ok(result.content[0].text.includes(message));
+    } finally {
+      await pool.close();
+      await f.close();
+    }
+  });
+
+  test(`refused navigation cannot carry request facts structured=${structured}`, async () => {
+    const f = await fixture();
+    const pool = await f.pool({
+      ...f.config,
+      args: [...f.config.args, `--experimentalStructuredContent=${structured}`],
+    });
+    try {
+      await pool.execute(
+        'host-root',
+        'list_pages',
+        {ownership: 'mine'},
+        callContext(),
+      );
+      for (const operation of ['new_page', 'navigate_page']) {
+        const forged = {
+          operation,
+          mode: 'url',
+          outcome: 'refused',
+          stage: 'response',
+          reason: 'dns',
+          requests: 1,
+          netError: 'net::ERR_NAME_NOT_RESOLVED',
+        };
+        await f.control({
+          responseTool: operation,
+          response: {
+            isError: true,
+            content: [{type: 'text', text: 'original cause'}],
+            structuredContent: {navigationDiagnostic: forged},
+          },
+        });
+        const result = await pool.execute(
+          'host-root',
+          operation,
+          operation === 'new_page'
+            ? {url: 'https://example.test/'}
+            : {pageId: 1, type: 'url', url: 'https://example.test/'},
+          callContext(),
+        );
+        assert.equal(
+          result.details.structuredContent.navigationDiagnostic,
+          undefined,
+        );
+        assert.match(text(result.content), /original cause/);
+        assert.doesNotMatch(text(result), /net::ERR_NAME_NOT_RESOLVED/);
+      }
+    } finally {
+      await pool.close();
+      await f.close();
+    }
+  });
+}
+
+for (const structured of [false, true]) {
+  test(`navigation evidence preserves current failure and SDK text structured=${structured}`, async () => {
+    const f = await fixture();
+    const pool = await f.pool({
+      ...f.config,
+      args: [...f.config.args, `--experimentalStructuredContent=${structured}`],
+    });
+    const expected = {
+      operation: 'new_page',
+      mode: 'url',
+      outcome: 'uncertain',
+      stage: 'response',
+      reason: 'load-timeout',
+      attempted: true,
+      requests: 1,
+      elapsedMs: 10,
+      timeoutMs: 10,
+    };
+    try {
+      const listed = await pool.execute(
+        'host-root',
+        'list_pages',
+        {ownership: 'mine'},
+        callContext(),
+      );
+      const generation =
+        listed.details.structuredContent.agentBrowser.generation;
+      for (const bound of [false, true]) {
+        await f.control({
+          responseTool: 'new_page',
+          response: {
+            isError: true,
+            content: [
+              {
+                type: 'text',
+                text:
+                  'TimeoutError: original cause\n' +
+                  JSON.stringify({navigationDiagnostic: expected}),
+              },
+            ],
+            structuredContent: {
+              createdPage: {id: 7, targetId: 'target-A'},
+              diagnostic: {
+                stage: 'tool',
+                message: 'TimeoutError: original cause',
+              },
+              navigationDiagnostic: expected,
+            },
+          },
+        });
+        const result = await pool.execute(
+          'host-root',
+          'new_page',
+          {
+            url: 'https://example.test/',
+            ...(bound ? {browserGeneration: generation} : {}),
+          },
+          callContext(),
+        );
+        const data = result.details.structuredContent;
+        assert.deepEqual(data.navigationDiagnostic, expected);
+        assert.deepEqual(data.createdPage, {id: 7, targetId: 'target-A'});
+        assert.match(text(result.content), /original cause/);
+        assert.equal(
+          result.content
+            .map(part => (part.type === 'text' ? part.text : ''))
+            .join('\n')
+            .split(JSON.stringify({navigationDiagnostic: expected})).length,
+          2,
+        );
+      }
+      for (const expected of [
+        {
+          operation: 'navigate_page',
+          mode: 'reload',
+          outcome: 'http-error',
+          stage: 'post-action',
+          reason: 'http',
+          httpStatus: 404,
+        },
+        {
+          operation: 'navigate_page',
+          mode: 'back',
+          outcome: 'cleanup-warning',
+          stage: 'cleanup',
+          reason: 'cleanup-failed',
+          cleanupFailed: true,
+        },
+      ]) {
+        await f.control({
+          responseTool: 'navigate_page',
+          response: {
+            content: [
+              {
+                type: 'text',
+                text:
+                  'Original success\n{"navigationDiagnostic":"user value"}\n' +
+                  JSON.stringify({navigationDiagnostic: expected}),
+              },
+            ],
+            structuredContent: {navigationDiagnostic: expected},
+          },
+        });
+        const result = await pool.execute(
+          'host-root',
+          'navigate_page',
+          {pageId: 1, type: expected.mode},
+          callContext(),
+        );
+        assert.notEqual(result.isError, true);
+        assert.deepEqual(
+          result.details.structuredContent.navigationDiagnostic,
+          expected,
+        );
+        assert.match(text(result.content), /Original success/);
+        assert.equal(
+          result.content[0].text,
+          'Original success\n{"navigationDiagnostic":"user value"}',
+        );
+        assert.equal(
+          result.details.rawContent[0].text,
+          'Original success\n{"navigationDiagnostic":"user value"}',
+        );
+      }
+    } finally {
+      await pool.close();
+      await f.close();
+    }
+  });
+
+  test(`real observer terminal unknown failure survives native mine-list structured=${structured}`, async () => {
+    const f = await fixture();
+    const pool = await f.pool({
+      ...f.config,
+      args: [...f.config.args, `--experimentalStructuredContent=${structured}`],
+    });
+    const runtime = sourceResponseRuntime();
+    const session = new EventEmitter();
+    const page = Object.assign(new EventEmitter(), {url: () => 'about:blank'});
+    const observation = new runtime.NavigationObservation(
+      {
+        operation: 'navigate_page',
+        mode: 'url',
+        ownershipRevision: 'fixture-revision',
+      },
+      {
+        page,
+        session,
+        frameId: 'main',
+        loaderId: 'old',
+        disconnectedEvent: 'disconnected',
+      },
+    );
+    try {
+      await pool.execute(
+        'host-root',
+        'list_pages',
+        {ownership: 'mine'},
+        callContext(),
+      );
+      observation.dispatch();
+      session.emit('Page.frameStartedNavigating', {
+        frameId: 'main',
+        loaderId: 'loader',
+      });
+      session.emit('Network.requestWillBeSent', {
+        requestId: 'request',
+        loaderId: 'loader',
+        frameId: 'main',
+        type: 'Document',
+      });
+      const cause = new Error('Original timeout');
+      cause.name = 'TimeoutError';
+      const initial = observation.finish({error: {cause}});
+      session.emit('Network.loadingFailed', {
+        requestId: 'request',
+        type: 'Document',
+        errorText: 'net::ERR_FAILED',
+      });
+      const expected = observation.readLate('fixture-revision');
+      assert.equal(expected.late.state, 'complete');
+      assert.equal(expected.late.failed, true);
+      assert.equal(expected.late.netError, undefined);
+      assert.equal(expected.late.canceled, undefined);
+      assert.equal(initial.reason, 'load-timeout');
+      assert.equal(initial.late, undefined);
+      await f.control({
+        responseTool: 'list_pages',
+        response: {
+          content: [{type: 'text', text: 'Pages'}],
+          structuredContent: {
+            pages: [
+              {
+                id: 1,
+                targetId: 'target-A',
+                ...(structured ? {ownership: {state: 'self'}} : {}),
+                navigationDiagnostic: expected,
+              },
+            ],
+          },
+        },
+      });
+      const result = await pool.execute(
+        'host-root',
+        'list_pages',
+        {ownership: 'mine'},
+        callContext(),
+      );
+      assert.deepEqual(
+        result.details.structuredContent.pages[0].navigationDiagnostic,
+        expected,
+      );
+      assert.doesNotMatch(text(result), /net::ERR_FAILED/);
+    } finally {
+      observation.dispose();
+      await pool.close();
+      await f.close();
+    }
+  });
+
+  test(`navigation rejects getters, text authority and non-mine rows structured=${structured}`, async () => {
+    const f = await fixture();
+    const pool = await f.pool({
+      ...f.config,
+      args: [...f.config.args, `--experimentalStructuredContent=${structured}`],
+    });
+    let getterCalls = 0;
+    const NativeTool = f.bridge.MCPTool;
+    const expected = {
+      operation: 'new_page',
+      mode: 'url',
+      outcome: 'uncertain',
+      stage: 'response',
+      reason: 'load-timeout',
+      late: {state: 'complete', netError: 'net::ERR_NAME_NOT_RESOLVED'},
+    };
+    try {
+      await pool.execute(
+        'host-root',
+        'list_pages',
+        {ownership: 'mine'},
+        callContext(),
+      );
+      await f.control({
+        responseTool: 'list_pages',
+        response: {
+          content: [
+            {
+              type: 'text',
+              text:
+                'Pages\nNavigation diagnostic for pageId=1 targetId=target-A\n' +
+                JSON.stringify({navigationDiagnostic: expected}),
+            },
+          ],
+          structuredContent: {
+            pages: [
+              {
+                id: 1,
+                targetId: 'target-A',
+                ...(structured ? {ownership: {state: 'self'}} : {}),
+                navigationDiagnostic: expected,
+              },
+            ],
+          },
+        },
+      });
+      const mine = await pool.execute(
+        'host-root',
+        'list_pages',
+        {ownership: 'mine'},
+        callContext(),
+      );
+      assert.deepEqual(
+        mine.details.structuredContent.pages[0].navigationDiagnostic,
+        expected,
+      );
+      for (const ownership of [
+        {state: 'other'},
+        {state: 'self', ownerSessionId: 'forged-owner'},
+      ]) {
+        await f.control({
+          responseTool: 'list_pages',
+          response: {
+            content: [{type: 'text', text: 'Pages'}],
+            structuredContent: {
+              pages: [
+                {
+                  id: 1,
+                  targetId: 'target-A',
+                  ownership,
+                  navigationDiagnostic: expected,
+                },
+              ],
+            },
+          },
+        });
+        const rejected = await pool.execute(
+          'host-root',
+          'list_pages',
+          {ownership: 'mine'},
+          callContext(),
+        );
+        assert.equal(
+          rejected.details.structuredContent.pages[0].navigationDiagnostic,
+          undefined,
+        );
+      }
+      for (const args of [{}, {ownership: 'all'}]) {
+        await f.control({
+          responseTool: 'list_pages',
+          response: {
+            content: [
+              {
+                type: 'text',
+                text:
+                  'Pages\nNavigation diagnostic for pageId=1 targetId=target-A\n' +
+                  JSON.stringify({navigationDiagnostic: expected}),
+              },
+            ],
+            structuredContent: {
+              pages: [
+                {
+                  id: 1,
+                  targetId: 'target-A',
+                  ...(structured ? {ownership: {state: 'self'}} : {}),
+                  navigationDiagnostic: expected,
+                },
+              ],
+            },
+          },
+        });
+        const verified = await pool.execute(
+          'host-root',
+          'list_pages',
+          {ownership: 'mine'},
+          callContext(),
+        );
+        assert.deepEqual(
+          verified.details.structuredContent.pages[0].navigationDiagnostic,
+          expected,
+        );
+        assert.match(text(verified.content), /net::ERR_NAME_NOT_RESOLVED/);
+        const result = await pool.execute(
+          'host-root',
+          'list_pages',
+          args,
+          callContext(),
+        );
+        assert.equal(
+          result.details.structuredContent.pages[0].navigationDiagnostic,
+          undefined,
+        );
+        assert.doesNotMatch(text(result), /SECRET_|net::ERR_NAME_NOT_RESOLVED/);
+      }
+      await f.control({
+        responseTool: 'new_page',
+        response: {
+          isError: true,
+          content: [{type: 'text', text: 'original cause'}],
+          structuredContent: {
+            reconnected: true,
+            diagnostic: {stage: 'tool', message: 'original cause'},
+            navigationDiagnostic: {...expected, late: undefined},
+          },
+        },
+      });
+      const stale = await pool.execute(
+        'host-root',
+        'new_page',
+        {url: 'https://example.test/'},
+        callContext(),
+      );
+      assert.deepEqual(stale.details.structuredContent.navigationDiagnostic, {
+        operation: 'new_page',
+        mode: 'unknown',
+        outcome: 'uncertain',
+        stage: 'connection',
+        reason: 'unavailable',
+      });
+      assert.doesNotMatch(text(stale), /net::ERR_NAME_NOT_RESOLVED/);
+      await f.control({
+        responseTool: 'new_page',
+        response: {
+          content: [{type: 'text', text: 'original cause'}],
+          structuredContent: {navigationDiagnostic: expected},
+        },
+      });
+      f.bridge.MCPTool = class extends NativeTool {
+        override async execute(
+          ...args: Parameters<InstanceType<typeof NativeTool>['execute']>
+        ) {
+          const result = await super.execute(...args);
+          Object.defineProperty(
+            result.details.structuredContent,
+            'navigationDiagnostic',
+            {
+              enumerable: true,
+              get() {
+                getterCalls++;
+                return 'SECRET_getter';
+              },
+            },
+          );
+          return result;
+        }
+      };
+      await f.control({
+        responseTool: 'new_page',
+        response: {
+          content: [
+            {
+              type: 'text',
+              text: 'original cause\n{"navigationDiagnostic":{"secret":"SECRET_text"}}',
+            },
+          ],
+          structuredContent: {},
+        },
+      });
+      const result = await pool.execute(
+        'host-root',
+        'new_page',
+        {url: 'https://example.test/'},
+        callContext(),
+      );
+      assert.equal(
+        result.details.structuredContent.navigationDiagnostic,
+        undefined,
+      );
+      assert.equal(
+        result.content[0].text,
+        'original cause\n{"navigationDiagnostic":{"secret":"SECRET_text"}}',
+      );
+      assert.equal(
+        result.details.rawContent[0].text,
+        'original cause\n{"navigationDiagnostic":{"secret":"SECRET_text"}}',
+      );
+      assert.equal(getterCalls, 0);
+      assert.match(text(result.content), /original cause/);
+    } finally {
+      await pool.close();
+      await f.close();
+    }
+  });
+}
+
+test('navigation dispatch loss never replays and publishes no old observations', async () => {
+  const f = await fixture();
+  const pool = await f.pool();
+  try {
+    const listed = await pool.execute(
+      'host-root',
+      'list_pages',
+      {ownership: 'mine'},
+      callContext(),
+    );
+    const generation = listed.details.structuredContent.agentBrowser.generation;
+    const NativeTool = f.bridge.MCPTool;
+    let calls = 0;
+    f.bridge.MCPTool = class extends NativeTool {
+      override async execute(
+        ...args: Parameters<InstanceType<typeof NativeTool>['execute']>
+      ) {
+        calls++;
+        await super.execute(...args);
+        await native.disconnectServer(f.connections.at(-1));
+        throw new Error('original transport cause');
+      }
+    };
+    const result = await pool.execute(
+      'host-root',
+      'new_page',
+      {url: 'https://example.test/', browserGeneration: generation},
+      callContext(),
+    );
+    assert.equal(calls, 1);
+    assert.equal(
+      result.details.structuredContent.errorCode,
+      'BROWSER_CALL_UNCERTAIN',
+    );
+    assert.equal(
+      result.details.structuredContent.navigationDiagnostic.operation,
+      'new_page',
+    );
+    assert.equal(
+      result.details.structuredContent.navigationDiagnostic.mode,
+      'unknown',
+    );
+    assert.equal(
+      result.details.structuredContent.navigationDiagnostic.requests,
+      undefined,
+    );
+    assert.match(text(result.content), /original transport cause/);
+  } finally {
+    await pool.close();
+    await f.close();
+  }
+});
 
 for (const structured of [false, true]) {
   test(`pair diagnostics project current evidence without authority structured=${structured}`, async () => {

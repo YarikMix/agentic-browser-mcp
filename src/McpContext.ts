@@ -20,6 +20,7 @@ import type {ReadonlyServerConfig} from './config/ServerConfig.js';
 import {overrideDevToolsGlobals} from './devtools/DevtoolsUtils.js';
 import {McpPage} from './McpPage.js';
 import {McpWorker} from './McpWorker.js';
+import type {NavigationDiagnostic} from './NavigationDiagnostic.js';
 import {
   listCookies,
   deleteCookies,
@@ -1114,16 +1115,71 @@ export class McpContext implements Context, BrowserlessContext {
       : await this.#options.tabOwnership.withOwnedTab(page.targetId, effect);
   }
 
+  async getNavigationOwnershipRevision(
+    pageId: number,
+  ): Promise<string | undefined> {
+    const page = this.getPageById(pageId);
+    try {
+      const read = (): Promise<string> =>
+        this.#options.tabOwnership.getOwnedRevisionLocked(page.targetId);
+      if (this.#ownedPageEffects.has(page)) {
+        return await read();
+      }
+      return await this.#options.tabOwnership.withOwnedTab(page.targetId, read);
+    } catch {
+      page.invalidateNavigationDiagnostic();
+      return undefined;
+    }
+  }
+
+  async getLateNavigationDiagnostic(
+    pageId: number,
+  ): Promise<NavigationDiagnostic | undefined> {
+    let page: McpPage | undefined;
+    try {
+      page = this.getPageById(pageId);
+      const browser = this.browser;
+      const currentPage = page;
+      return await this.#options.tabOwnership.withOwnedTab(
+        currentPage.targetId,
+        async () => {
+          const revision =
+            await this.#options.tabOwnership.getOwnedRevisionLocked(
+              currentPage.targetId,
+            );
+          if (
+            this.#disposed ||
+            this.#browser !== browser ||
+            !browser.connected ||
+            this.getPageById(pageId) !== currentPage ||
+            currentPage.isClosed()
+          ) {
+            currentPage.invalidateNavigationDiagnostic();
+            return undefined;
+          }
+          return currentPage.readNavigationDiagnostic(revision);
+        },
+      );
+    } catch {
+      page?.invalidateNavigationDiagnostic();
+      return undefined;
+    }
+  }
+
   async getPageOwnership(pageId: number): Promise<PageOwnershipView> {
     try {
       const ownership = await this.#options.tabOwnership.getOwnership(
         this.getPageById(pageId).targetId,
       );
       if (ownership.state === 'unowned') {
+        this.getPageById(pageId).invalidateNavigationDiagnostic();
         return {state: 'unowned', canClose: false};
       }
       const {sessionId} = await this.#options.tabOwnership.sessionInfo();
       const self = ownership.sessionId === sessionId;
+      if (!self) {
+        this.getPageById(pageId).invalidateNavigationDiagnostic();
+      }
       return {
         state: self ? 'self' : 'other',
         ownerSessionId: ownership.sessionId,
@@ -1195,7 +1251,11 @@ export class McpContext implements Context, BrowserlessContext {
     return this.#options.tabOwnership.manage(
       this.getPageById(pageId).targetId,
       command,
-      () => this.releaseNetworkOverridePage(this.getPageById(pageId)),
+      async () => {
+        const page = this.getPageById(pageId);
+        page.invalidateNavigationDiagnostic();
+        await this.releaseNetworkOverridePage(page);
+      },
     );
   }
 

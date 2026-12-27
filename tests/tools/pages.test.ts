@@ -11,6 +11,7 @@ import {describe, it} from 'node:test';
 import sinon from 'sinon';
 
 import {McpResponse} from '../../src/McpResponse.js';
+import {NavigationObservation} from '../../src/NavigationDiagnostic.js';
 import type {OwnershipCommand} from '../../src/ownership/types.js';
 import type {Dialog} from '../../src/third_party/browser.js';
 import {zod} from '../../src/third_party/index.js';
@@ -49,6 +50,7 @@ import {
   withMcpContext,
   stabilizeResponseOutput,
   stabilizeStructuredContent,
+  getMockResponse,
 } from '../utils.js';
 
 const EXTENSION_SW_PATH = path.resolve('tests/tools/fixtures/extension-sw');
@@ -609,6 +611,10 @@ describe('pages', () => {
               JSON.stringify((await console.handle(context)).structuredContent),
               /retained-console-marker/,
             );
+            const d = response.navigationDiagnostic;
+            assert.ok(d);
+            assert.equal(d.httpStatus, 200);
+            assert.equal(d.netError, undefined);
             assert.equal(loads, 1);
             assert.equal(resources, 1);
             await closePage(args).handler(
@@ -1639,6 +1645,145 @@ describe('pages', () => {
     });
   });
   describe('navigate_page', () => {
+    for (const type of ['url', 'back', 'forward', 'reload'] as const) {
+      it(`reports the returned HTTP 503 for ${type} without throwing`, async () => {
+        const {page, context, args} = createHandlerMocks();
+        const response = new McpResponse(createMockServerConfig());
+        page.pptrPage.goto.resolves(getMockResponse({status: 503}));
+        page.pptrPage.goBack.resolves(getMockResponse({status: 503}));
+        page.pptrPage.goForward.resolves(getMockResponse({status: 503}));
+        page.pptrPage.reload.resolves(getMockResponse({status: 503}));
+        await navigatePage(args).handler(
+          {params: {type, url: 'https://example.test/'}, page},
+          response,
+          context,
+        );
+        const d = response.navigationDiagnostic;
+        assert.equal(d?.outcome, 'http-error');
+        assert.equal(d?.httpStatus, 503);
+        assert.equal(response.error, undefined);
+        assert.equal(d?.mode, type);
+      });
+    }
+
+    it('omits navigation evidence on ordinary success', async () => {
+      const {page, context, args} = createHandlerMocks();
+      const response = new McpResponse(createMockServerConfig());
+      page.pptrPage.reload.resolves(getMockResponse());
+      await navigatePage(args).handler(
+        {params: {type: 'reload'}, page},
+        response,
+        context,
+      );
+      assert.equal(response.navigationDiagnostic, undefined);
+    });
+
+    it('does not claim success after a trusted failure during post-action waiting', async () => {
+      const {page, context, response, args} = createHandlerMocks();
+      const observation = new NavigationObservation({
+        operation: 'navigate_page',
+        mode: 'reload',
+      });
+      page.beginNavigation.returns(observation);
+      sinon.stub(observation, 'navigationFailed').get(() => true);
+      await navigatePage(args).handler(
+        {params: {type: 'reload'}, page},
+        response,
+        context,
+      );
+      sinon.assert.notCalled(response.appendResponseLine);
+    });
+
+    it('does not publish a successful line when post-action waiting fails', async () => {
+      const {page, context, response, args} = createHandlerMocks();
+      const error = new Error('post action failed');
+      page.waitForEventsAfterAction.callsFake(async action => {
+        await action(new AbortController().signal);
+        throw error;
+      });
+      await assert.rejects(
+        navigatePage(args).handler(
+          {params: {type: 'reload'}, page},
+          response,
+          context,
+        ),
+        actual => actual === error,
+      );
+      sinon.assert.notCalled(response.appendResponseLine);
+    });
+
+    it('reports cleanup-warning without changing navigation success or removing twice', async () => {
+      const {page, context, args} = createHandlerMocks();
+      const response = new McpResponse(createMockServerConfig());
+      page.pptrPage.evaluateOnNewDocument.resolves({identifier: 'script'});
+      page.pptrPage.removeScriptToEvaluateOnNewDocument.rejects(
+        new Error('SECRET_SCRIPT'),
+      );
+      await navigatePage(args).handler(
+        {params: {type: 'reload', initScript: 'DO_NOT_EMIT'}, page},
+        response,
+        context,
+      );
+      assert.equal(response.navigationDiagnostic?.outcome, 'cleanup-warning');
+      assert.equal(response.navigationDiagnostic?.cleanupFailed, true);
+      assert.equal(response.error, undefined);
+      assert.doesNotMatch(
+        JSON.stringify(response.navigationDiagnostic),
+        /SECRET_SCRIPT|DO_NOT_EMIT/,
+      );
+      sinon.assert.calledOnceWithExactly(
+        page.pptrPage.removeScriptToEvaluateOnNewDocument,
+        'script',
+      );
+    });
+
+    for (const type of ['back', 'forward'] as const) {
+      it(`does not claim a document transition for unobserved null ${type}`, async () => {
+        const {page, context, response, args} = createHandlerMocks();
+        page.pptrPage.goBack.resolves(null);
+        page.pptrPage.goForward.resolves(null);
+        await navigatePage(args).handler(
+          {params: {type}, page},
+          response,
+          context,
+        );
+        sinon.assert.calledOnceWithExactly(
+          response.appendResponseLine,
+          'No document transition was confirmed',
+        );
+      });
+    }
+
+    it('preserves an exception over HTTP and cleanup failures', async () => {
+      const {page, context, args} = createHandlerMocks();
+      const response = new McpResponse(createMockServerConfig());
+      const observation = new NavigationObservation({
+        operation: 'navigate_page',
+        mode: 'reload',
+      });
+      page.beginNavigation.returns(observation);
+      page.pptrPage.evaluateOnNewDocument.resolves({identifier: 'script'});
+      page.pptrPage.removeScriptToEvaluateOnNewDocument.rejects(
+        new Error('cleanup'),
+      );
+      const original = new Error('original', {cause: new Error('inner')});
+      page.pptrPage.reload.callsFake(async () => {
+        observation.response(getMockResponse({status: 503}));
+        throw original;
+      });
+      await assert.rejects(
+        navigatePage(args).handler(
+          {params: {type: 'reload', initScript: '0'}, page},
+          response,
+          context,
+        ),
+        error => error === original,
+      );
+      assert.equal(response.navigationDiagnostic?.httpStatus, 503);
+      assert.notEqual(response.navigationDiagnostic?.outcome, 'http-error');
+      assert.equal(response.navigationDiagnostic?.cleanupFailed, true);
+    });
+
     it('navigates to correct page', async () => {
       await withMcpContext(async (response, context, args) => {
         await navigatePage(args).handler(

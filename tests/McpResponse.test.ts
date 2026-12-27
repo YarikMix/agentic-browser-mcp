@@ -13,6 +13,7 @@ import type {TargetUniverse} from '../src/devtools/DevtoolsUtils.js';
 import {ConsoleFormatter} from '../src/formatters/ConsoleFormatter.js';
 import type {McpContext} from '../src/McpContext.js';
 import {McpResponse} from '../src/McpResponse.js';
+import {NavigationObservation} from '../src/NavigationDiagnostic.js';
 import {
   parseRawTraceBuffer,
   traceResultIsSuccess,
@@ -100,6 +101,116 @@ after(() => {
 });
 
 describe('McpResponse', () => {
+  it('measures server delivery separately without mutating the first failure snapshot', async () => {
+    const clock = sinon.useFakeTimers({toFake: ['performance']});
+    try {
+      const observation = new NavigationObservation({
+        operation: 'new_page',
+        mode: 'url',
+      });
+      observation.dispatch();
+      observation.response(getMockResponse({status: 503}));
+      clock.tick(100);
+      const d = observation.finish({});
+      const response = new McpResponse(createMockServerConfig());
+      response.setNavigationDiagnostic(d);
+      clock.tick(150);
+      const result = await response.handle(createMockMcpContext());
+      assert.equal(
+        Reflect.get(result.structuredContent, 'navigationDiagnostic')
+          .responseMs,
+        250,
+      );
+      assert.equal(d?.elapsedMs, 100);
+      assert.equal(d?.responseMs, undefined);
+    } finally {
+      clock.restore();
+    }
+  });
+
+  it('emits one compact navigation line on HTTP success and ignores an injected error getter', async () => {
+    const observation = new NavigationObservation({
+      operation: 'new_page',
+      mode: 'url',
+    });
+    observation.dispatch();
+    observation.response(getMockResponse({status: 503}));
+    const d = observation.finish({});
+    const response = new McpResponse(createMockServerConfig());
+    response.setNavigationDiagnostic(d);
+    const result = await response.handle(createMockMcpContext());
+    assert.equal(
+      Reflect.get(result.structuredContent, 'navigationDiagnostic')?.httpStatus,
+      503,
+    );
+    assert.equal(
+      getTextContent(result.content[0])
+        .split('\n')
+        .filter(line => line.startsWith('{"navigationDiagnostic":')).length,
+      1,
+    );
+    const error = Object.defineProperty(
+      new Error('original'),
+      'navigationDiagnostic',
+      {
+        get() {
+          throw new Error('SECRET');
+        },
+      },
+    );
+    response.setError(error);
+    assert.equal(response.navigationDiagnostic?.httpStatus, d?.httpStatus);
+  });
+
+  for (const explicitMine of [false, true]) {
+    it(`restricts late evidence to an explicit mine listing (${explicitMine})`, async () => {
+      const page = createMockMcpPage({id: 7});
+      const context = createMockMcpContext({selectedPage: page});
+      context.getPageOwnership.resolves({
+        state: 'self',
+        ownerSessionId: 'owner',
+        canClose: true,
+      });
+      const observation = new NavigationObservation({
+        operation: 'navigate_page',
+        mode: 'reload',
+      });
+      observation.dispatch();
+      const d = observation.finish({error: {cause: new Error('original')}});
+      assert.ok(d);
+      context.getLateNavigationDiagnostic.resolves({
+        ...d,
+        late: {state: 'pending'},
+      });
+      const response = new McpResponse(createMockServerConfig());
+      if (explicitMine) {
+        await listPages(createMockParsedArguments()).handler(
+          {params: {ownership: 'mine'}},
+          response,
+          context,
+        );
+      } else {
+        response.setPagesOwnershipFilter('mine');
+        response.setIncludePages(true);
+      }
+      const result = await response.handle(context);
+      if (explicitMine) {
+        assert.match(
+          getTextContent(result.content[0]),
+          /Navigation diagnostic for pageId=7 targetId=/,
+        );
+        assert.equal(
+          Reflect.get(result.structuredContent, 'pages')[0].navigationDiagnostic
+            .late.state,
+          'pending',
+        );
+      } else {
+        sinon.assert.notCalled(context.getLateNavigationDiagnostic);
+        assert.doesNotMatch(JSON.stringify(result), /navigationDiagnostic/);
+      }
+    });
+  }
+
   it('serializes only locally captured tab evidence and never reads an injected getter', async () => {
     const diagnostics = new TabDiagnostics('open');
     diagnostics.phase('navigate-first', 20000);

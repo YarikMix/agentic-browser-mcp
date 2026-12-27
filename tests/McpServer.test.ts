@@ -591,6 +591,14 @@ describe('McpServer', () => {
         firstBlock.text,
         /^Error: Input validation error: Invalid arguments for tool navigate_page:/,
       );
+      assert.ok(result.structuredContent);
+      const navigationLine = JSON.stringify({
+        navigationDiagnostic: Reflect.get(
+          result.structuredContent,
+          'navigationDiagnostic',
+        ),
+      });
+      assert.equal(firstBlock.text.split(navigationLine).length, 2);
       sinon.assert.notCalled(browserManager.ensureBrowser);
     });
 

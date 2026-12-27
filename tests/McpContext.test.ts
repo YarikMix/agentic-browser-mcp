@@ -21,6 +21,7 @@ import type {ServerConfig} from '../src/config/ServerConfig.js';
 import {NetworkFormatter} from '../src/formatters/NetworkFormatter.js';
 import {McpContext} from '../src/McpContext.js';
 import {McpPage} from '../src/McpPage.js';
+import {McpResponse} from '../src/McpResponse.js';
 import type {NetworkOverrideInput} from '../src/network/NetworkOverrideRule.js';
 import {NetworkOverrides} from '../src/network/NetworkOverrides.js';
 import {FileLocks} from '../src/ownership/FileLocks.js';
@@ -442,6 +443,29 @@ describe('McpContext network override lifecycle', () => {
     return {context, browser, pptrPage, target, init};
   }
 
+  it('keeps a mine-list usable when targetdestroyed occurs during getTargetInfos before late diagnostics', async () => {
+    const {context, browser, target} = await setup();
+    const page = await context.newPage();
+    const response = new McpResponse(createMockServerConfig());
+    response.setIncludePages(true);
+    response.setPagesOwnershipFilter('mine');
+    response.setIncludeLateNavigationDiagnostics();
+    sinon.stub(context, 'getTargetInfos').callsFake(async () => {
+      browser.emit('targetdestroyed', target);
+      assert.throws(() => context.getPageById(page.id), /No page found/);
+      return new Map();
+    });
+    try {
+      const result = await response.handle(context);
+      assert.ok(result.structuredContent);
+      const pages = Reflect.get(result.structuredContent, 'pages');
+      assert.equal(pages[0].id, page.id);
+      assert.equal(pages[0].navigationDiagnostic, undefined);
+    } finally {
+      context.dispose();
+    }
+  });
+
   it('restores overrides after initialization disconnects and fails', async () => {
     const firstBrowser = createMockPuppeteerBrowser();
     const connection = createMockPuppeteerConnection();
@@ -862,6 +886,30 @@ describe('McpContext ownership core', () => {
       },
     };
   }
+
+  it('binds navigation evidence to the current owner revision and revokes it on ownership change', async () => {
+    await using f = await fixture();
+    await f.ownership.registerCreated('tab', async () => {});
+    const first = await f.context.getNavigationOwnershipRevision(f.page.id);
+    assert.ok(first);
+    await f.context.getLateNavigationDiagnostic(f.page.id);
+    sinon.assert.calledOnceWithExactly(f.page.readNavigationDiagnostic, first);
+    await f.context.managePageOwnership(f.page.id, {
+      action: 'release',
+      confirm: true,
+    });
+    sinon.assert.calledOnce(f.page.invalidateNavigationDiagnostic);
+    assert.equal(
+      await f.context.getLateNavigationDiagnostic(f.page.id),
+      undefined,
+    );
+    await f.context.managePageOwnership(f.page.id, {
+      action: 'adopt',
+      confirm: true,
+    });
+    const next = await f.context.getNavigationOwnershipRevision(f.page.id);
+    assert.notEqual(next, first);
+  });
 
   it('uses real ownership for overrides on adopted targets and denies unowned targets', async () => {
     await using f = await fixture();

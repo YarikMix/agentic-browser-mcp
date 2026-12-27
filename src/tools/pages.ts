@@ -6,6 +6,7 @@
  */
 
 import type {ParsedArguments} from '../config/mcp-options.js';
+import {NavigationObservation} from '../NavigationDiagnostic.js';
 import type {OwnershipCommand} from '../ownership/types.js';
 import type {CdpPage} from '../third_party/browser.js';
 import {zod} from '../third_party/index.js';
@@ -45,6 +46,9 @@ export const listPages: ToolFactory = defineTool((args: ParsedArguments) => {
     verifyFilesSchema: {},
     handler: async (request, response) => {
       response.setPagesOwnershipFilter(request.params.ownership ?? 'all');
+      if (request.params.ownership === 'mine') {
+        response.setIncludeLateNavigationDiagnostics();
+      }
       response.setIncludePages(true);
       response.setListThirdPartyDeveloperTools();
       response.setListWebMcpTools();
@@ -375,57 +379,85 @@ export const newPage: ToolFactory = defineTool((args: ParsedArguments) => {
     concurrency: 'exclusive',
     verifyFilesSchema: {},
     handler: async (request, response, context) => {
-      validateUrl(request.params.url, {
-        javascriptEvaluation: args?.javascriptEvaluation,
-        categoryExtensions: args?.categoryExtensions,
-        fileNavigations: args?.fileNavigations,
+      let observation = new NavigationObservation({
+        operation: 'new_page',
+        mode: 'url',
       });
-
-      let previousPage: ContextPage | undefined;
+      let failure: {cause: unknown} | undefined;
+      let selectionRestoreFailed = false;
       try {
-        previousPage = context.getSelectedMcpPage();
-      } catch {
-        // Nothing is selected, so there is no selection to restore on failure.
-      }
-      const page = await context.newPage(
-        args?.bringPagesToFront === false || args?.backgroundNewPages
-          ? true
-          : request.params.background,
-        request.params.isolatedContext,
-      );
-      response.includeConsoleErrorsFrom(page);
-
-      try {
-        await page.waitForEventsAfterAction(
-          async () => {
-            await page.pptrPage.goto(request.params.url, {
-              timeout: request.params.timeout,
-            });
-          },
-          {timeout: request.params.timeout},
+        validateUrl(request.params.url, {
+          javascriptEvaluation: args?.javascriptEvaluation,
+          categoryExtensions: args?.categoryExtensions,
+          fileNavigations: args?.fileNavigations,
+        });
+        let previousPage: ContextPage | undefined;
+        try {
+          previousPage = context.getSelectedMcpPage();
+        } catch {
+          // При отсутствии выбора восстанавливать нечего
+        }
+        observation.phase('creation');
+        const page = await context.newPage(
+          args?.bringPagesToFront === false || args?.backgroundNewPages
+            ? true
+            : request.params.background,
+          request.params.isolatedContext,
         );
-      } catch (error) {
-        const live = !page.isClosed();
-        if (live) {
-          response.setCreatedPage(page);
-        }
-        if (live && page.getDialog()) {
-          response.setIncludePages(true);
-        } else {
-          try {
-            if (previousPage && !previousPage.isClosed()) {
-              context.selectPage(previousPage);
-            }
-          } catch {
-            // Ошибка восстановления не должна заменять ошибку навигации.
+        response.includeConsoleErrorsFrom(page);
+        try {
+          const ownershipRevision =
+            await context.getNavigationOwnershipRevision(page.id);
+          observation.dispose();
+          observation = page.beginNavigation({
+            operation: 'new_page',
+            mode: 'url',
+            url: request.params.url,
+            timeoutMs: request.params.timeout,
+            ownershipRevision,
+          });
+          await page.waitForEventsAfterAction(
+            async () => {
+              observation.dispatch();
+              observation.response(
+                await page.pptrPage.goto(request.params.url, {
+                  timeout: request.params.timeout,
+                }),
+              );
+              observation.phase('post-action');
+            },
+            {timeout: request.params.timeout},
+          );
+        } catch (error) {
+          observation.markFailure({cause: error});
+          const live = !page.isClosed();
+          if (live) {
+            response.setCreatedPage(page);
           }
+          if (live && page.getDialog()) {
+            response.setIncludePages(true);
+          } else {
+            try {
+              if (previousPage && !previousPage.isClosed()) {
+                context.selectPage(previousPage);
+              }
+            } catch {
+              selectionRestoreFailed = true;
+            }
+          }
+          throw error;
         }
-        throw error;
+        response.setCreatedPage(page);
+        response.setIncludePages(true);
+        response.setListThirdPartyDeveloperTools();
+      } catch (cause) {
+        failure = {cause};
+        throw cause;
+      } finally {
+        response.setNavigationDiagnostic(
+          observation.finish({error: failure, selectionRestoreFailed}),
+        );
       }
-
-      response.setCreatedPage(page);
-      response.setIncludePages(true);
-      response.setListThirdPartyDeveloperTools();
     },
   };
 });
@@ -473,42 +505,58 @@ export const navigatePage: PageToolFactory = definePageTool(
       blockedByDialog: false,
       concurrency: 'page',
       verifyFilesSchema: {},
-      handler: async (request, response) => {
+      handler: async (request, response, context) => {
         const page = request.page;
-        const options = {
-          timeout: request.params.timeout,
-        };
-
-        if (!request.params.type && !request.params.url) {
-          throw new Error('Either URL or a type is required.');
-        }
-
-        if (!request.params.type) {
-          request.params.type = 'url';
-        }
-
-        if (request.params.url) {
-          validateUrl(request.params.url, {
-            javascriptEvaluation: args?.javascriptEvaluation,
-            categoryExtensions: args?.categoryExtensions,
-            fileNavigations: args?.fileNavigations,
-          });
-        }
-
+        const options = {timeout: request.params.timeout};
+        let observation = new NavigationObservation({
+          operation: 'navigate_page',
+          mode: request.params.type ?? 'unknown',
+        });
+        let failure: {cause: unknown} | undefined;
+        let navigationFailure: {cause: unknown} | undefined;
         let initScriptId: string | undefined;
-        if (request.params.initScript) {
-          const {identifier} = await page.pptrPage.evaluateOnNewDocument(
-            request.params.initScript,
-          );
-          initScriptId = identifier;
-        }
-
+        let cleanupFailed = false;
+        let includePages = false;
+        let successLine: string | undefined;
+        let dialogLine: string | undefined;
         try {
+          if (!request.params.type && !request.params.url) {
+            throw new Error('Either URL or a type is required.');
+          }
+          request.params.type ??= 'url';
+          if (request.params.type === 'url' && !request.params.url) {
+            throw new Error('A URL is required for navigation of type=url.');
+          }
+          if (request.params.url) {
+            validateUrl(request.params.url, {
+              javascriptEvaluation: args?.javascriptEvaluation,
+              categoryExtensions: args?.categoryExtensions,
+              fileNavigations: args?.fileNavigations,
+            });
+          }
+          const ownershipRevision =
+            await context.getNavigationOwnershipRevision(page.id);
+          observation.dispose();
+          observation = page.beginNavigation({
+            operation: 'navigate_page',
+            mode: request.params.type,
+            url: request.params.type === 'url' ? request.params.url : undefined,
+            timeoutMs: request.params.timeout,
+            ownershipRevision,
+          });
+          if (request.params.initScript) {
+            observation.phase('init-script');
+            const {identifier} = await page.pptrPage.evaluateOnNewDocument(
+              request.params.initScript,
+            );
+            initScriptId = identifier;
+          }
+          includePages = true;
           const action = request.params.handleBeforeUnload ?? 'accept';
-          let navigationFailure: {cause: unknown} | undefined;
           const result = await page.waitForEventsAfterAction(
             async () => {
               try {
+                observation.dispatch();
                 switch (request.params.type) {
                   case 'url':
                     if (!request.params.url) {
@@ -516,35 +564,43 @@ export const navigatePage: PageToolFactory = definePageTool(
                         'A URL is required for navigation of type=url.',
                       );
                     }
-                    await page.pptrPage.goto(request.params.url, options);
-                    response.appendResponseLine(
-                      `Successfully navigated to ${request.params.url}.`,
+                    observation.response(
+                      await page.pptrPage.goto(request.params.url, options),
                     );
+                    successLine = `Successfully navigated to ${request.params.url}.`;
                     break;
-                  case 'back':
-                    await page.pptrPage.goBack(options);
-                    response.appendResponseLine(
-                      `Successfully navigated back to ${page.pptrPage.url()}.`,
-                    );
+                  case 'back': {
+                    const result = await page.pptrPage.goBack(options);
+                    observation.response(result);
+                    successLine =
+                      result || observation.confirmedTransition
+                        ? `Successfully navigated back to ${page.pptrPage.url()}.`
+                        : 'No document transition was confirmed';
                     break;
-                  case 'forward':
-                    await page.pptrPage.goForward(options);
-                    response.appendResponseLine(
-                      `Successfully navigated forward to ${page.pptrPage.url()}.`,
-                    );
+                  }
+                  case 'forward': {
+                    const result = await page.pptrPage.goForward(options);
+                    observation.response(result);
+                    successLine =
+                      result || observation.confirmedTransition
+                        ? `Successfully navigated forward to ${page.pptrPage.url()}.`
+                        : 'No document transition was confirmed';
                     break;
+                  }
                   case 'reload':
-                    await page.pptrPage.reload({
-                      ...options,
-                      ignoreCache: request.params.ignoreCache,
-                    });
-                    response.appendResponseLine(
-                      `Successfully reloaded the page.`,
+                    observation.response(
+                      await page.pptrPage.reload({
+                        ...options,
+                        ignoreCache: request.params.ignoreCache,
+                      }),
                     );
+                    successLine = 'Successfully reloaded the page.';
                     break;
                 }
-              } catch (error) {
-                navigationFailure = {cause: error};
+                observation.phase('post-action');
+              } catch (cause) {
+                navigationFailure = {cause};
+                observation.markFailure(navigationFailure);
               }
             },
             {
@@ -553,24 +609,40 @@ export const navigatePage: PageToolFactory = definePageTool(
             },
           );
           if (result.dialogHandled) {
-            response.appendResponseLine(
-              `${action === 'dismiss' ? 'Dismissed' : 'Accepted'} a beforeunload dialog.`,
-            );
+            observation.dialog(action);
+            dialogLine = `${action === 'dismiss' ? 'Dismissed' : 'Accepted'} a beforeunload dialog.`;
             page.clearDialog();
           }
           if (navigationFailure) {
             throw navigationFailure.cause;
           }
+        } catch (cause) {
+          failure = navigationFailure ?? {cause};
+          observation.markFailure(failure);
+          throw failure.cause;
         } finally {
-          response.setIncludePages(true);
-          response.setListThirdPartyDeveloperTools();
-          response.setListWebMcpTools();
+          if (includePages) {
+            response.setIncludePages(true);
+            response.setListThirdPartyDeveloperTools();
+            response.setListWebMcpTools();
+          }
           if (initScriptId) {
-            await page.pptrPage
-              .removeScriptToEvaluateOnNewDocument(initScriptId)
-              .catch(() => {
-                logger?.(`Failed to remove init script`);
-              });
+            try {
+              await page.pptrPage.removeScriptToEvaluateOnNewDocument(
+                initScriptId,
+              );
+            } catch {
+              cleanupFailed = true;
+            }
+          }
+          response.setNavigationDiagnostic(
+            observation.finish({error: failure, cleanupFailed}),
+          );
+          if (!failure && !observation.navigationFailed && successLine) {
+            response.appendResponseLine(successLine);
+          }
+          if (dialogLine) {
+            response.appendResponseLine(dialogLine);
           }
         }
       },
