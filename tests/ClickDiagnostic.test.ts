@@ -11,6 +11,7 @@ import {TextSnapshot} from '../src/TextSnapshot.js';
 import {CdpFrame, CDPSessionEvent} from '../src/third_party/browser.js';
 import {click} from '../src/tools/input.js';
 import {readClickObservationMessage} from '../src/utils/clickObservation.js';
+import {raceWithTimeout} from '../src/utils/raceWithTimeout.js';
 
 import {
   createHandlerMocks,
@@ -80,17 +81,45 @@ describe('ClickDiagnostic', () => {
     const f = await createMockClickObservation();
     try {
       f.request({id: 'previous', type: 'XHR'});
+      f.request({id: 'previous-fetch', type: 'Fetch'});
       f.observation.dispatch();
+      f.request({
+        id: 'previous',
+        type: 'XHR',
+        method: 'GET',
+        redirectStatus: 302,
+      });
       f.response(200, 'previous');
       f.finished('previous');
       f.request({id: 'foreign', frameId: 'child'});
       f.request({id: 'stale', loaderId: 'previous'});
-      f.request({id: 'own', type: 'XHR'});
+      f.request({id: 'own', type: 'XHR', method: 'PUT'});
       const first = f.observation.finish();
       assert.ok(first.network);
+      assert.equal(first.network.observed, 1);
       assert.equal(first.network.requests.length, 1);
       assert.equal(first.network.requests[0]?.type, 'xhr');
+      assert.equal(first.network.requests[0]?.method, 'PUT');
       assert.equal(first.network.requests[0]?.state, 'pending');
+      assert.equal(first.network.requests[0]?.redirects, undefined);
+      f.request({
+        id: 'previous-fetch',
+        type: 'Fetch',
+        method: 'GET',
+        redirectStatus: 307,
+      });
+      f.response(503, 'previous-fetch');
+      f.finished('previous-fetch');
+      f.response(200, 'own');
+      f.finished('own');
+      const later = f.observation.readLate('revision-a');
+      assert.ok(later?.late?.network);
+      assert.equal(later.late.network.observed, 1);
+      assert.equal(later.late.network.requests.length, 1);
+      assert.equal(later.late.network.requests[0]?.method, 'PUT');
+      assert.equal(later.late.network.requests[0]?.state, 'finished');
+      assert.equal(later.late.network.requests[0]?.httpStatus, 200);
+      assert.equal(later.late.network.requests[0]?.redirects, undefined);
       assert.doesNotMatch(
         JSON.stringify(first),
         /PRIVATE|example|requestId|loaderId|frameId/,
@@ -353,6 +382,107 @@ describe('ClickDiagnostic', () => {
     } finally {
       f.observation.dispose();
     }
+  });
+
+  it('disposes the network tail when caller cancellation arrives during asynchronous stop', async () => {
+    let release: (() => void) | undefined;
+    server.addRoute('/click-stop-api', (_request, response) => {
+      release = () => response.end('Fixture');
+    });
+    server.addHtmlRoute(
+      '/click-stop-source',
+      "<button onclick=\"fetch('/click-stop-api', {method: 'POST'})\">Send</button>",
+    );
+    await withMcpContext(async (_response, context) => {
+      const page = context.getSelectedMcpPage();
+      await page.pptrPage.goto(server.getRoute('/click-stop-source'));
+      using target = await page.pptrPage.$('button');
+      assert.ok(target);
+      const frame = target.frame;
+      assert.ok(frame instanceof CdpFrame);
+      const session = frame._client();
+      const requestListeners = session.listenerCount(
+        'Network.requestWillBeSent',
+      );
+      const finishedListeners = session.listenerCount(
+        'Network.loadingFinished',
+      );
+      const disconnectedListeners = session.listenerCount(
+        CDPSessionEvent.Disconnected,
+      );
+      const bindingListeners = session.listenerCount('Runtime.bindingCalled');
+      const revision = await context.getNavigationOwnershipRevision(page.id);
+      assert.ok(revision);
+      const observation = page.beginClick({
+        count: 1,
+        ownershipRevision: revision,
+      });
+      const controller = new AbortController();
+      const started = Promise.withResolvers<void>();
+      const pending = Promise.withResolvers<{result: {type: 'undefined'}}>();
+      let stopping: Promise<void> | undefined;
+      const send = sinon.stub(session, 'send').callThrough();
+      send
+        .withArgs(
+          'Runtime.callFunctionOn',
+          sinon.match.has('functionDeclaration', 'function() { this.stop(); }'),
+          sinon.match({timeout: 200}),
+        )
+        .callsFake(() => {
+          started.resolve();
+          return pending.promise;
+        });
+      try {
+        await observation.prepare(target, controller.signal);
+        await observation.arm(controller.signal);
+        const request = page.pptrPage.waitForRequest(
+          server.getRoute('/click-stop-api'),
+          {timeout: 2000},
+        );
+        observation.dispatch();
+        await target.click();
+        observation.returned();
+        await request;
+        stopping = observation.stop(controller.signal);
+        await raceWithTimeout(started.promise, {
+          timeoutMs: 2000,
+          createError: () => new Error('Expected asynchronous click stop'),
+        });
+        assert.equal(controller.signal.aborted, false);
+        controller.abort();
+        await stopping;
+        const first = observation.finish();
+        assert.equal(first.dispatch, 'returned');
+        assert.equal(first.delivery, 'observed');
+        assert.equal(first.network?.requests[0]?.method, 'POST');
+        assert.equal(first.network?.requests[0]?.state, 'pending');
+        assert.equal(first.network?.observation, 'partial');
+        assert.equal(page.readClickDiagnostic(revision), undefined);
+        assert.equal(
+          session.listenerCount('Network.requestWillBeSent'),
+          requestListeners,
+        );
+        assert.equal(
+          session.listenerCount('Network.loadingFinished'),
+          finishedListeners,
+        );
+        assert.equal(
+          session.listenerCount(CDPSessionEvent.Disconnected),
+          disconnectedListeners,
+        );
+        assert.equal(
+          session.listenerCount('Runtime.bindingCalled'),
+          bindingListeners,
+        );
+      } finally {
+        controller.abort();
+        pending.resolve({result: {type: 'undefined'}});
+        await stopping;
+        observation.dispose();
+        release?.();
+        send.restore();
+      }
+    });
   });
 
   it('does not retain a tail without a guarded ownership revision', async () => {

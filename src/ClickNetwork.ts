@@ -353,6 +353,9 @@ export class ClickNetwork {
       }
       return;
     }
+    if (event.redirectResponse) {
+      return;
+    }
     const type = requestType(event.type);
     if (!type || !this.#inWindow()) return;
     if (!event.frameId || !event.loaderId) {

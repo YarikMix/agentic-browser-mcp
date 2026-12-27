@@ -477,7 +477,9 @@ export class ClickObservation {
   };
 
   async stop(signal?: AbortSignal): Promise<void> {
-    if (signal?.aborted) this.#network.dispose();
+    if (signal?.aborted) {
+      this.#network.dispose();
+    }
     if (this.#closedDom) {
       return;
     }
@@ -511,6 +513,9 @@ export class ClickObservation {
     } catch {
       this.#incomplete = true;
     } finally {
+      if (signal?.aborted) {
+        this.#network.dispose();
+      }
       this.#closedDom = true;
       this.#detach();
       this.#cleanup();
