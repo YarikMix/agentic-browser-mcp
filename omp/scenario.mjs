@@ -407,24 +407,30 @@ export function ownData(value, key) {
 function navigationRecord(required, optional = {}) {
   return value => {
     try {
-      if (!object(value) || Object.getPrototypeOf(value) !== Object.prototype)
+      if (!object(value) || Object.getPrototypeOf(value) !== Object.prototype) {
         return;
+      }
       const result = {};
       for (const key of Reflect.ownKeys(value)) {
         if (
           typeof key !== 'string' ||
           (!Object.hasOwn(required, key) && !Object.hasOwn(optional, key))
-        )
+        ) {
           return;
+        }
         const descriptor = Object.getOwnPropertyDescriptor(value, key);
-        if (!descriptor.enumerable || !Object.hasOwn(descriptor, 'value'))
+        if (!descriptor.enumerable || !Object.hasOwn(descriptor, 'value')) {
           return;
+        }
         const selected = (required[key] ?? optional[key])(descriptor.value);
-        if (selected === undefined) return;
+        if (selected === undefined) {
+          return;
+        }
         result[key] = selected;
       }
-      if (Object.keys(required).some(key => !Object.hasOwn(result, key)))
+      if (Object.keys(required).some(key => !Object.hasOwn(result, key))) {
         return;
+      }
       return result;
     } catch {
       return undefined;
@@ -437,10 +443,13 @@ function navigationArray(maximum, select) {
     if (
       !Array.isArray(value) ||
       Object.getPrototypeOf(value) !== Array.prototype
-    )
+    ) {
       return;
+    }
     const length = ownData(value, 'length');
-    if (!Number.isInteger(length) || length > maximum) return;
+    if (!Number.isInteger(length) || length > maximum) {
+      return;
+    }
     if (
       Reflect.ownKeys(value).some(
         key =>
@@ -449,12 +458,15 @@ function navigationArray(maximum, select) {
             !/^(0|[1-9][0-9]*)$/.test(key) ||
             Number(key) >= length),
       )
-    )
+    ) {
       return;
+    }
     const result = [];
     for (let index = 0; index < length; index++) {
       const item = select(ownData(value, String(index)));
-      if (item === undefined) return;
+      if (item === undefined) {
+        return;
+      }
       result.push(item);
     }
     return result;
@@ -662,23 +674,26 @@ export function selectNavigationDiagnostic(
     report.operation !== operation ||
     (operation === 'new_page' && !['url', 'unknown'].includes(report.mode)) ||
     (report.late && !allowLate)
-  )
+  ) {
     return;
+  }
   if (
     report.outcome === 'http-error' &&
     (report.reason !== 'http' ||
       !(report.httpStatus >= 400) ||
       report.stage !== 'post-action')
-  )
+  ) {
     return;
+  }
   if (
     report.outcome === 'cleanup-warning' &&
     (report.reason !== 'cleanup-failed' ||
       report.cleanupFailed !== true ||
       report.stage !== 'cleanup' ||
       report.httpStatus >= 400)
-  )
+  ) {
     return;
+  }
   if (
     report.attempted === false &&
     (report.requests > 0 ||
@@ -687,8 +702,9 @@ export function selectNavigationDiagnostic(
       report.committed ||
       report.loaded ||
       report.domContentLoaded)
-  )
+  ) {
     return;
+  }
   if (report.outcome === 'refused') {
     if (
       !Object.hasOwn(navigationRefusalReasons, report.stage) ||
@@ -701,8 +717,9 @@ export function selectNavigationDiagnostic(
       Object.hasOwn(report, 'events') ||
       Object.hasOwn(report, 'redirects') ||
       Object.hasOwn(report, 'beforeUnload')
-    )
+    ) {
       return;
+    }
   }
   if (
     (report.loaded &&
@@ -712,50 +729,60 @@ export function selectNavigationDiagnostic(
     (report.domContentLoaded &&
       ['response', 'commit', 'domcontentloaded'].includes(report.stage)) ||
     (report.committed && ['response', 'commit'].includes(report.stage))
-  )
+  ) {
     return;
+  }
   if (
     report.netError &&
     report.reason !== navigationNetReasons.get(report.netError) &&
     report.reason !== 'unknown'
-  )
+  ) {
     return;
+  }
   if (
     report.elapsedMs !== undefined &&
     report.responseMs !== undefined &&
     report.responseMs < report.elapsedMs
-  )
+  ) {
     return;
+  }
   for (const facts of [report, report.late]) {
-    if (!facts) continue;
+    if (!facts) {
+      continue;
+    }
     if (
       facts.connectionReused &&
       facts.timing &&
       ['dnsMs', 'connectMs', 'tlsMs'].some(key =>
         Object.hasOwn(facts.timing, key),
       )
-    )
+    ) {
       return;
+    }
     for (const key of ['events', 'redirects']) {
       let previous = -1;
       for (const item of facts[key] ?? []) {
         if (
           item.elapsedMs < previous ||
           (facts.elapsedMs !== undefined && item.elapsedMs > facts.elapsedMs)
-        )
+        ) {
           return;
+        }
         previous = item.elapsedMs;
       }
     }
   }
   if (report.late) {
     const late = report.late;
-    if (!['failed', 'uncertain'].includes(report.outcome)) return;
+    if (!['failed', 'uncertain'].includes(report.outcome)) {
+      return;
+    }
     if (
       late.state === 'pending' &&
       Object.keys(late).some(key => !['state', 'truncated'].includes(key))
-    )
+    ) {
       return;
+    }
     if (
       late.failed &&
       (late.state !== 'complete' ||
@@ -764,34 +791,40 @@ export function selectNavigationDiagnostic(
         late.elapsedMs === undefined ||
         report.loaded ||
         late.loaded)
-    )
+    ) {
       return;
+    }
     if (
       late.state === 'complete' &&
       !late.failed &&
       !late.netError &&
       !late.loaded &&
       late.canceled === undefined
-    )
+    ) {
       return;
+    }
     if (
       late.elapsedMs !== undefined &&
       report.elapsedMs !== undefined &&
       late.elapsedMs < report.elapsedMs
-    )
+    ) {
       return;
+    }
     for (const [key, limit] of [
       ['events', 32],
       ['redirects', 8],
     ]) {
-      if ((report[key]?.length ?? 0) + (late[key]?.length ?? 0) > limit) return;
+      if ((report[key]?.length ?? 0) + (late[key]?.length ?? 0) > limit) {
+        return;
+      }
       if (
         late[key]?.some(
           item =>
             report.elapsedMs !== undefined && item.elapsedMs < report.elapsedMs,
         )
-      )
+      ) {
         return;
+      }
     }
   }
   return report;

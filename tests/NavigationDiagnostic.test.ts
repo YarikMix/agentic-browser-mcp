@@ -6,10 +6,14 @@ import assert from 'node:assert';
 import {describe, it} from 'node:test';
 import sinon from 'sinon';
 
+import {McpResponse} from '../src/McpResponse.js';
 import {
   NavigationObservation,
   classifyNavigationNetError,
 } from '../src/NavigationDiagnostic.js';
+import {CDPSessionEvent, type Protocol} from '../src/third_party/browser.js';
+import {listPages, navigatePage} from '../src/tools/pages.js';
+
 import {
   createMockBrowserCDPSession,
   createMockPuppeteerPage,
@@ -18,9 +22,6 @@ import {
   createMockParsedArguments,
   createMockServerConfig,
 } from './mocks.js';
-import {McpResponse} from '../src/McpResponse.js';
-import {CDPSessionEvent, type Protocol} from '../src/third_party/browser.js';
-import {listPages, navigatePage} from '../src/tools/pages.js';
 
 function fixture() {
   const page = createMockPuppeteerPage();

@@ -856,9 +856,13 @@ function safeFailure(tool, code, trusted, result) {
 
 function navigationDataCopy(value) {
   const copy = {};
-  if (!object(value)) return copy;
+  if (!object(value)) {
+    return copy;
+  }
   for (const key of Object.keys(value)) {
-    if (key === 'navigationDiagnostic') continue;
+    if (key === 'navigationDiagnostic') {
+      continue;
+    }
     const descriptor = Object.getOwnPropertyDescriptor(value, key);
     if (descriptor && Object.hasOwn(descriptor, 'value')) {
       Object.defineProperty(copy, key, {
@@ -874,11 +878,14 @@ function navigationDataCopy(value) {
 
 // Убираем только точную служебную секцию из проверенного structured источника
 function navigationContent(content, sections) {
-  if (!Array.isArray(content) || !sections.length) return content;
+  if (!Array.isArray(content) || !sections.length) {
+    return content;
+  }
   return content.map(part => {
     let text = ownData(part, 'text');
-    if (ownData(part, 'type') !== 'text' || typeof text !== 'string')
+    if (ownData(part, 'type') !== 'text' || typeof text !== 'string') {
       return part;
+    }
     for (const section of sections) {
       if (section.primary) {
         const suffix =
@@ -886,17 +893,24 @@ function navigationContent(content, sections) {
             ? '\n' + section.errorMessage
             : '';
         const ending = section.text + suffix;
-        if (text === ending) text = suffix.slice(1);
-        else if (text.endsWith('\n' + ending))
+        if (text === ending) {
+          text = suffix.slice(1);
+        } else if (text.endsWith('\n' + ending)) {
           text = text.slice(0, -ending.length - 1) + suffix;
-      } else if (text === section.text) text = '';
-      else if (text.startsWith(section.text + '\n'))
+        }
+      } else if (text === section.text) {
+        text = '';
+      } else if (text.startsWith(section.text + '\n')) {
         text = text.slice(section.text.length + 1);
-      else if (text.endsWith('\n' + section.text))
+      } else if (text.endsWith('\n' + section.text)) {
         text = text.slice(0, -section.text.length - 1);
-      else text = text.replace('\n' + section.text + '\n', '\n');
+      } else {
+        text = text.replace('\n' + section.text + '\n', '\n');
+      }
     }
-    if (text === ownData(part, 'text')) return part;
+    if (text === ownData(part, 'text')) {
+      return part;
+    }
     return {...part, text};
   });
 }
@@ -970,12 +984,13 @@ export class BrowserSessionPool {
         )
       : undefined;
     const navigationSections = [];
-    if (navigationSource)
+    if (navigationSource) {
       navigationSections.push({
         primary: true,
         text: JSON.stringify({navigationDiagnostic: navigationSource}),
         errorMessage: ownData(original, 'errorMessage'),
       });
+    }
     let navigationDiagnostic;
     if (['new_page', 'navigate_page'].includes(toolName) && current) {
       navigationDiagnostic = navigationSource;
@@ -985,8 +1000,9 @@ export class BrowserSessionPool {
         !['http-error', 'cleanup-warning'].includes(
           navigationDiagnostic.outcome,
         )
-      )
+      ) {
         navigationDiagnostic = undefined;
+      }
     }
     if (
       ['new_page', 'navigate_page'].includes(toolName) &&
@@ -1006,8 +1022,11 @@ export class BrowserSessionPool {
       } else if (code === 'INVALID_BROWSER_ARGUMENTS') {
         stage = 'validation';
         reason = 'invalid-input';
-      } else if (setupCodes.has(code)) stage = 'setup';
-      else if (code === 'BROWSER_POOL_CLOSED') stage = 'availability';
+      } else if (setupCodes.has(code)) {
+        stage = 'setup';
+      } else if (code === 'BROWSER_POOL_CLOSED') {
+        stage = 'availability';
+      }
       navigationDiagnostic = {
         operation: toolName,
         mode: 'unknown',
@@ -1027,7 +1046,9 @@ export class BrowserSessionPool {
         const id = ownData(row, 'id');
         const targetId = ownData(row, 'targetId');
         const owner = ownData(row, 'ownership');
-        if (object(owner)) copy.ownership = navigationDataCopy(owner);
+        if (object(owner)) {
+          copy.ownership = navigationDataCopy(owner);
+        }
         const minimal =
           !this.#options.structured &&
           object(row) &&
@@ -1111,16 +1132,21 @@ export class BrowserSessionPool {
               ownData(resource, 'mimeType'),
             ));
         if (image) {
-          if (!blocks && !hasText) firstImage = true;
+          if (!blocks && !hasText) {
+            firstImage = true;
+          }
           blocks += 1 + (hasText ? 1 : 0);
           hasText = false;
-        } else if (type === 'text')
+        } else if (type === 'text') {
           hasText ||= Boolean(ownData(part, 'text')?.length);
-        else if (['audio', 'resource', 'resource_link'].includes(type))
+        } else if (['audio', 'resource', 'resource_link'].includes(type)) {
           hasText = true;
+        }
       }
       blocks = Math.max(1, blocks + (hasText ? 1 : 0));
-      if (result.isError && firstImage) blocks++;
+      if (result.isError && firstImage) {
+        blocks++;
+      }
       const last = incomingContent?.at(-1);
       const tail = ownData(last, 'text');
       if (
@@ -1129,8 +1155,9 @@ export class BrowserSessionPool {
         typeof tail === 'string' &&
         tail.startsWith('```json\n{') &&
         tail.endsWith('\n```')
-      )
+      ) {
         incomingContent = incomingContent.slice(0, -1);
+      }
     }
     result = {
       ...result,
@@ -1143,7 +1170,9 @@ export class BrowserSessionPool {
         structuredContent: structuredCopy,
       },
     };
-    if (localFailure) poolFailures.add(result);
+    if (localFailure) {
+      poolFailures.add(result);
+    }
     if (
       (callContext.generationBound ||
         toolName === 'new_page' ||
@@ -1257,13 +1286,15 @@ export class BrowserSessionPool {
       ...(navigationDiagnostic ? [JSON.stringify({navigationDiagnostic})] : []),
       ...lateLines,
     ];
-    if (navigationLines.length)
+    if (navigationLines.length) {
       content = [
         ...(content ?? []),
         {type: 'text', text: navigationLines.join('\n')},
       ];
-    if (navigationDiagnostic)
+    }
+    if (navigationDiagnostic) {
       structured.navigationDiagnostic = navigationDiagnostic;
+    }
     return {
       ...result,
       content,

@@ -19,8 +19,8 @@ import type {ParsedArguments} from './config/mcp-options.js';
 import type {ReadonlyServerConfig} from './config/ServerConfig.js';
 import {overrideDevToolsGlobals} from './devtools/DevtoolsUtils.js';
 import {McpPage} from './McpPage.js';
-import type {NavigationDiagnostic} from './NavigationDiagnostic.js';
 import {McpWorker} from './McpWorker.js';
+import type {NavigationDiagnostic} from './NavigationDiagnostic.js';
 import {
   listCookies,
   deleteCookies,

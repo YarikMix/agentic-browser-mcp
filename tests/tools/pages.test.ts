@@ -11,9 +11,9 @@ import {describe, it} from 'node:test';
 import sinon from 'sinon';
 
 import {McpResponse} from '../../src/McpResponse.js';
+import {NavigationObservation} from '../../src/NavigationDiagnostic.js';
 import type {OwnershipCommand} from '../../src/ownership/types.js';
 import type {Dialog} from '../../src/third_party/browser.js';
-import {NavigationObservation} from '../../src/NavigationDiagnostic.js';
 import {zod} from '../../src/third_party/index.js';
 import {listConsoleMessages} from '../../src/tools/console.js';
 import {listNetworkRequests} from '../../src/tools/network.js';

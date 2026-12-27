@@ -16,7 +16,6 @@ import {
   runScenario as unstampedScenario,
   selectNavigationDiagnostic,
 } from '../scenario.mjs';
-
 import {
   agentFixture,
   callContext,
@@ -586,8 +585,9 @@ test('navigation wire projection rejects invalid facts without getters', () => {
     {...navigationTimeout, timing: nestedGetter},
     {...navigationTimeout, events: getterEvents},
   );
-  for (const value of invalid)
+  for (const value of invalid) {
     assert.equal(selectNavigationDiagnostic(value, 'new_page'), undefined);
+  }
   assert.equal(getterCalls, 0);
   const late = {
     ...navigationTimeout,
@@ -670,11 +670,12 @@ test('navigation typed catalogs and bounded late deltas survive independently', 
         events: [{stage: 'request', elapsedMs: 11}],
       },
     },
-  ])
+  ]) {
     assert.equal(
       selectNavigationDiagnostic(value, 'new_page', true),
       undefined,
     );
+  }
   const maximum = {
     ...navigationTimeout,
     requests: 65535,
@@ -692,8 +693,12 @@ test('navigation typed catalogs and bounded late deltas survive independently', 
   assert.deepEqual(selectNavigationDiagnostic(maximum, 'new_page'), maximum);
   for (const state of ['pending', 'updated', 'complete']) {
     let late: object = {state};
-    if (state === 'updated') late = {state, elapsedMs: 20, httpStatus: 200};
-    if (state === 'complete') late = {state, elapsedMs: 20, loaded: true};
+    if (state === 'updated') {
+      late = {state, elapsedMs: 20, httpStatus: 200};
+    }
+    if (state === 'complete') {
+      late = {state, elapsedMs: 20, loaded: true};
+    }
     const expected = {...navigationTimeout, late};
     assert.deepEqual(
       selectNavigationDiagnostic(expected, 'new_page', true),
