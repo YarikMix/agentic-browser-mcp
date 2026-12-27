@@ -79,6 +79,7 @@ import {
   WebMCP,
   WebMCPTool,
   type Browser,
+  type BrowserCDPSession,
   type Frame,
   type Mouse,
   type ResourceType,
@@ -670,7 +671,7 @@ export interface MockClickRequest {
 export interface MockClickObservation {
   page: MockPuppeteerPage;
   frame: CdpFrame;
-  session: CDPSession;
+  session: BrowserCDPSession;
   handle: sinon.SinonStubbedInstance<ElementHandle<Element>>;
   observation: ClickObservation;
   request(input?: MockClickRequest): void;
