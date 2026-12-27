@@ -41,20 +41,6 @@ const UI_ROLES = new Set([
   'option',
   'spinbutton',
 ]);
-const SENSITIVE_CONTROLS = {
-  textbox: true,
-  searchbox: true,
-  combobox: true,
-  spinbutton: true,
-  button: true,
-  link: true,
-  checkbox: true,
-  radio: true,
-  switch: true,
-  menuitem: true,
-  option: true,
-  tab: true,
-};
 const METHODS = new Set([
   'GET',
   'HEAD',
@@ -909,16 +895,10 @@ function topNodes(root, origin) {
     ) {
       return;
     }
-    // Метки — дополнительный запрет; пароль под невинным именем ловит серверный сигнал.
     if (
       node.protected === true ||
       node.password === true ||
-      ['password', 'file'].includes(node.inputType) ||
-      /(?:password|passcode|one.time.code|парол|секрет|токен|sign[ -]?in|log[ -]?in|войти|вход)/iu.test(
-        node.name ?? '',
-      ) ||
-      (Object.hasOwn(SENSITIVE_CONTROLS, node.role) &&
-        /(?:token|secret|api[ _-]*key)/iu.test(node.name ?? ''))
+      ['password', 'file'].includes(node.inputType)
     ) {
       blocked('SENSITIVE_UI');
     }

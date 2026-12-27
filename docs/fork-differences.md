@@ -390,6 +390,14 @@ CrUX «не запрошен» отличается от «нет данных»
   `take_snapshot.checkSensitiveFields` — opt-in DOM/CDP count без field values;
   unknown/дочерний frame или detach не превращается в hasSensitiveFields:false.
   Прямой snapshot без opt-in сохраняет прежнюю стоимость и поведение.
+  Сценарий требует достоверного `hasSensitiveFields:false` и сохраняет запреты
+  по `protected/password` и `inputType:password/file`
+  Доступное имя любого узла, включая кнопки и поля, само по себе не блокирует
+  сценарий: текст «Вход», «Password» или «API token» не определяет секретность
+  Обычное текстовое поле с секретной подписью без структурных признаков больше
+  не распознаётся как секретное по подписи — это не разрешение вводить секреты
+  или автоматически проходить авторизацию
+  Проверки границы: [сценарий](../omp/tests/scenario.test.ts)
 
 ### Диагностика new_page и navigate_page
 
