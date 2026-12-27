@@ -1120,7 +1120,7 @@ export class McpContext implements Context, BrowserlessContext {
   ): Promise<string | undefined> {
     const page = this.getPageById(pageId);
     try {
-      const read = () =>
+      const read = (): Promise<string> =>
         this.#options.tabOwnership.getOwnedRevisionLocked(page.targetId);
       if (this.#ownedPageEffects.has(page)) {
         return await read();

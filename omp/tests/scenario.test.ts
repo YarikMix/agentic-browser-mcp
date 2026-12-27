@@ -1246,6 +1246,29 @@ test('OSC and C1 cleanup preserves causes for thrown and returned diagnostics', 
 });
 
 for (const experimentalStructuredContent of [false, true]) {
+  test(`real early navigation error keeps legacy text before one JSON line structured=${experimentalStructuredContent}`, async () => {
+    const runtime = sourceResponseRuntime();
+    const config = {
+      resolved: {categoryNavigation: true, experimentalStructuredContent},
+    };
+    const result = await new runtime.ToolHandler(
+      runtime.navigatePage(config.resolved),
+      config,
+      async () => {
+        throw new Error('setup failure');
+      },
+      () => {},
+    ).handle({pageId: 7, type: 'reload'});
+    assert.equal(result.isError, true);
+    const diagnostic = result.structuredContent.navigationDiagnostic;
+    assert.equal(diagnostic.stage, 'setup');
+    const navigationLine = JSON.stringify({navigationDiagnostic: diagnostic});
+    assert.equal(
+      result.content[0].text,
+      'Error: setup failure\n' + navigationLine,
+    );
+  });
+
   for (const secondary of [false, true]) {
     for (const reconnected of [false, true]) {
       test(`real new_page retains exact failed target structured=${experimentalStructuredContent} secondary=${secondary} reconnected=${reconnected}`, async () => {
@@ -1342,6 +1365,16 @@ for (const experimentalStructuredContent of [false, true]) {
           assert.equal(snapshots, 0);
           assert.equal(data.navigationDiagnostic.operation, 'new_page');
           assert.equal(data.navigationDiagnostic.attempted, true);
+          const navigationLine = JSON.stringify({
+            navigationDiagnostic: data.navigationDiagnostic,
+          });
+          const text = result.content[0].text;
+          assert.equal(text.split(navigationLine).length, 2);
+          assert.ok(text.includes(data.diagnostic.message));
+          assert.ok(
+            text.indexOf(data.diagnostic.message) <
+              text.indexOf(navigationLine),
+          );
         } finally {
           runtime.McpResponse.prototype.handle = originalHandle;
         }

@@ -260,10 +260,10 @@ function errorResult(
         type: 'text',
         text: [
           ...(tabDiagnostic ? [JSON.stringify({tabDiagnostic})] : []),
+          diagnostic.message,
           ...(navigationDiagnostic
             ? [JSON.stringify({navigationDiagnostic})]
             : []),
-          diagnostic.message,
         ].join('\n'),
       },
     ],
@@ -743,12 +743,12 @@ export class ToolHandler {
                 response.tabDiagnostic
                   ? JSON.stringify({tabDiagnostic: response.tabDiagnostic})
                   : undefined,
+                diagnostic.message,
                 response.navigationDiagnostic
                   ? JSON.stringify({
                       navigationDiagnostic: response.navigationDiagnostic,
                     })
                   : undefined,
-                diagnostic.message,
               ]
                 .filter(Boolean)
                 .join('\n'),

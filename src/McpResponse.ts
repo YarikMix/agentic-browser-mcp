@@ -2096,13 +2096,6 @@ Call ${handleDialog(this.#config.resolved).name} to handle it before continuing.
     }
 
     this.completeNavigationDelivery();
-    if (this.#navigationDiagnostic) {
-      structuredContent.navigationDiagnostic = this.#navigationDiagnostic;
-      response.push(
-        JSON.stringify({navigationDiagnostic: this.#navigationDiagnostic}),
-      );
-    }
-
     if (data.errorMessage) {
       if (this.#tabDiagnostic) {
         structuredContent.tabDiagnostic = this.#tabDiagnostic;
@@ -2115,6 +2108,13 @@ Call ${handleDialog(this.#config.resolved).name} to handle it before continuing.
       if (code) {
         structuredContent.errorCode = code;
       }
+    }
+
+    if (this.#navigationDiagnostic) {
+      structuredContent.navigationDiagnostic = this.#navigationDiagnostic;
+      response.push(
+        JSON.stringify({navigationDiagnostic: this.#navigationDiagnostic}),
+      );
     }
 
     const text: TextContent = {

@@ -107,6 +107,7 @@ describe('ToolHandler', () => {
         const page = createMockMcpPage({id: 7});
         const context = createMockMcpContext({selectedPage: page});
         context.ensureBrowser.resolves(createMockPuppeteerBrowser());
+        context.getPageById.withArgs(page.id).returns(page);
         const error = new Error('original', {cause: new TypeError('inner')});
         page.pptrPage.reload.rejects(error);
         if (fallback) {
@@ -119,7 +120,7 @@ describe('ToolHandler', () => {
           createMockServerConfig(args),
           async () => context,
           () => {},
-        ).handle({type: 'reload'});
+        ).handle({pageId: page.id, type: 'reload'});
         assert.equal(result.isError, true);
         assert.ok(result.structuredContent);
         assert.equal(
@@ -131,10 +132,23 @@ describe('ToolHandler', () => {
           Reflect.get(result.structuredContent, 'diagnostic').message,
           'Error: original\nCause: TypeError: inner',
         );
-        assert.match(
-          getTextContent(result.content[0]),
-          /"navigationDiagnostic":/,
+        const text = getTextContent(result.content[0]);
+        const navigationLine = JSON.stringify({
+          navigationDiagnostic: Reflect.get(
+            result.structuredContent,
+            'navigationDiagnostic',
+          ),
+        });
+        assert.equal(text.split(navigationLine).length, 2);
+        assert.ok(text.includes('Error: original\nCause: TypeError: inner'));
+        assert.ok(
+          text.indexOf('Error: original\nCause: TypeError: inner') <
+            text.indexOf(navigationLine),
         );
+        sinon.assert.calledOnceWithExactly(page.pptrPage.reload, {
+          timeout: undefined,
+          ignoreCache: undefined,
+        });
       });
     }
 
@@ -150,6 +164,7 @@ describe('ToolHandler', () => {
           const context = createMockMcpContext({selectedPage: page});
           context.newPage.resolves(page);
           context.ensureBrowser.resolves(createMockPuppeteerBrowser());
+          context.getPageById.withArgs(page.id).returns(page);
           if (fallback) {
             sinon
               .stub(McpResponse.prototype, 'handle')
@@ -160,7 +175,7 @@ describe('ToolHandler', () => {
           const params =
             operation === 'new_page'
               ? {url: 'https://example.test/'}
-              : {type: 'reload'};
+              : {pageId: page.id, type: 'reload'};
           const result = await new ToolHandler(
             tool,
             createMockServerConfig(args),
