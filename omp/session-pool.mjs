@@ -32,6 +32,7 @@ import {
   formatThrownError,
   ownData,
   selectDiagnostic,
+  selectClickDiagnostic,
   selectNavigationDiagnostic,
 } from './scenario.mjs';
 
@@ -860,7 +861,7 @@ function navigationDataCopy(value) {
     return copy;
   }
   for (const key of Object.keys(value)) {
-    if (key === 'navigationDiagnostic') {
+    if (key === 'navigationDiagnostic' || key === 'clickDiagnostic') {
       continue;
     }
     const descriptor = Object.getOwnPropertyDescriptor(value, key);
@@ -984,6 +985,34 @@ export class BrowserSessionPool {
         )
       : undefined;
     const navigationSections = [];
+    const clickSource = callContext.ordinaryClick
+      ? selectClickDiagnostic(ownData(original, 'clickDiagnostic'))
+      : undefined;
+    if (clickSource) {
+      navigationSections.push({
+        text: JSON.stringify({clickDiagnostic: clickSource}),
+      });
+    }
+    let clickDiagnostic = current ? clickSource : undefined;
+    if (callContext.ordinaryClick && (localFailure || !current)) {
+      let stage = 'admission';
+      let dispatch = 'not-sent';
+      const code = ownData(original, 'errorCode');
+      if (!tabCurrent || reconnected) {
+        stage = 'unknown';
+        dispatch = 'unknown';
+      } else if (code === 'BROWSER_CALL_UNCERTAIN') {
+        stage = 'response';
+        dispatch = 'unknown';
+      } else if (code === 'INVALID_BROWSER_ARGUMENTS') {
+        stage = 'validation';
+      } else if (setupCodes.has(code)) {
+        stage = 'setup';
+      } else if (code === 'BROWSER_POOL_CLOSED') {
+        stage = 'availability';
+      }
+      clickDiagnostic = {stage, dispatch, delivery: 'unknown'};
+    }
     if (navigationSource) {
       navigationSections.push({
         primary: true,
@@ -1036,10 +1065,29 @@ export class BrowserSessionPool {
       };
     }
     const structuredCopy = navigationDataCopy(original);
-    const pages = ownData(original, 'pages');
+    const collections = ['pages', 'extensionPages'];
+    const idCounts = new Map();
+    const targetCounts = new Map();
+    for (const collection of collections) {
+      const rows = ownData(original, collection);
+      if (!Array.isArray(rows)) {
+        continue;
+      }
+      for (let index = 0; index < rows.length; index++) {
+        const row = ownData(rows, String(index));
+        const id = ownData(row, 'id');
+        const target = ownData(row, 'targetId');
+        idCounts.set(id, (idCounts.get(id) ?? 0) + 1);
+        targetCounts.set(target, (targetCounts.get(target) ?? 0) + 1);
+      }
+    }
     const lateLines = [];
-    if (Array.isArray(pages)) {
-      structuredCopy.pages = [];
+    for (const collection of collections) {
+      const pages = ownData(original, collection);
+      if (!Array.isArray(pages)) {
+        continue;
+      }
+      structuredCopy[collection] = [];
       for (let index = 0; index < pages.length; index++) {
         const row = ownData(pages, String(index));
         const copy = navigationDataCopy(row);
@@ -1054,7 +1102,12 @@ export class BrowserSessionPool {
           object(row) &&
           Object.getPrototypeOf(row) === Object.prototype &&
           Reflect.ownKeys(row).every(key =>
-            ['id', 'targetId', 'navigationDiagnostic'].includes(key),
+            [
+              'id',
+              'targetId',
+              'navigationDiagnostic',
+              'clickDiagnostic',
+            ].includes(key),
           );
         const mine =
           object(owner) &&
@@ -1063,6 +1116,43 @@ export class BrowserSessionPool {
           (!Object.hasOwn(owner, 'ownerSessionId') ||
             (typeof ownData(owner, 'ownerSessionId') === 'string' &&
               ownData(owner, 'ownerSessionId') === entry?.sessionId));
+        const click =
+          toolName === 'list_pages'
+            ? selectClickDiagnostic(ownData(row, 'clickDiagnostic'), {
+                allowLate: true,
+              })
+            : undefined;
+        const validIdentity =
+          Number.isSafeInteger(id) &&
+          id >= 0 &&
+          typeof targetId === 'string' &&
+          targetId.length > 0 &&
+          !/[\s\x00-\x1f\x7f]/.test(targetId);
+        if (click?.late && validIdentity) {
+          navigationSections.push({
+            text:
+              `Click diagnostic for pageId=${id} targetId=${targetId}\n` +
+              JSON.stringify({clickDiagnostic: click}),
+          });
+          if (
+            current &&
+            callContext.explicitMine &&
+            result.isError !== true &&
+            result.details?.isError !== true &&
+            (minimal ||
+              (object(row) &&
+                Object.getPrototypeOf(row) === Object.prototype &&
+                mine)) &&
+            idCounts.get(id) === 1 &&
+            targetCounts.get(targetId) === 1
+          ) {
+            copy.clickDiagnostic = click;
+            lateLines.push(
+              `Click diagnostic for pageId=${id} targetId=${targetId}`,
+              JSON.stringify({clickDiagnostic: click}),
+            );
+          }
+        }
         const candidate = ownData(row, 'navigationDiagnostic');
         const report =
           toolName === 'list_pages'
@@ -1110,7 +1200,7 @@ export class BrowserSessionPool {
             );
           }
         }
-        structuredCopy.pages.push(copy);
+        structuredCopy[collection].push(copy);
       }
     }
     const rawContent = ownData(result.details, 'rawContent');
@@ -1284,6 +1374,7 @@ export class BrowserSessionPool {
     }
     const navigationLines = [
       ...(navigationDiagnostic ? [JSON.stringify({navigationDiagnostic})] : []),
+      ...(clickDiagnostic ? [JSON.stringify({clickDiagnostic})] : []),
       ...lateLines,
     ];
     if (navigationLines.length) {
@@ -1294,6 +1385,9 @@ export class BrowserSessionPool {
     }
     if (navigationDiagnostic) {
       structured.navigationDiagnostic = navigationDiagnostic;
+    }
+    if (clickDiagnostic) {
+      structured.clickDiagnostic = clickDiagnostic;
     }
     return {
       ...result,
@@ -1510,6 +1604,9 @@ export class BrowserSessionPool {
       ...callContext,
       explicitMine:
         toolName === 'list_pages' && ownData(params, 'ownership') === 'mine',
+      ordinaryClick:
+        toolName === 'click' &&
+        !Object.hasOwn(params ?? {}, 'backgroundPopupUrl'),
       generationBound:
         object(params) && Object.hasOwn(params, 'browserGeneration'),
     };

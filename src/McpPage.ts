@@ -3,6 +3,11 @@
 // found in the LICENSE file.
 
 import {
+  ClickObservation,
+  type ClickOptions,
+  type ClickDiagnostic,
+} from './ClickDiagnostic.js';
+import {
   ConsoleCollector,
   NetworkCollector,
   type ListenerMap,
@@ -234,6 +239,7 @@ export class McpPage implements ContextPage {
 
   #networkCollector?: NetworkCollector;
   #consoleCollector?: ConsoleCollector;
+  #clickObservation?: ClickObservation;
   #navigationObservation?: NavigationObservation;
   #navigationSource?: {
     frame: CdpFrame;
@@ -937,7 +943,41 @@ export class McpPage implements ContextPage {
     return new WaitForHelper(this.pptrPage, cpuMultiplier, networkMultiplier);
   }
 
+  beginClick(options: ClickOptions): ClickObservation {
+    this.invalidateClickDiagnostic();
+    const page = this.#pptrPage;
+    const environment =
+      page && !this.#disposed && !this.isClosed()
+        ? {
+            page,
+            javascriptEvaluation:
+              this.#config.resolved.javascriptEvaluation !== false,
+          }
+        : undefined;
+    const observation = new ClickObservation(options, environment);
+    this.#clickObservation = observation;
+    return observation;
+  }
+
+  readClickDiagnostic(revision: string): ClickDiagnostic | undefined {
+    try {
+      if (!this.#disposed && !this.isClosed()) {
+        return this.#clickObservation?.readLate(revision);
+      }
+    } catch {
+      // Закрытие или потеря источника не срывает явное чтение своей строки
+    }
+    this.invalidateClickDiagnostic();
+    return undefined;
+  }
+
+  invalidateClickDiagnostic(): void {
+    this.#clickObservation?.dispose();
+    this.#clickObservation = undefined;
+  }
+
   beginNavigation(options: NavigationOptions): NavigationObservation {
+    this.invalidateClickDiagnostic();
     this.invalidateNavigationDiagnostic();
     let observation: NavigationObservation;
     let effectiveOptions = options;
@@ -1307,6 +1347,7 @@ export class McpPage implements ContextPage {
   }
 
   dispose(): void {
+    this.invalidateClickDiagnostic();
     this.invalidateNavigationDiagnostic();
     this.#disposed = true;
     this.#isRunningPerformanceTrace = false;

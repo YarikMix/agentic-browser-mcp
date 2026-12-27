@@ -120,6 +120,7 @@ export async function observeInputTarget(
 export async function waitForClickTarget(
   handle: ElementHandle<Element>,
   signal: AbortSignal,
+  observe?: (facts: {stable?: boolean; scrolled?: boolean}) => void,
 ): Promise<void> {
   let centered = false;
   while (true) {
@@ -129,6 +130,9 @@ export async function waitForClickTarget(
       prepare: true,
     });
     signal.throwIfAborted();
+    if (state !== 'INTERACTION_STALE_UID') {
+      observe?.({stable: state !== 'moving'});
+    }
     if (!state || (centered && state === 'scroll')) {
       return;
     }
@@ -144,6 +148,7 @@ export async function waitForClickTarget(
           behavior: 'instant',
         });
       });
+      observe?.({scrolled: true});
     }
   }
 }

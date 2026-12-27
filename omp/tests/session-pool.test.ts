@@ -18,6 +18,7 @@ import {loadState, saveState} from '../../src/ownership/session-state.mjs';
 import type {CallToolResult} from '../../src/third_party/index.js';
 import {assertOpposingPairLockOrder} from '../../tests/ownership/pair-lock-scenario.js';
 import {publicTools} from '../catalog.mjs';
+import {selectClickDiagnostic} from '../scenario.mjs';
 
 import {
   callContext,
@@ -34,6 +35,559 @@ import {
 
 const text = (value: unknown) => JSON.stringify(value);
 
+const clickReport = {
+  stage: 'complete',
+  dispatch: 'returned',
+  delivery: 'unknown',
+  button: 'left',
+  count: 1,
+  incomplete: true,
+  network: {observation: 'unavailable', requests: []},
+  effects: {observation: 'unavailable', events: []},
+};
+
+for (const structured of [false, true]) {
+  test(`click evidence survives real SDK and preserves literal text structured=${structured}`, async () => {
+    const f = await fixture();
+    const pool = await f.pool({
+      ...f.config,
+      args: [...f.config.args, `--experimentalStructuredContent=${structured}`],
+    });
+    try {
+      const listed = await pool.execute(
+        'host-root',
+        'list_pages',
+        {ownership: 'mine'},
+        callContext(),
+      );
+      const generation =
+        listed.details.structuredContent.agentBrowser.generation;
+      for (const bound of [false, true]) {
+        for (const isError of [false, true]) {
+          await f.control({
+            responseTool: 'click',
+            response: {
+              isError,
+              content: [
+                {
+                  type: 'text',
+                  text:
+                    'user text\n{"clickDiagnostic":"user value"}\n' +
+                    JSON.stringify({clickDiagnostic: clickReport}),
+                },
+              ],
+              structuredContent: {clickDiagnostic: clickReport},
+            },
+          });
+          const result = await pool.execute(
+            'host-root',
+            'click',
+            {
+              pageId: 1,
+              uid: 'fresh',
+              ...(bound ? {browserGeneration: generation} : {}),
+            },
+            callContext(),
+          );
+          assert.deepEqual(
+            result.details.structuredContent.clickDiagnostic,
+            clickReport,
+          );
+          const output = result.content.map(part => part.text ?? '').join('\n');
+          assert.match(output, /user text/);
+          assert.match(output, /"user value"/);
+          assert.equal(
+            output.split(JSON.stringify({clickDiagnostic: clickReport})).length,
+            2,
+          );
+          assert.doesNotMatch(output, /```json/);
+        }
+      }
+    } finally {
+      await pool.close();
+      await f.close();
+    }
+  });
+
+  test(`projects explicit mine only structured=${structured}`, async () => {
+    const navigation = {
+      operation: 'navigate_page',
+      mode: 'url',
+      outcome: 'uncertain',
+      stage: 'response',
+      reason: 'load-timeout',
+      late: {state: 'pending'},
+    };
+    const f = await fixture();
+    const pool = await f.pool({
+      ...f.config,
+      args: [...f.config.args, `--experimentalStructuredContent=${structured}`],
+    });
+    const late = {
+      ...clickReport,
+      network: {
+        observation: 'available',
+        requests: [],
+        observed: 0,
+        dropped: 0,
+      },
+      effects: {observation: 'available', events: [], dropped: 0},
+      late: {state: 'pending', elapsedMs: 3},
+    };
+    try {
+      await pool.execute(
+        'host-root',
+        'list_pages',
+        {ownership: 'mine'},
+        callContext(),
+      );
+      for (const owner of ['self', 'other', 'wrong-owner', 'minimal']) {
+        for (const args of [{ownership: 'mine'}, {ownership: 'all'}, {}]) {
+          await f.control({
+            responseTool: 'list_pages',
+            response: {
+              content: [
+                {
+                  type: 'text',
+                  text:
+                    'Pages\nClick diagnostic for pageId=1 targetId=target-A\n' +
+                    JSON.stringify({clickDiagnostic: late}),
+                },
+              ],
+              structuredContent: {
+                pages: [
+                  {
+                    id: 1,
+                    targetId: 'target-A',
+                    ...(owner === 'minimal'
+                      ? {}
+                      : {
+                          ownership: {
+                            state: owner === 'wrong-owner' ? 'self' : owner,
+                            ...(owner === 'wrong-owner'
+                              ? {ownerSessionId: 'foreign'}
+                              : {}),
+                          },
+                        }),
+                    clickDiagnostic: late,
+                    navigationDiagnostic: navigation,
+                  },
+                ],
+              },
+            },
+          });
+          const result = await pool.execute(
+            'host-root',
+            'list_pages',
+            args,
+            callContext(),
+          );
+          const allowed =
+            args.ownership === 'mine' &&
+            (owner === 'self' || (!structured && owner === 'minimal'));
+          assert.deepEqual(
+            result.details.structuredContent.pages[0].clickDiagnostic,
+            allowed ? late : undefined,
+          );
+          assert.deepEqual(
+            result.details.structuredContent.pages[0].navigationDiagnostic,
+            allowed ? navigation : undefined,
+          );
+          assert.equal(
+            result.content
+              .map(part => part.text ?? '')
+              .join('\n')
+              .includes(JSON.stringify({clickDiagnostic: late})),
+            allowed,
+          );
+        }
+      }
+    } finally {
+      await pool.close();
+      await f.close();
+    }
+  });
+
+  test(`extensionPages use the same independent click projection structured=${structured}`, async () => {
+    const f = await fixture();
+    const pool = await f.pool({
+      ...f.config,
+      args: [...f.config.args, `--experimentalStructuredContent=${structured}`],
+    });
+    const late = {...clickReport, late: {state: 'pending', elapsedMs: 3}};
+    let getterCalls = 0;
+    try {
+      await pool.execute(
+        'host-root',
+        'list_pages',
+        {ownership: 'mine'},
+        callContext(),
+      );
+      const NativeTool = f.bridge.MCPTool;
+      for (const variant of [
+        'safe',
+        'minimal',
+        'forged',
+        'default',
+        'all',
+        'stale',
+        'foreign',
+        'wrong-owner',
+        'duplicate-id',
+        'duplicate-target',
+        'getter',
+        'id-getter',
+        'target-getter',
+        'owner-getter',
+        'prototype',
+      ]) {
+        f.bridge.MCPTool = class extends NativeTool {
+          override async execute(
+            ...args: Parameters<InstanceType<typeof NativeTool>['execute']>
+          ) {
+            const result = await super.execute(...args);
+            const row = result.details.structuredContent.extensionPages[0];
+            if (variant.endsWith('getter')) {
+              let field = 'clickDiagnostic';
+              if (variant === 'id-getter') {
+                field = 'id';
+              } else if (variant === 'target-getter') {
+                field = 'targetId';
+              } else if (variant === 'owner-getter') {
+                field = 'ownership';
+              }
+              Object.defineProperty(row, field, {
+                enumerable: true,
+                get() {
+                  getterCalls++;
+                  return late;
+                },
+              });
+            }
+            if (variant === 'prototype') {
+              Object.setPrototypeOf(row, {unsafe: true});
+            }
+            return result;
+          }
+        };
+        await f.control({
+          responseTool: 'list_pages',
+          response: {
+            content: [{type: 'text', text: 'user text'}],
+            structuredContent: {
+              ...(variant === 'stale' ? {reconnected: true} : {}),
+              pages: variant.startsWith('duplicate')
+                ? [
+                    {
+                      id: variant === 'duplicate-id' ? 7 : 8,
+                      targetId:
+                        variant === 'duplicate-target'
+                          ? 'extension-target'
+                          : 'other-target',
+                      clickDiagnostic: late,
+                      ownership: {state: 'self'},
+                    },
+                  ]
+                : [],
+              extensionPages: [
+                {
+                  id: 7,
+                  targetId: 'extension-target',
+                  ...(variant === 'minimal'
+                    ? {}
+                    : {
+                        ownership: {
+                          state: variant === 'foreign' ? 'other' : 'self',
+                          ...(variant === 'wrong-owner'
+                            ? {ownerSessionId: 'foreign'}
+                            : {}),
+                        },
+                      }),
+                  clickDiagnostic:
+                    variant === 'forged'
+                      ? {...late, privateValue: 'forged'}
+                      : late,
+                },
+              ],
+            },
+          },
+        });
+        let args = {};
+        if (variant !== 'default') {
+          args = {ownership: variant === 'all' ? 'all' : 'mine'};
+        }
+        const result = await pool.execute(
+          'host-root',
+          'list_pages',
+          args,
+          callContext(),
+        );
+        const rows = result.details.structuredContent;
+        const allowed =
+          variant === 'safe' || (variant === 'minimal' && !structured);
+        assert.deepEqual(
+          rows.extensionPages[0].clickDiagnostic,
+          allowed ? late : undefined,
+        );
+        if (variant.startsWith('duplicate')) {
+          assert.equal(rows.pages[0].clickDiagnostic, undefined);
+        }
+        assert.match(text(result.content), /user text/);
+        assert.doesNotMatch(text(result.content), /forged/);
+      }
+      assert.equal(getterCalls, 0);
+    } finally {
+      await pool.close();
+      await f.close();
+    }
+  });
+
+  test(`click getters and stale results never become evidence structured=${structured}`, async () => {
+    const f = await fixture();
+    const pool = await f.pool({
+      ...f.config,
+      args: [...f.config.args, `--experimentalStructuredContent=${structured}`],
+    });
+    let getterCalls = 0;
+    try {
+      await pool.execute(
+        'host-root',
+        'list_pages',
+        {ownership: 'mine'},
+        callContext(),
+      );
+      const NativeTool = f.bridge.MCPTool;
+      f.bridge.MCPTool = class extends NativeTool {
+        override async execute(
+          ...args: Parameters<InstanceType<typeof NativeTool>['execute']>
+        ) {
+          const result = await super.execute(...args);
+          Object.defineProperty(
+            result.details.structuredContent,
+            'clickDiagnostic',
+            {
+              enumerable: true,
+              get() {
+                getterCalls++;
+                return clickReport;
+              },
+            },
+          );
+          return result;
+        }
+      };
+      await f.control({
+        responseTool: 'click',
+        response: {
+          content: [{type: 'text', text: 'user text'}],
+          structuredContent: {},
+        },
+      });
+      const rejected = await pool.execute(
+        'host-root',
+        'click',
+        {pageId: 1, uid: 'fresh'},
+        callContext(),
+      );
+      assert.equal(
+        rejected.details.structuredContent.clickDiagnostic,
+        undefined,
+      );
+      assert.equal(rejected.content[0].text, 'user text');
+      assert.equal(getterCalls, 0);
+      f.bridge.MCPTool = NativeTool;
+      await f.control({
+        responseTool: 'click',
+        response: {
+          isError: true,
+          content: [{type: 'text', text: 'user text'}],
+          structuredContent: {reconnected: true, clickDiagnostic: clickReport},
+        },
+      });
+      const stale = await pool.execute(
+        'host-root',
+        'click',
+        {pageId: 1, uid: 'fresh'},
+        callContext(),
+      );
+      assert.deepEqual(stale.details.structuredContent.clickDiagnostic, {
+        stage: 'unknown',
+        dispatch: 'unknown',
+        delivery: 'unknown',
+      });
+      assert.deepEqual(
+        selectClickDiagnostic(stale.details.structuredContent.clickDiagnostic),
+        stale.details.structuredContent.clickDiagnostic,
+      );
+      assert.match(text(stale.content), /user text/);
+    } finally {
+      await pool.close();
+      await f.close();
+    }
+  });
+}
+
+test('all locally generated click boundary stages round-trip through the selector', async () => {
+  const f = await fixture();
+  const pool = await f.pool();
+  const stages = new Set<string>();
+  const check = (
+    result: {details: {structuredContent: {clickDiagnostic: unknown}}},
+    stage: string,
+  ) => {
+    const diagnostic = result.details.structuredContent.clickDiagnostic;
+    const selected = selectClickDiagnostic(diagnostic);
+    assert.ok(selected);
+    assert.equal(selected.stage, stage);
+    assert.deepEqual(selected, diagnostic);
+    stages.add(stage);
+  };
+  try {
+    check(
+      await pool.execute(
+        'host-root',
+        'click',
+        {pageId: 1, uid: 'fresh'},
+        callContext(),
+      ),
+      'admission',
+    );
+    check(
+      await pool.execute(
+        'host-root',
+        'click',
+        {pageId: 1, uid: 'fresh', browserGeneration: ''},
+        callContext(),
+      ),
+      'validation',
+    );
+    await pool.execute(
+      'host-root',
+      'list_pages',
+      {ownership: 'mine'},
+      callContext(),
+    );
+    for (const [structuredContent, stage] of [
+      [{reconnected: true}, 'unknown'],
+      [{errorCode: 'TAB_LIST_REQUIRED'}, 'unknown'],
+      [{errorCode: 'BROWSER_CALL_UNCERTAIN'}, 'response'],
+    ] as const) {
+      await pool.execute(
+        'host-root',
+        'list_pages',
+        {ownership: 'mine'},
+        callContext(),
+      );
+      await f.control({
+        responseTool: 'click',
+        response: {
+          isError: true,
+          content: [{type: 'text', text: 'boundary'}],
+          structuredContent,
+        },
+      });
+      check(
+        await pool.execute(
+          'host-root',
+          'click',
+          {pageId: 1, uid: 'fresh'},
+          callContext(),
+        ),
+        stage,
+      );
+    }
+    await pool.close();
+    check(
+      await pool.execute(
+        'host-root',
+        'click',
+        {pageId: 1, uid: 'fresh'},
+        callContext(),
+      ),
+      'availability',
+    );
+    await f.control({version: {...version, buildKind: 'fixture'}});
+    const setupPool = await f.pool();
+    try {
+      check(
+        await setupPool.execute(
+          'host-setup',
+          'click',
+          {pageId: 1, uid: 'fresh'},
+          callContext('host-setup'),
+        ),
+        'setup',
+      );
+    } finally {
+      await setupPool.close();
+    }
+    assert.deepEqual([...stages].sort(), [
+      'admission',
+      'availability',
+      'response',
+      'setup',
+      'unknown',
+      'validation',
+    ]);
+  } finally {
+    await pool.close();
+    await f.close();
+  }
+});
+
+test('click transport loss publishes only its boundary without replay', async () => {
+  const f = await fixture();
+  const pool = await f.pool();
+  let sends = 0;
+  try {
+    const listed = await pool.execute(
+      'host-root',
+      'list_pages',
+      {ownership: 'mine'},
+      callContext(),
+    );
+    const generation = listed.details.structuredContent.agentBrowser.generation;
+    const NativeTool = f.bridge.MCPTool;
+    f.bridge.MCPTool = class extends NativeTool {
+      override async execute(
+        ...args: Parameters<InstanceType<typeof NativeTool>['execute']>
+      ) {
+        sends++;
+        await super.execute(...args);
+        await native.disconnectServer(f.connections.at(-1));
+        throw new Error('original transport cause');
+      }
+    };
+    const result = await pool.execute(
+      'host-root',
+      'click',
+      {pageId: 1, uid: 'fresh', browserGeneration: generation},
+      callContext(),
+    );
+    assert.equal(sends, 1);
+    assert.deepEqual(
+      selectClickDiagnostic(result.details.structuredContent.clickDiagnostic),
+      result.details.structuredContent.clickDiagnostic,
+    );
+    assert.equal(
+      result.details.structuredContent.errorCode,
+      'BROWSER_CALL_UNCERTAIN',
+    );
+    assert.equal(
+      result.details.structuredContent.clickDiagnostic.dispatch,
+      'unknown',
+    );
+    assert.equal(
+      result.details.structuredContent.clickDiagnostic.network,
+      undefined,
+    );
+    assert.match(text(result.content), /original transport cause/);
+  } finally {
+    await pool.close();
+    await f.close();
+  }
+});
+
 for (const structured of [false, true]) {
   test(`unrelated tool text and raw blocks remain unchanged structured=${structured}`, async () => {
     const f = await fixture();
@@ -44,7 +598,7 @@ for (const structured of [false, true]) {
     const content = [
       {
         type: 'text',
-        text: 'before\n{"navigationDiagnostic":"user value"}\nafter\nNavigation diagnostic for pageId=1 targetId=user-value',
+        text: 'before\n{"navigationDiagnostic":"user value"}\n{"clickDiagnostic":"user value"}\nafter\nNavigation diagnostic for pageId=1 targetId=user-value',
       },
     ];
     try {
@@ -59,7 +613,13 @@ for (const structured of [false, true]) {
       for (const bound of [false, true]) {
         await f.control({
           responseTool: 'evaluate_script',
-          response: {content, structuredContent: {result: 'unchanged'}},
+          response: {
+            content,
+            structuredContent: {
+              result: 'unchanged',
+              clickDiagnostic: clickReport,
+            },
+          },
         });
         const result = await pool.execute(
           'host-root',
@@ -73,6 +633,10 @@ for (const structured of [false, true]) {
         );
         assert.deepEqual(result.content, content);
         assert.deepEqual(result.details.rawContent, content);
+        assert.equal(
+          result.details.structuredContent.clickDiagnostic,
+          undefined,
+        );
       }
     } finally {
       await pool.close();

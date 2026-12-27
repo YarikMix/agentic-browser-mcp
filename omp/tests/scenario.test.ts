@@ -7,6 +7,7 @@
 import {groupMCPNamespaces} from '@oh-my-pi/pi-coding-agent/mcp/eval-namespaces';
 import {test} from 'bun:test';
 import assert from 'node:assert/strict';
+import {EventEmitter} from 'node:events';
 import {mkdir, readFile, rm, writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -15,6 +16,7 @@ import {registerBrowserTools} from '../extension.mjs';
 import {
   runScenario as unstampedScenario,
   selectNavigationDiagnostic,
+  selectClickDiagnostic,
 } from '../scenario.mjs';
 
 import {
@@ -262,6 +264,709 @@ function browserFixture(
   );
   return {bridge, calls, clicked};
 }
+
+const clickEvidence = {
+  stage: 'complete',
+  dispatch: 'returned',
+  delivery: 'observed',
+  button: 'left',
+  count: 1,
+  events: [
+    {
+      order: 1,
+      type: 'click',
+      target: 'target',
+      elapsedMs: 1,
+      trusted: true,
+      cancelable: true,
+      phase: 'complete',
+      defaultPrevented: false,
+      button: 0,
+      count: 1,
+    },
+    {
+      order: 2,
+      type: 'submit',
+      target: 'form',
+      elapsedMs: 2,
+      trusted: true,
+      cancelable: true,
+      phase: 'complete',
+      defaultPrevented: true,
+      submitter: 'target',
+    },
+  ],
+  form: {
+    associated: true,
+    submitControl: true,
+    submitObserved: true,
+    submitter: 'target',
+    trusted: true,
+    defaultPrevented: true,
+  },
+  network: {observation: 'available', requests: [], observed: 0, dropped: 0},
+  effects: {observation: 'available', events: [], dropped: 0},
+};
+
+for (const namespace of [false, true]) {
+  test(`keeps per-step click evidence through a later timeout namespace=${namespace}`, async () => {
+    let clicks = 0;
+    const f = browserFixture({
+      namespace,
+      reply: ({name, args}) => {
+        if (name === 'click') {
+          clicks++;
+          return {
+            data: {
+              clickDiagnostic:
+                clicks === 1
+                  ? clickEvidence
+                  : {
+                      ...clickEvidence,
+                      network: {
+                        observation: 'available',
+                        observed: 1,
+                        dropped: 0,
+                        requests: [
+                          {
+                            order: 1,
+                            type: 'fetch',
+                            method: 'POST',
+                            state: 'finished',
+                            elapsedMs: 1,
+                            completedMs: 2,
+                            responseMs: 1,
+                            httpStatus: 503,
+                          },
+                        ],
+                      },
+                    },
+            },
+          };
+        }
+        if (
+          name === 'wait_for' &&
+          Array.isArray(args.text) &&
+          args.text[0] === 'Never'
+        ) {
+          return {error: 'WAIT_TIMEOUT'};
+        }
+      },
+    });
+    const report = await runScenario(f.bridge, {
+      targetId: page.targetId,
+      steps: [
+        {click: {role: 'button', name: 'Сохранить'}},
+        {wait: 'First'},
+        {click: {role: 'button', name: 'Сохранить'}},
+        {wait: 'Never'},
+      ],
+    });
+    assert.equal(report.status, 'failed');
+    assert.equal(report.clickDiagnostics[0].step, 1);
+    assert.equal(
+      report.clickDiagnostics[0].clickDiagnostic.form.defaultPrevented,
+      true,
+    );
+    assert.equal(report.clickDiagnostics[1].step, 3);
+    assert.equal(
+      report.clickDiagnostics[1].clickDiagnostic.network.requests[0].httpStatus,
+      503,
+    );
+    assert.equal(report.lastVerifiedStep, 2);
+    assert.equal(f.clicked.length, 2);
+  });
+
+  test(`rejects forged click fields and stale generation without losing user text namespace=${namespace}`, async () => {
+    for (const mode of ['forged', 'stale', 'refused', 'throw', 'missing']) {
+      const f = browserFixture({
+        namespace,
+        reply: ({name}) => {
+          if (name !== 'click') {
+            return;
+          }
+          if (mode === 'throw') {
+            return {
+              thrown: new Error(
+                'user text {"clickDiagnostic":"not authority"}',
+              ),
+            };
+          }
+          if (mode === 'missing') {
+            return {response: {content: [{type: 'text', text: 'user text'}]}};
+          }
+          return {
+            data: {
+              clickDiagnostic:
+                mode === 'refused'
+                  ? {
+                      stage: 'admission',
+                      dispatch: 'not-sent',
+                      delivery: 'unknown',
+                    }
+                  : {
+                      ...clickEvidence,
+                      ...(mode === 'forged' ? {success: true} : {}),
+                    },
+              diagnostic: {stage: 'tool', message: 'user text'},
+            },
+            error: 'INTERACTION_UNAVAILABLE',
+            ...(mode === 'stale'
+              ? {meta: {generation: 'other-generation'}}
+              : {}),
+          };
+        },
+      });
+      const report = await runScenario(f.bridge, {
+        targetId: page.targetId,
+        steps: [{click: {role: 'button', name: 'Сохранить'}}, {wait: 'Never'}],
+      });
+      assert.equal(f.calls.at(-1)?.name, 'click');
+      assert.equal(f.calls.filter(call => call.name === 'wait_for').length, 0);
+      assert.match(
+        report.error.message,
+        mode === 'missing' ? /user text|unavailable/ : /user text/,
+      );
+      if (mode === 'refused') {
+        assert.equal(
+          report.clickDiagnostics[0].clickDiagnostic.dispatch,
+          'not-sent',
+        );
+      } else {
+        assert.equal(report.clickDiagnostics, undefined);
+      }
+    }
+  });
+}
+
+test('click projection rejects false delivery, forged fields and privileged getters', () => {
+  assert.deepEqual(selectClickDiagnostic(clickEvidence), clickEvidence);
+  let getterCalls = 0;
+  const getter = Object.defineProperty({...clickEvidence}, 'events', {
+    enumerable: true,
+    get() {
+      getterCalls++;
+      return [];
+    },
+  });
+  const invalid = [
+    getter,
+    {
+      ...clickEvidence,
+      toJSON() {
+        getterCalls++;
+      },
+    },
+    {...clickEvidence, [Symbol('extra')]: true},
+    {
+      ...clickEvidence,
+      target: Object.defineProperty({}, 'kind', {
+        enumerable: true,
+        get() {
+          getterCalls++;
+          return 'button';
+        },
+      }),
+    },
+    {
+      ...clickEvidence,
+      events: Object.assign([...clickEvidence.events], {
+        toJSON() {
+          getterCalls++;
+        },
+      }),
+    },
+    Object.assign(Object.create({inherited: true}), clickEvidence),
+    {...clickEvidence, url: 'https://example.test/'},
+    {
+      ...clickEvidence,
+      events: clickEvidence.events.map(event => ({...event, trusted: false})),
+    },
+    {...clickEvidence, events: [{...clickEvidence.events[0], button: 2}]},
+    {...clickEvidence, count: 2},
+    {
+      ...clickEvidence,
+      events: [{...clickEvidence.events[0], phase: 'capture'}],
+    },
+    {...clickEvidence, form: {...clickEvidence.form, defaultPrevented: false}},
+    {...clickEvidence, network: {...clickEvidence.network, observed: 65536}},
+    {...clickEvidence, elapsedMs: -1},
+    {...clickEvidence, late: {state: 'pending', elapsedMs: 3}},
+    {stage: 'admission', dispatch: 'not-sent', delivery: 'observed'},
+    {
+      stage: 'response',
+      dispatch: 'unknown',
+      delivery: 'unknown',
+      form: {associated: false, submitControl: false},
+    },
+  ];
+  for (const value of invalid) {
+    assert.equal(selectClickDiagnostic(value), undefined);
+  }
+  assert.equal(getterCalls, 0);
+  const early = {
+    stage: 'validation',
+    dispatch: 'not-sent',
+    delivery: 'unknown',
+  };
+  assert.deepEqual(selectClickDiagnostic(early), early);
+  const late = {...clickEvidence, late: {state: 'pending', elapsedMs: 3}};
+  assert.deepEqual(selectClickDiagnostic(late, {allowLate: true}), late);
+});
+
+test('click projection accepts actual ToolHandler early refusal outputs', async () => {
+  const runtime = sourceResponseRuntime();
+  for (const structured of [false, true]) {
+    for (const stage of ['availability', 'validation', 'setup']) {
+      const args = {
+        categoryNavigation: stage !== 'availability',
+        experimentalStructuredContent: structured,
+      };
+      const definition = {...runtime.tabSession(args), name: 'click'};
+      const handler = new runtime.ToolHandler(
+        definition,
+        {resolved: args},
+        async () => {
+          if (stage === 'setup') {
+            throw new Error('original setup cause');
+          }
+          return {
+            captureTabListAdmission() {},
+            taskQueue: new runtime.TaskRunner().createQueue(),
+          };
+        },
+        () => {},
+      );
+      const result = await handler.handle(
+        stage === 'validation' ? {action: 'invalid'} : {action: 'info'},
+      );
+      assert.equal(result.isError, true);
+      assert.deepEqual(result.structuredContent.clickDiagnostic, {
+        stage,
+        dispatch: 'not-sent',
+        delivery: 'unknown',
+      });
+      assert.deepEqual(
+        selectClickDiagnostic(result.structuredContent.clickDiagnostic),
+        result.structuredContent.clickDiagnostic,
+      );
+      assert.ok(
+        result.content[0].text.includes(
+          JSON.stringify({
+            clickDiagnostic: result.structuredContent.clickDiagnostic,
+          }),
+        ),
+      );
+    }
+  }
+});
+
+test('click projection accepts source observer refusal, unavailable capture and late network facts', () => {
+  const runtime = sourceResponseRuntime();
+  const observation = new runtime.ClickObservation({count: 1});
+  const refused = observation.finish();
+  assert.equal(refused.stage, 'resolve');
+  assert.deepEqual(selectClickDiagnostic(refused), refused);
+  const dispatched = new runtime.ClickObservation({count: 2, button: 'right'});
+  dispatched.dispatch();
+  dispatched.returned();
+  dispatched.complete();
+  const primary = dispatched.finish();
+  assert.equal(primary.incomplete, true);
+  assert.deepEqual(selectClickDiagnostic(primary), primary);
+  const session = new EventEmitter();
+  const page = new EventEmitter();
+  const network = new runtime.ClickNetwork({
+    session,
+    page,
+    frameId: 'main',
+    loaderId: 'source',
+    origin: 'https://example.test',
+    mainFrame: true,
+    current: () => true,
+    singleFrame: () => true,
+  });
+  try {
+    network.dispatch();
+    session.emit('Network.requestWillBeSent', {
+      requestId: 'local',
+      loaderId: 'source',
+      frameId: 'main',
+      type: 'Fetch',
+      request: {method: 'POST', url: 'https://api.example.test/save'},
+    });
+    const first = network.finish(true);
+    session.emit('Network.responseReceived', {
+      requestId: 'local',
+      loaderId: 'source',
+      frameId: 'main',
+      response: {status: 503, fromDiskCache: false, fromServiceWorker: true},
+    });
+    session.emit('Network.loadingFinished', {requestId: 'local'});
+    const report = {...primary, ...first, late: network.readLate()};
+    assert.equal(report.late.network.requests[0].httpStatus, 503);
+    assert.equal(report.late.network.requests[0].state, 'finished');
+    assert.deepEqual(selectClickDiagnostic(report, {allowLate: true}), report);
+    assert.equal(first.network.requests[0].state, 'pending');
+  } finally {
+    network.dispose();
+    observation.dispose();
+    dispatched.dispose();
+  }
+});
+
+test('click not-observed rejects incomplete DOM without rejecting network-only partial coverage', () => {
+  const report = {
+    ...clickEvidence,
+    delivery: 'not-observed',
+    target: {kind: 'button'},
+    events: [],
+    form: {associated: false, submitControl: false},
+  };
+  assert.deepEqual(selectClickDiagnostic(report), report);
+  const networkPartial = {
+    ...report,
+    incomplete: true,
+    network: {
+      ...report.network,
+      observation: 'partial',
+      incomplete: true,
+      dropped: 1,
+    },
+  };
+  assert.deepEqual(selectClickDiagnostic(networkPartial), networkPartial);
+  const networkTruncated = {
+    ...networkPartial,
+    truncated: true,
+    network: {...networkPartial.network, truncated: true},
+  };
+  assert.deepEqual(selectClickDiagnostic(networkTruncated), networkTruncated);
+  assert.equal(selectClickDiagnostic({...report, incomplete: true}), undefined);
+  const capture = {
+    ...networkPartial,
+    events: [
+      {
+        ...clickEvidence.events[0],
+        trusted: false,
+        phase: 'capture',
+        defaultPrevented: true,
+      },
+    ],
+  };
+  assert.equal(selectClickDiagnostic(capture), undefined);
+  assert.equal(
+    selectClickDiagnostic({...capture, network: report.network}),
+    undefined,
+  );
+});
+
+test('click redirects cannot follow response or completion beyond integer rounding', () => {
+  const request = {
+    order: 1,
+    type: 'fetch',
+    method: 'POST',
+    state: 'finished',
+    elapsedMs: 10,
+    responseMs: 1,
+    completedMs: 2,
+  };
+  for (const facts of [
+    request,
+    {...request, completedMs: 40},
+    {...request, responseMs: undefined},
+  ]) {
+    const {responseMs, ...required} = facts;
+    const network = {
+      ...clickEvidence.network,
+      observed: 1,
+      requests: [
+        {
+          ...required,
+          ...(responseMs === undefined ? {} : {responseMs}),
+          redirects: [{elapsedMs: 30, origin: 'same-origin'}],
+        },
+      ],
+    };
+    assert.equal(selectClickDiagnostic({...clickEvidence, network}), undefined);
+  }
+  for (const request of [
+    {
+      order: 1,
+      type: 'fetch',
+      method: 'POST',
+      state: 'finished',
+      elapsedMs: 10,
+      responseMs: 1,
+      completedMs: 2,
+      redirects: [{elapsedMs: 12, origin: 'same-origin'}],
+    },
+    {
+      order: 1,
+      type: 'fetch',
+      method: 'POST',
+      state: 'finished',
+      elapsedMs: 10,
+      completedMs: 2,
+      redirects: [{elapsedMs: 13, origin: 'same-origin'}],
+    },
+    {
+      order: 1,
+      type: 'fetch',
+      method: 'POST',
+      state: 'finished',
+      elapsedMs: 86400000,
+      responseMs: 86400000,
+      completedMs: 86400000,
+      redirects: [{elapsedMs: 86400000, origin: 'same-origin'}],
+    },
+  ]) {
+    const report = {
+      ...clickEvidence,
+      network: {...clickEvidence.network, observed: 1, requests: [request]},
+    };
+    assert.deepEqual(selectClickDiagnostic(report), report);
+    const pending = {
+      order: request.order,
+      type: request.type,
+      method: request.method,
+      state: 'pending',
+      elapsedMs: request.elapsedMs,
+      redirects: request.redirects,
+    };
+    const late = {
+      ...report,
+      network: {...report.network, requests: [pending]},
+      late: {state: 'updated', elapsedMs: 86400000, network: report.network},
+    };
+    assert.deepEqual(selectClickDiagnostic(late, {allowLate: true}), late);
+  }
+});
+
+test('click observed covers request ordinals in primary and sparse changed-only late', () => {
+  const request = {
+    order: 16,
+    type: 'fetch',
+    method: 'POST',
+    state: 'pending',
+    elapsedMs: 1,
+  };
+  for (const observed of [1, 16]) {
+    const network = {...clickEvidence.network, observed, requests: [request]};
+    const primary = {...clickEvidence, network};
+    assert.deepEqual(
+      selectClickDiagnostic(primary),
+      observed === 16 ? primary : undefined,
+    );
+    const late = {
+      ...clickEvidence,
+      late: {state: 'updated', elapsedMs: 2, network},
+    };
+    assert.deepEqual(
+      selectClickDiagnostic(late, {allowLate: true}),
+      observed === 16 ? late : undefined,
+    );
+  }
+});
+
+test('click late new requests accept 4999 and reject 5000 with coherent clocks and counters', () => {
+  for (const elapsedMs of [4999, 5000]) {
+    const report = {
+      ...clickEvidence,
+      late: {
+        state: 'updated',
+        elapsedMs: 5001,
+        network: {
+          ...clickEvidence.network,
+          observed: 1,
+          requests: [
+            {
+              order: 1,
+              type: 'fetch',
+              method: 'POST',
+              state: 'pending',
+              elapsedMs,
+            },
+          ],
+        },
+      },
+    };
+    assert.deepEqual(
+      selectClickDiagnostic(report, {allowLate: true}),
+      elapsedMs === 4999 ? report : undefined,
+    );
+  }
+  const request = {
+    order: 1,
+    type: 'fetch',
+    method: 'POST',
+    state: 'pending',
+    elapsedMs: 4999,
+  };
+  const primary = {
+    ...clickEvidence,
+    network: {...clickEvidence.network, observed: 1, requests: [request]},
+  };
+  for (const {elapsedMs, durationMs, accepted} of [
+    {elapsedMs: 5000, durationMs: 2, accepted: true},
+    {elapsedMs: 5000, durationMs: 3, accepted: false},
+    {elapsedMs: 86400000, durationMs: 86395002, accepted: true},
+  ]) {
+    const report = {
+      ...primary,
+      late: {
+        state: 'updated',
+        elapsedMs,
+        network: {
+          ...primary.network,
+          requests: [
+            {
+              ...request,
+              state: 'finished',
+              responseMs: durationMs,
+              completedMs: durationMs,
+            },
+          ],
+        },
+      },
+    };
+    assert.deepEqual(
+      selectClickDiagnostic(report, {allowLate: true}),
+      accepted ? report : undefined,
+    );
+  }
+});
+
+test('click projection bounds combined late records and prevents completion or form forgery', () => {
+  const request = {
+    order: 1,
+    type: 'fetch',
+    method: 'POST',
+    state: 'pending',
+    elapsedMs: 1,
+  };
+  const primary = {
+    ...clickEvidence,
+    network: {
+      observation: 'available',
+      observed: 1,
+      dropped: 0,
+      requests: [request],
+    },
+  };
+  const updated = {
+    ...primary,
+    late: {
+      state: 'updated',
+      elapsedMs: 4,
+      network: {
+        observation: 'available',
+        observed: 1,
+        dropped: 0,
+        requests: [
+          {
+            ...request,
+            state: 'failed',
+            completedMs: 2,
+            errorClass: 'aborted',
+            canceled: true,
+          },
+        ],
+      },
+    },
+  };
+  assert.deepEqual(selectClickDiagnostic(updated, {allowLate: true}), updated);
+  const invalid = [
+    {...primary, late: {state: 'complete', elapsedMs: 5000}},
+    {
+      ...primary,
+      late: {...updated.late, network: {...updated.late.network, observed: 0}},
+    },
+    {
+      ...primary,
+      late: {
+        ...updated.late,
+        elapsedMs: 5001,
+        network: {
+          ...updated.late.network,
+          observed: 2,
+          requests: [{...request, order: 2, elapsedMs: 5000}],
+        },
+      },
+    },
+    {
+      ...primary,
+      events: Array.from({length: 33}, (_, index) => ({
+        ...clickEvidence.events[0],
+        order: index + 1,
+      })),
+    },
+    {
+      ...primary,
+      network: {
+        ...primary.network,
+        requests: Array.from({length: 17}, (_, index) => ({
+          ...request,
+          order: index + 1,
+        })),
+      },
+    },
+    {
+      ...primary,
+      form: {associated: false, submitControl: false, submitObserved: true},
+    },
+    {
+      ...primary,
+      events: [
+        {...clickEvidence.events[0], cancelable: false, defaultPrevented: true},
+      ],
+    },
+    {
+      ...primary,
+      late: {
+        state: 'updated',
+        elapsedMs: 5,
+        effects: {
+          observation: 'available',
+          events: Array.from({length: 8}, () => ({
+            type: 'popup',
+            elapsedMs: 3,
+            userGesture: true,
+          })),
+        },
+      },
+      network: {
+        ...primary.network,
+        requests: [
+          {...request, redirects: [{elapsedMs: 2, origin: 'same-origin'}]},
+        ],
+      },
+    },
+  ];
+  for (const value of invalid) {
+    assert.equal(selectClickDiagnostic(value, {allowLate: true}), undefined);
+  }
+  const right = {
+    ...clickEvidence,
+    button: 'right',
+    events: [{...clickEvidence.events[0], type: 'contextmenu', button: 2}],
+    form: {associated: false, submitControl: false},
+  };
+  assert.deepEqual(selectClickDiagnostic(right), right);
+  const double = {
+    ...right,
+    count: 2,
+    events: [right.events[0], {...right.events[0], order: 2, count: 2}],
+  };
+  assert.deepEqual(selectClickDiagnostic(double), double);
+  const partial = {
+    ...clickEvidence,
+    delivery: 'unknown',
+    incomplete: true,
+    events: [],
+    form: {associated: true, submitControl: true},
+  };
+  assert.deepEqual(selectClickDiagnostic(partial), partial);
+});
 
 const navigationTimeout = {
   operation: 'new_page',
@@ -2534,7 +3239,9 @@ test('real SDK Eval runs a single-cell installed import through tool and namespa
     });
     for (const namespace of [false, true]) {
       for (const fail of [false, true]) {
-        await f.control({scenario: {fail, spoofConsole: true}});
+        await f.control({
+          scenario: {fail, spoofConsole: true, clickDiagnostic: clickEvidence},
+        });
         const {session} = await sdk.createAgentSession({
           ...host.options,
           sessionManager: sdk.SessionManager.inMemory(host.root),
@@ -2587,6 +3294,10 @@ test('real SDK Eval runs a single-cell installed import through tool and namespa
             const want = ${JSON.stringify(fail ? (namespace ? 'blocked' : 'failed') : 'passed')};
             if (result.status !== want) throw new Error('Scenario status ' + JSON.stringify(result));
             if (result.page?.id !== 7) throw new Error('Wrong exact target');
+            if (result.clickDiagnostics?.[0]?.step !== 3 ||
+                result.clickDiagnostics[0].clickDiagnostic.form.defaultPrevented !== true) {
+              throw new Error('Lost per-step click evidence');
+            }
             if (result.status !== 'blocked') {
               if (result.console.find(entry => entry.id === 7)?.exceptionClass !== 'TypeError' ||
                   'exceptionClass' in result.console.find(entry => entry.id === 8)) {

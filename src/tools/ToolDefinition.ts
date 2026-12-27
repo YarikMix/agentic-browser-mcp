@@ -2,6 +2,11 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import type {
+  ClickDiagnostic,
+  ClickObservation,
+  ClickOptions,
+} from '../ClickDiagnostic.js';
 import {categoryToFlagName} from '../config/category-options.js';
 import type {ParsedArguments} from '../config/mcp-options.js';
 import type {DevToolsCommentBridge} from '../devtools/DevToolsCommentBridge.js';
@@ -295,8 +300,14 @@ export class ElementLookupError extends Error {
 }
 
 export interface Response {
+  setClickDiagnostic(value: ClickDiagnostic): void;
+  setClickObservation(
+    observation: ClickObservation,
+    signal?: AbortSignal,
+  ): void;
   setNavigationDiagnostic(value: NavigationDiagnostic | undefined): void;
   setIncludeLateNavigationDiagnostics(): void;
+  setIncludeLateClickDiagnostics(): void;
   setCreatedPage(page: ContextPage): void;
   setTabPair(value: TabPairReceipt): void;
   setTabSwitch(value: TabSwitchReceipt): void;
@@ -696,6 +707,7 @@ export type ContextPage = Readonly<{
   readonly pptrPage: Page;
   readonly cpuThrottlingRate: number;
   readonly networkConditions: string | null;
+  beginClick(options: ClickOptions): ClickObservation;
   beginNavigation(options: NavigationOptions): NavigationObservation;
   init(options?: {emulateFocus?: boolean}): Promise<void>;
   settleFocusEmulation(): Promise<void> | undefined;

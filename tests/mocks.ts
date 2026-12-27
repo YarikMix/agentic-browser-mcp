@@ -31,6 +31,7 @@ import vm from 'node:vm';
 import sinon from 'sinon';
 
 import {BrowserManager} from '../src/BrowserManager.js';
+import {ClickObservation} from '../src/ClickDiagnostic.js';
 import type {ParsedArguments} from '../src/config/mcp-options.js';
 import {ServerConfig} from '../src/config/ServerConfig.js';
 import type {TargetUniverse} from '../src/devtools/DevtoolsUtils.js';
@@ -78,6 +79,7 @@ import {
   WebMCP,
   WebMCPTool,
   type Browser,
+  type BrowserCDPSession,
   type Frame,
   type Mouse,
   type ResourceType,
@@ -361,6 +363,7 @@ export function createMockPuppeteerPage(): MockPuppeteerPage {
   stubEventEmitter(mainFrameStub);
   // SinonStubbedInstance<CdpFrame> is not assignable to Frame due to private fields.
   page.mainFrame.returns(mainFrameStub as unknown as Frame);
+  page.frames.returns([page.mainFrame()]);
 
   // _client() is a private internal Puppeteer API used by ConsoleCollector
   // in the McpPage constructor. Not on the CdpPage prototype, so added
@@ -385,6 +388,8 @@ export function createMockPuppeteerPage(): MockPuppeteerPage {
     cdpSession.off(name, handler);
     return frameSession;
   });
+  frameSession.emit.callsFake((name, event) => cdpListener.emit(name, event));
+  frameSession.listenerCount.callsFake(name => cdpListener.listenerCount(name));
   mainFrameStub._client.returns(frameSession);
   mainFrameStub._id = 'main';
   mainFrameStub._loaderId = 'old';
@@ -653,6 +658,147 @@ export function createMockPuppeteerTarget(
   return target;
 }
 
+export interface MockClickRequest {
+  id?: string;
+  frameId?: string;
+  loaderId?: string;
+  type?: Protocol.Network.ResourceType;
+  method?: string;
+  url?: string;
+  redirectStatus?: number;
+}
+
+export interface MockClickObservation {
+  page: MockPuppeteerPage;
+  frame: CdpFrame;
+  session: BrowserCDPSession;
+  handle: sinon.SinonStubbedInstance<ElementHandle<Element>>;
+  observation: ClickObservation;
+  request(input?: MockClickRequest): void;
+  response(status?: number, id?: string, loaderId?: string): void;
+  finished(id?: string): void;
+  failed(errorText?: string, id?: string): void;
+  navigation(loaderId?: string, url?: string): void;
+}
+
+export async function createMockClickObservation(
+  options: {revision?: string} = {revision: 'revision-a'},
+): Promise<MockClickObservation> {
+  const page = createMockPuppeteerPage();
+  page.isClosed.returns(false);
+  const frame = page.mainFrame();
+  if (!(frame instanceof CdpFrame)) {
+    throw new Error('Expected a CDP frame');
+  }
+  sinon.replace(frame, 'url', () => 'https://example.test/source');
+  sinon.replaceGetter(frame, 'detached', () => false);
+  page.frames.returns([frame]);
+  const session = frame._client();
+  const {handle} = createMockElementHandle();
+  Object.defineProperty(handle, 'frame', {
+    configurable: true,
+    get: () => frame,
+  });
+  const observation = new ClickObservation(
+    {count: 1, ownershipRevision: options.revision},
+    {page, javascriptEvaluation: false},
+  );
+  await observation.prepare(handle, new AbortController().signal);
+  function responseData(status: number): Protocol.Network.Response {
+    return {
+      url: 'https://example.test/private-response',
+      status,
+      statusText: 'PRIVATE',
+      headers: {'x-private': 'PRIVATE'},
+      mimeType: 'text/html',
+      charset: 'utf-8',
+      connectionReused: false,
+      connectionId: 1,
+      encodedDataLength: 0,
+      securityState: 'unknown',
+      fromDiskCache: true,
+      fromServiceWorker: false,
+    };
+  }
+  function request(input: MockClickRequest = {}): void {
+    session.emit('Network.requestWillBeSent', {
+      requestId: input.id ?? 'request',
+      frameId: input.frameId ?? 'main',
+      loaderId: input.loaderId ?? 'old',
+      type: input.type ?? 'Fetch',
+      documentURL: 'https://example.test/source',
+      request: {
+        url: input.url ?? 'https://api.example.test/private?token=PRIVATE',
+        method: input.method ?? 'POST',
+        headers: {'x-private': 'PRIVATE'},
+        initialPriority: 'High',
+        referrerPolicy: 'no-referrer',
+        postData: 'PRIVATE',
+      },
+      timestamp: performance.now() / 1000,
+      wallTime: 123456,
+      initiator: {type: 'other'},
+      redirectHasExtraInfo: false,
+      ...(input.redirectStatus === undefined
+        ? {}
+        : {redirectResponse: responseData(input.redirectStatus)}),
+    });
+  }
+  function response(status = 503, id = 'request', loaderId = 'old'): void {
+    session.emit('Network.responseReceived', {
+      requestId: id,
+      loaderId,
+      frameId: 'main',
+      type: 'Fetch',
+      timestamp: performance.now() / 1000,
+      hasExtraInfo: false,
+      response: responseData(status),
+    });
+  }
+  function finished(id = 'request'): void {
+    session.emit('Network.loadingFinished', {
+      requestId: id,
+      timestamp: performance.now() / 1000,
+      encodedDataLength: 0,
+    });
+  }
+  function failed(
+    errorText = 'net::ERR_CONNECTION_RESET',
+    id = 'request',
+  ): void {
+    session.emit('Network.loadingFailed', {
+      requestId: id,
+      timestamp: performance.now() / 1000,
+      type: 'Fetch',
+      errorText,
+      canceled: false,
+    });
+  }
+  function navigation(
+    loaderId = 'next',
+    url = 'https://example.test/next',
+  ): void {
+    session.emit('Page.frameStartedNavigating', {
+      frameId: 'main',
+      loaderId,
+      url,
+      navigationType: 'differentDocument',
+    });
+  }
+  return {
+    page,
+    frame,
+    session,
+    handle,
+    observation,
+    request,
+    response,
+    finished,
+    failed,
+    navigation,
+  };
+}
+
 export function createMockMcpPage(
   options: {
     id?: number;
@@ -674,6 +820,7 @@ export function createMockMcpPage(
   page.url.callsFake(() => pptrPage.url());
   page.getTitle.returns('');
   page.isClosed.callsFake(() => Boolean(pptrPage.isClosed()));
+  page.beginClick.callsFake(options => new ClickObservation(options));
   page.beginNavigation.callsFake(options => new NavigationObservation(options));
   page.waitForEventsAfterAction.callsFake(async action => {
     await action(new AbortController().signal);
@@ -798,6 +945,7 @@ export function createMockMcpContext(
   context.networkOverrideMeasurementState.returns('inactive');
   context.getNavigationOwnershipRevision.resolves('revision-a');
   context.getLateNavigationDiagnostic.resolves(undefined);
+  context.getLateClickDiagnostic.resolves(undefined);
   context.withOwnedPage.callsFake(async (_pageId, action) => await action());
   // Real queues, so handler tests observe the real scheduling.
   const taskRunner = options.taskRunner ?? new TaskRunner();

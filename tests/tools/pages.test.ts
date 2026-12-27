@@ -64,6 +64,23 @@ function argsWithoutBringPagesToFront() {
 }
 
 describe('pages', () => {
+  it('requests click late evidence only for an explicitly owned page list', async () => {
+    const {context, response, args} = createHandlerMocks();
+    await listPages(args).handler({params: {}}, response, context);
+    await listPages(args).handler(
+      {params: {ownership: 'all'}},
+      response,
+      context,
+    );
+    sinon.assert.notCalled(response.setIncludeLateClickDiagnostics);
+    await listPages(args).handler(
+      {params: {ownership: 'mine'}},
+      response,
+      context,
+    );
+    sinon.assert.calledOnceWithExactly(response.setIncludeLateClickDiagnostics);
+  });
+
   describe('native tab pair commands', () => {
     const args = () =>
       createMockParsedArguments({

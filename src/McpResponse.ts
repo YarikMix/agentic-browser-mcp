@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import type {ClickDiagnostic, ClickObservation} from './ClickDiagnostic.js';
 import {UncaughtError} from './collectors/PageCollector.js';
 import type {ReadonlyServerConfig} from './config/ServerConfig.js';
 import {
@@ -113,15 +114,21 @@ interface TraceCustomTrackData {
 interface ContextAnalysisOptions
   extends PaginationOptions, ContextFilterOptions, HeapSnapshotFormatOptions {}
 
+interface PageDiagnostics {
+  id: number;
+  targetId: string;
+  navigationDiagnostic?: NavigationDiagnostic;
+  clickDiagnostic?: ClickDiagnostic;
+}
+
 export class McpResponse implements Response {
   #includePages = false;
+  #clickDiagnostic?: ClickDiagnostic;
+  #clickObservation?: ClickObservation;
   #includeLateNavigationDiagnostics = false;
+  #includeLateClickDiagnostics = false;
   #navigationDiagnostic?: NavigationDiagnostic;
-  #navigationPages: Array<{
-    id: number;
-    targetId: string;
-    navigationDiagnostic: NavigationDiagnostic;
-  }> = [];
+  #diagnosticPages: PageDiagnostics[] = [];
   #createdPage?: {id: number; targetId: string};
   #tabPair?: TabPairReceipt;
   #tabSwitch?: TabSwitchReceipt;
@@ -210,16 +217,38 @@ export class McpResponse implements Response {
     this.#config = config;
   }
 
+  get clickDiagnostic(): ClickDiagnostic | undefined {
+    return this.#clickDiagnostic;
+  }
+
+  setClickDiagnostic(value: ClickDiagnostic): void {
+    this.#clickDiagnostic = value;
+  }
+
+  setClickObservation(
+    observation: ClickObservation,
+    signal?: AbortSignal,
+  ): void {
+    this.completeClickDelivery(true);
+    this.#clickObservation = observation;
+    observation.bindCancellation(signal);
+  }
+
+  completeClickDelivery(discard: boolean): void {
+    if (discard) {
+      this.#clickObservation?.dispose();
+    } else {
+      this.#clickObservation?.completeDelivery();
+    }
+    this.#clickObservation = undefined;
+  }
+
   get navigationDiagnostic(): NavigationDiagnostic | undefined {
     return this.#navigationDiagnostic;
   }
 
-  get navigationPages(): Array<{
-    id: number;
-    targetId: string;
-    navigationDiagnostic: NavigationDiagnostic;
-  }> {
-    return this.#navigationPages;
+  get diagnosticPages(): PageDiagnostics[] {
+    return this.#diagnosticPages;
   }
 
   setNavigationDiagnostic(value: NavigationDiagnostic | undefined): void {
@@ -236,6 +265,10 @@ export class McpResponse implements Response {
 
   setIncludeLateNavigationDiagnostics(): void {
     this.#includeLateNavigationDiagnostics = true;
+  }
+
+  setIncludeLateClickDiagnostics(): void {
+    this.#includeLateClickDiagnostics = true;
   }
 
   get createdPage(): {id: number; targetId: string} | undefined {
@@ -1130,6 +1163,7 @@ export class McpResponse implements Response {
       tabSwitch?: TabSwitchReceipt;
       tabOperation?: TabOperationError['tabOperation'];
       tabDiagnostic?: TabDiagnostic;
+      clickDiagnostic?: ClickDiagnostic;
       navigationDiagnostic?: NavigationDiagnostic;
       errorCode?: string;
       tabId?: string;
@@ -1221,7 +1255,7 @@ export class McpResponse implements Response {
       return ownership;
     };
     const response = [];
-    this.#navigationPages = [];
+    this.#diagnosticPages = [];
     if (this.#tabPair) {
       structuredContent.tabPair = this.#tabPair;
     }
@@ -1422,6 +1456,49 @@ Call ${handleDialog(this.#config.resolved).name} to handle it before continuing.
         (this.#includeExtensionPages && extensionPages.length)
           ? await context.getTargetInfos()
           : new Map<string, Protocol.Target.TargetInfo>();
+      const appendPageDiagnostics = async (
+        mcpPage: McpPage,
+        entry: {
+          navigationDiagnostic?: NavigationDiagnostic;
+          clickDiagnostic?: ClickDiagnostic;
+        },
+        parts: string[],
+      ): Promise<void> => {
+        if (
+          this.#pagesOwnershipFilter !== 'mine' ||
+          (await getOwnershipView(mcpPage)).state !== 'self'
+        ) {
+          return;
+        }
+        const navigationDiagnostic = this.#includeLateNavigationDiagnostics
+          ? await context.getLateNavigationDiagnostic(mcpPage.id)
+          : undefined;
+        const clickDiagnostic = this.#includeLateClickDiagnostics
+          ? await context.getLateClickDiagnostic(mcpPage.id)
+          : undefined;
+        if (navigationDiagnostic) {
+          entry.navigationDiagnostic = navigationDiagnostic;
+          parts.push(
+            `Navigation diagnostic for pageId=${mcpPage.id} targetId=${mcpPage.targetId}`,
+            JSON.stringify({navigationDiagnostic}),
+          );
+        }
+        if (clickDiagnostic) {
+          entry.clickDiagnostic = clickDiagnostic;
+          parts.push(
+            `Click diagnostic for pageId=${mcpPage.id} targetId=${mcpPage.targetId}`,
+            JSON.stringify({clickDiagnostic}),
+          );
+        }
+        if (navigationDiagnostic || clickDiagnostic) {
+          this.#diagnosticPages.push({
+            id: mcpPage.id,
+            targetId: mcpPage.targetId,
+            ...(navigationDiagnostic ? {navigationDiagnostic} : {}),
+            ...(clickDiagnostic ? {clickDiagnostic} : {}),
+          });
+        }
+      };
       if (regularPages.length) {
         const parts = [`## Pages`];
         const structuredPages = [];
@@ -1439,26 +1516,7 @@ Call ${handleDialog(this.#config.resolved).name} to handle it before continuing.
           parts.push(
             `${page.text}${context.isPageSelected(mcpPage) ? ' [selected]' : ''}${contextLabel}${formatWebAuthnLabel(mcpPage)}`,
           );
-          if (
-            this.#includeLateNavigationDiagnostics &&
-            this.#pagesOwnershipFilter === 'mine' &&
-            (await getOwnershipView(mcpPage)).state === 'self'
-          ) {
-            const navigationDiagnostic =
-              await context.getLateNavigationDiagnostic(mcpPage.id);
-            if (navigationDiagnostic) {
-              page.structured.navigationDiagnostic = navigationDiagnostic;
-              this.#navigationPages.push({
-                id: mcpPage.id,
-                targetId: mcpPage.targetId,
-                navigationDiagnostic,
-              });
-              parts.push(
-                `Navigation diagnostic for pageId=${mcpPage.id} targetId=${mcpPage.targetId}`,
-              );
-              parts.push(JSON.stringify({navigationDiagnostic}));
-            }
-          }
+          await appendPageDiagnostics(mcpPage, page.structured, parts);
           structuredPages.push(page.structured);
         }
         response.push(...parts);
@@ -1483,6 +1541,7 @@ Call ${handleDialog(this.#config.resolved).name} to handle it before continuing.
             response.push(
               `${page.text}${context.isPageSelected(mcpPage) ? ' [selected]' : ''}${contextLabel}${formatWebAuthnLabel(mcpPage)}`,
             );
+            await appendPageDiagnostics(mcpPage, page.structured, response);
             structuredExtensionPages.push(page.structured);
           }
           structuredContent.extensionPages = structuredExtensionPages;
@@ -2110,6 +2169,11 @@ Call ${handleDialog(this.#config.resolved).name} to handle it before continuing.
       }
     }
 
+    if (this.#clickDiagnostic) {
+      structuredContent.clickDiagnostic = this.#clickDiagnostic;
+      response.push(JSON.stringify({clickDiagnostic: this.#clickDiagnostic}));
+    }
+
     if (this.#navigationDiagnostic) {
       structuredContent.navigationDiagnostic = this.#navigationDiagnostic;
       response.push(
@@ -2242,6 +2306,7 @@ function createStructuredPage(
   targetId: string;
   ownership: PageOwnershipView;
   navigationDiagnostic?: NavigationDiagnostic;
+  clickDiagnostic?: ClickDiagnostic;
   isolatedContext?: string;
   webauthn?: string;
 } {
@@ -2255,6 +2320,7 @@ function createStructuredPage(
     targetId: string;
     ownership: PageOwnershipView;
     navigationDiagnostic?: NavigationDiagnostic;
+    clickDiagnostic?: ClickDiagnostic;
     isolatedContext?: string;
     webauthn?: string;
   } = {

@@ -5,6 +5,7 @@
 import {pathToFileURL} from 'node:url';
 import {isDeepStrictEqual} from 'node:util';
 
+import type {ClickDiagnostic} from './ClickDiagnostic.js';
 import {BROWSER_CONNECTION_TIMEOUT_MS as TOOL_CALL_TIMEOUT_MS} from './config/browser-options.js';
 import {categoryToFlagName} from './config/category-options.js';
 import type {ParsedArguments} from './config/mcp-options.js';
@@ -245,15 +246,53 @@ function formatValidationError(toolName: string, error: zod.ZodError): Error {
   );
 }
 
+function earlyClickDiagnostic(
+  tool: string,
+  stage: string,
+  params: Record<string, unknown>,
+): ClickDiagnostic | undefined {
+  if (tool !== 'click' || Object.hasOwn(params, 'backgroundPopupUrl')) {
+    return undefined;
+  }
+  switch (stage) {
+    case 'setup':
+    case 'availability':
+    case 'queue':
+    case 'validation':
+    case 'admission':
+    case 'connection':
+    case 'page-initialization':
+      return {stage, dispatch: 'not-sent', delivery: 'unknown'};
+    default:
+      return undefined;
+  }
+}
+
+function setEarlyClickDiagnostic(
+  response: McpResponse,
+  tool: string,
+  stage: string,
+  params: Record<string, unknown>,
+): void {
+  if (!response.clickDiagnostic) {
+    const value = earlyClickDiagnostic(tool, stage, params);
+    if (value) {
+      response.setClickDiagnostic(value);
+    }
+  }
+}
+
 function errorResult(
   error: unknown,
   stage: string,
   toolName: string,
+  params: Record<string, unknown>,
 ): CallToolResult {
   const diagnostic = formatToolDiagnostic(error, stage);
   const code = getToolErrorCode(error);
   const tabDiagnostic = earlyTabDiagnostic(toolName, stage);
   const navigationDiagnostic = earlyNavigationDiagnostic(toolName, stage);
+  const clickDiagnostic = earlyClickDiagnostic(toolName, stage, params);
   return {
     content: [
       {
@@ -261,6 +300,7 @@ function errorResult(
         text: [
           ...(tabDiagnostic ? [JSON.stringify({tabDiagnostic})] : []),
           diagnostic.message,
+          ...(clickDiagnostic ? [JSON.stringify({clickDiagnostic})] : []),
           ...(navigationDiagnostic
             ? [JSON.stringify({navigationDiagnostic})]
             : []),
@@ -271,6 +311,7 @@ function errorResult(
       errorMessage: diagnostic.message,
       diagnostic,
       ...(tabDiagnostic ? {tabDiagnostic} : {}),
+      ...(clickDiagnostic ? {clickDiagnostic} : {}),
       ...(navigationDiagnostic ? {navigationDiagnostic} : {}),
       ...(code ? {errorCode: code} : {}),
     },
@@ -403,6 +444,7 @@ export class ToolHandler {
     } catch (err) {
       signal.throwIfAborted();
       response.setError(err, stage);
+      setEarlyClickDiagnostic(response, tool.name, stage, params);
       response.setTabDiagnostic(
         response.tabDiagnostic ?? earlyTabDiagnostic(tool.name, stage),
       );
@@ -444,6 +486,7 @@ export class ToolHandler {
         isCookieTool(tool) ? new Error('COOKIE_OPERATION_FAILED') : error,
         'connection',
       );
+      setEarlyClickDiagnostic(response, tool.name, 'connection', params);
       response.setTabDiagnostic(
         response.tabDiagnostic ?? earlyTabDiagnostic(tool.name, 'connection'),
       );
@@ -485,6 +528,9 @@ export class ToolHandler {
             !targetPage.getDialog();
           try {
             stage = 'page-initialization';
+            if (mutation) {
+              targetPage.invalidateClickDiagnostic();
+            }
             await targetPage.init({emulateFocus});
             signal.throwIfAborted();
             response.setPage(targetPage);
@@ -525,6 +571,7 @@ export class ToolHandler {
     } catch (err) {
       signal.throwIfAborted();
       response.setError(err, stage);
+      setEarlyClickDiagnostic(response, tool.name, stage, params);
       response.setTabDiagnostic(
         response.tabDiagnostic ?? earlyTabDiagnostic(tool.name, stage),
       );
@@ -590,7 +637,7 @@ export class ToolHandler {
       createResponse = await raceWithSignal(loadResponseFactory(), signal);
     } catch (error) {
       signal.throwIfAborted();
-      return errorResult(error, 'setup', this.#tool.name);
+      return errorResult(error, 'setup', this.#tool.name, rawArgs);
     }
     const tabListAdmission = context.captureTabListAdmission();
     try {
@@ -601,7 +648,7 @@ export class ToolHandler {
         context.assertTabListCurrent(tabListAdmission);
       }
     } catch (error) {
-      return errorResult(error, 'admission', this.#tool.name);
+      return errorResult(error, 'admission', this.#tool.name, rawArgs);
     }
     let queueGuard: Disposable | undefined;
     try {
@@ -609,7 +656,7 @@ export class ToolHandler {
     } catch (err) {
       signal.throwIfAborted();
       // The queue was disposed while the call waited, e.g. the page closed.
-      return errorResult(err, 'queue', this.#tool.name);
+      return errorResult(err, 'queue', this.#tool.name, rawArgs);
     }
     using guard = new DisposableStack();
     guard.use(queueGuard);
@@ -626,6 +673,7 @@ export class ToolHandler {
         new Error(this.#disabledReason),
         'availability',
         this.#tool.name,
+        rawArgs,
       );
     }
 
@@ -642,11 +690,12 @@ export class ToolHandler {
             : formatValidationError(tool.name, parseResult.error),
           'validation',
           tool.name,
+          rawArgs,
         );
       }
       params = parseResult.data;
     } catch (error) {
-      return errorResult(error, 'validation', tool.name);
+      return errorResult(error, 'validation', tool.name, rawArgs);
     }
 
     const startTime = Date.now();
@@ -692,8 +741,9 @@ export class ToolHandler {
         result.structuredContent = structuredContent as Record<string, unknown>;
       } else if (
         response.diagnostic ||
+        response.clickDiagnostic ||
         response.navigationDiagnostic ||
-        response.navigationPages.length
+        response.diagnosticPages.length
       ) {
         result.structuredContent = {
           ...(response.diagnostic
@@ -702,11 +752,14 @@ export class ToolHandler {
                 errorMessage: response.diagnostic.message,
               }
             : {}),
+          ...(response.clickDiagnostic
+            ? {clickDiagnostic: response.clickDiagnostic}
+            : {}),
           ...(response.navigationDiagnostic
             ? {navigationDiagnostic: response.navigationDiagnostic}
             : {}),
-          ...(response.navigationPages.length
-            ? {pages: response.navigationPages}
+          ...(response.diagnosticPages.length
+            ? {pages: response.diagnosticPages}
             : {}),
           ...(response.errorCode ? {errorCode: response.errorCode} : {}),
           ...(response.createdPage ? {createdPage: response.createdPage} : {}),
@@ -727,7 +780,12 @@ export class ToolHandler {
       signal.throwIfAborted();
       logger?.(`${tool.name} error`);
       response?.completeNavigationDelivery();
-      if (response && (response.diagnostic || response.navigationDiagnostic)) {
+      if (
+        response &&
+        (response.diagnostic ||
+          response.clickDiagnostic ||
+          response.navigationDiagnostic)
+      ) {
         const diagnostic =
           response.diagnostic ?? formatToolDiagnostic(err, 'response');
         const code = response.errorCode;
@@ -744,6 +802,9 @@ export class ToolHandler {
                   ? JSON.stringify({tabDiagnostic: response.tabDiagnostic})
                   : undefined,
                 diagnostic.message,
+                response.clickDiagnostic
+                  ? JSON.stringify({clickDiagnostic: response.clickDiagnostic})
+                  : undefined,
                 response.navigationDiagnostic
                   ? JSON.stringify({
                       navigationDiagnostic: response.navigationDiagnostic,
@@ -767,6 +828,9 @@ export class ToolHandler {
             ...(response.tabDiagnostic
               ? {tabDiagnostic: response.tabDiagnostic}
               : {}),
+            ...(response.clickDiagnostic
+              ? {clickDiagnostic: response.clickDiagnostic}
+              : {}),
             ...(response.navigationDiagnostic
               ? {navigationDiagnostic: response.navigationDiagnostic}
               : {}),
@@ -779,8 +843,10 @@ export class ToolHandler {
         isCookieTool(tool) ? new Error('COOKIE_OPERATION_FAILED') : err,
         'response',
         tool.name,
+        rawArgs,
       );
     } finally {
+      response?.completeClickDelivery(signal.aborted);
       void ClearcutLogger.get()?.logToolInvocation({
         toolName: tool.name,
         params: isCookieTool(tool) ? {} : rawArgs,

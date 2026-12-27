@@ -50,6 +50,68 @@ release. После штатной [установки](unified-update.md#omp) �
 - Если `new_page` вернул ошибку навигации, вкладка может остаться открытой.
   Не открывайте её заново. [Сверьте координаты и прочитайте сеть и консоль](session-tabs.md#ошибка-первой-навигации).
 
+### Как читать clickDiagnostic
+
+Обычный click по UID, включая правый и двойной, возвращает `clickDiagnostic`
+в structuredContent и одной компактной JSON-строке при обоих режимах structured
+OMP проверяет только собственные data-поля закрытого контракта, без getters,
+toJSON, прототипов и извлечения фактов из текста или SDK JSON-хвоста
+Исходные текст ошибки, cause, коды и isError сохраняют прежний смысл
+Текст может содержать личные данные, не публикуйте весь ответ
+
+- `stage`, `dispatch` — этап и not-sent/attempted/returned/unknown
+  Returned подтверждает возврат нативного вызова, не доставку или бизнес-эффект
+- `delivery` — observed/other-target/partial/not-observed/unknown
+  Observed требует matching trusted события нужной кнопки/кратности,
+  но не гарантирует причинность при параллельном ручном вводе
+  Hit в target — предшествующая проверка центра, не фактический получатель
+  Фокус, down/up, синтетический click и отсутствие bubble не доказывают доставку
+- `events` — до 32 отношений получателя с целью и относительных времён
+  Capture не устанавливает defaultPrevented:false, complete читает конец dispatch
+  `form` отделяет association, submitControl, invalid, submitObserved и отмену
+  Собственный submit имеет отношение form, чужая форма не обновляет summary
+- `network` — available/partial/unavailable и до 16 цепочек document/fetch/xhr/beacon
+  Метод закрытый, unsupported становится other, status 100–599 не бизнес-результат
+  Pending/finished/failed, безопасный errorClass, отмена/блокировка, кеш и SW
+  сообщают только наблюдаемые факты без URL, headers, body или native IDs
+- `effects` — переход, смена документа, same-document, dialog/popup без содержания
+  Совместно с redirects допускается до 8 записей
+  Счётчики ограничены 65535, относительные целые мс — 86400000
+  Incomplete/truncated видимы, неизвестно не равно false/нулю
+
+Пример отменённой формы после доставленного клика — не ошибка приложения:
+
+```json
+{
+  "form": {
+    "associated": true,
+    "submitControl": true,
+    "submitObserved": true,
+    "submitter": "target",
+    "trusted": true,
+    "defaultPrevented": true
+  }
+}
+```
+
+Одновременно может наблюдаться POST со статусом 503, не повторяйте ввод
+Проверьте эффект приложения отдельно по разрешённым UI/сетевым чтениям
+При неизвестном ответе OMP не восстанавливает серверные факты и не повторяет клик
+
+Явный `list_pages {"ownership":"mine"}` на точной собственной строке текущего
+поколения может добавить `late:{state:"pending",elapsedMs:40}` к исходному отчёту
+Pending — новых фактов нет, updated — новые факты или coverage,
+complete — ограниченное наблюдение затихло, не форма или приложение успешно
+DOM в late не продолжается, новые запросы разрешены строго до 5000 мс от dispatch
+Хранение строго до 60000 мс от результата, чтение не продлевает срок
+Новый ввод/переход, смена документа, владельца туда-обратно, target, поколения,
+CDP, закрытие и dispose исключают late, default/all его не показывают
+Время DOM отсчитывается от arming, сети — от host dispatch, не общий clock
+Cross-origin API-запрос исходного документа допустим без адреса, наблюдение
+новой чужой страницы или цепочки за границей документа не продолжается
+[Проверки OMP](../omp/tests/session-pool.test.ts) и
+[сценария](../omp/tests/scenario.test.ts) не заменяют GN/живую приёмку
+
 ### Как читать navigationDiagnostic
 
 `new_page` и `navigate_page` возвращают ограниченные факты основного документа,

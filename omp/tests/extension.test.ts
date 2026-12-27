@@ -433,6 +433,75 @@ test('dynamic pair commands retain grants and confirmed native receipts', async 
 });
 
 for (const structured of [false, true]) {
+  test(`registered click delivers early refusal without consuming user text structured=${structured}`, async () => {
+    // Динамический импорт проверяет загрузку extension после native SDK fixture
+    const f = await fixture();
+    const host = await agentFixture();
+    const pool = await f.pool({
+      ...f.config,
+      args: [...f.config.args, `--experimentalStructuredContent=${structured}`],
+    });
+    try {
+      const {registerBrowserTools} = await import('../extension.mjs');
+      const name = native.createMCPToolName('chrome-devtools', 'click');
+      const listName = native.createMCPToolName(
+        'chrome-devtools',
+        'list_pages',
+      );
+      const {session} = await sdk.createAgentSession({
+        ...host.options,
+        cacheWarming: 'off',
+        agentRegistry: new sdk.AgentRegistry(),
+        toolNames: [name, listName],
+        extensions: [api => registerBrowserTools(api, pool, f.tools)],
+      });
+      try {
+        const list = session.getToolByName(listName);
+        const click = session.getToolByName(name);
+        assert.ok(list);
+        assert.ok(click);
+        const signal = new AbortController().signal;
+        await list.execute('list', {ownership: 'mine'}, signal);
+        const expected = {
+          stage: 'admission',
+          dispatch: 'not-sent',
+          delivery: 'unknown',
+        };
+        await f.control({
+          responseTool: 'click',
+          response: {
+            isError: true,
+            content: [
+              {
+                type: 'text',
+                text:
+                  'original cause\n' +
+                  JSON.stringify({clickDiagnostic: expected}),
+              },
+            ],
+            structuredContent: {clickDiagnostic: expected},
+          },
+        });
+        const result = await click.execute(
+          'click',
+          {pageId: 1, uid: 'fresh'},
+          signal,
+        );
+        assert.deepEqual(
+          result.details.structuredContent.clickDiagnostic,
+          expected,
+        );
+        assert.match(JSON.stringify(result.content), /original cause/);
+      } finally {
+        await session.dispose();
+      }
+    } finally {
+      await pool.close();
+      await host.close();
+      await f.close();
+    }
+  });
+
   test(`registered navigation delivers verified evidence structured=${structured}`, async () => {
     // Динамический импорт ниже проверяет границу загрузки после native SDK fixture
     const f = await fixture();

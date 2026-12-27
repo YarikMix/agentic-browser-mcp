@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import type {ClickObservation, ClickOptions} from '../ClickDiagnostic.js';
 import type {ParsedArguments} from '../config/mcp-options.js';
 import type {
   ElementHandle,
@@ -272,6 +273,44 @@ async function selectNativeSelectOption(
   return true;
 }
 
+// Диагностика не продлевает срок подготовки и не отменяет единственный ввод
+async function finishClickObservationPreparation(
+  observation: ClickObservation,
+  preparation: Promise<void>,
+  signal: AbortSignal,
+  deadlineMs?: number,
+): Promise<void> {
+  const remainingMs =
+    deadlineMs === undefined
+      ? undefined
+      : Math.max(0, deadlineMs - performance.now());
+  if (remainingMs === 0) {
+    observation.disposeDom();
+    return;
+  }
+  let skipped = false;
+  const enrichment = (async () => {
+    await preparation;
+    if (!skipped && !signal.aborted) {
+      await observation.arm(signal);
+    }
+  })();
+  try {
+    if (remainingMs === undefined) {
+      await raceWithSignal(enrichment, signal);
+    } else {
+      await raceWithTimeout(enrichment, {
+        timeoutMs: remainingMs,
+        signal,
+        createError: () => new Error('Click observation preparation timed out'),
+      });
+    }
+  } catch {
+    skipped = true;
+    observation.disposeDom();
+  }
+}
+
 const clickSchema = {
   uid: zod
     .string()
@@ -342,92 +381,143 @@ export const click: PageToolFactory = definePageTool<typeof clickSchema>(
         return;
       }
       const uid = request.params.uid;
-      using handle = await getInputHandle(
-        uid,
-        request.page,
-        response,
-        request.signal,
-      );
       const aXNode = request.page.getAXNodeByUid(uid);
       const verb = clickVerb(request.params.dblClick, request.params.button);
       const shouldSelectNativeOption =
         !request.params.dblClick &&
         request.params.button !== 'right' &&
         aXNode?.role === 'option';
-      let pointerPhase: 'preparing' | 'sending' | undefined;
+      const clickOptions = {
+        button: request.params.button,
+        count: request.params.dblClick ? 2 : 1,
+        ownershipRevision: shouldSelectNativeOption
+          ? undefined
+          : await context.getNavigationOwnershipRevision(request.page.id),
+      } satisfies ClickOptions;
+      let observation: ClickObservation | undefined;
+      if (!shouldSelectNativeOption) {
+        observation = request.page.beginClick(clickOptions);
+        response.setClickObservation(observation, request.signal);
+      }
       try {
-        const result = await request.page.waitForEventsAfterAction(
-          async signal => {
-            if (
-              shouldSelectNativeOption &&
-              (await selectNativeSelectOption(
-                handle,
-                signal,
-                request.page,
-                response,
-                request.signal,
-              ))
-            ) {
-              return;
-            }
+        using handle = await getInputHandle(
+          uid,
+          request.page,
+          response,
+          request.signal,
+        );
+        let pointerPhase: 'preparing' | 'sending' | undefined;
+        try {
+          const result = await request.page.waitForEventsAfterAction(
+            async signal => {
+              if (
+                shouldSelectNativeOption &&
+                (await selectNativeSelectOption(
+                  handle,
+                  signal,
+                  request.page,
+                  response,
+                  request.signal,
+                ))
+              ) {
+                return;
+              }
 
-            pointerPhase = 'preparing';
-            const {TimeoutError} = await loadBrowser();
-            const deadline = new AbortController();
-            const inputSignal = AbortSignal.any(
-              request.signal
-                ? [signal, deadline.signal, request.signal]
-                : [signal, deadline.signal],
-            );
-            try {
-              const timeoutMs = request.page.pptrPage.getDefaultTimeout();
-              const ready = waitForClickTarget(handle, inputSignal);
-              if (timeoutMs === 0) {
-                await raceWithSignal(ready, inputSignal);
-              } else {
-                await raceWithTimeout(ready, {
-                  timeoutMs,
-                  createError: () => new TimeoutError('Click timed out.'),
-                  onTimeout: () => deadline.abort(),
-                  signal: inputSignal,
+              if (!observation) {
+                clickOptions.ownershipRevision =
+                  await context.getNavigationOwnershipRevision(request.page.id);
+                observation = request.page.beginClick(clickOptions);
+                response.setClickObservation(observation, request.signal);
+              }
+              const watching = observation;
+              watching.preparing();
+              pointerPhase = 'preparing';
+              const {TimeoutError} = await loadBrowser();
+              const deadline = new AbortController();
+              const inputSignal = AbortSignal.any(
+                request.signal
+                  ? [signal, deadline.signal, request.signal]
+                  : [signal, deadline.signal],
+              );
+              try {
+                const timeoutMs = request.page.pptrPage.getDefaultTimeout();
+                const inputDeadlineMs =
+                  timeoutMs === 0 ? undefined : performance.now() + timeoutMs;
+                const preparingObservation = watching.prepare(
+                  handle,
+                  inputSignal,
+                );
+                const ready = waitForClickTarget(handle, inputSignal, facts =>
+                  watching.preparation(facts),
+                );
+                if (inputDeadlineMs === undefined) {
+                  await raceWithSignal(ready, inputSignal);
+                } else {
+                  await raceWithTimeout(ready, {
+                    timeoutMs: Math.max(0, inputDeadlineMs - performance.now()),
+                    createError: () => new TimeoutError('Click timed out.'),
+                    onTimeout: () => deadline.abort(),
+                    signal: inputSignal,
+                  });
+                }
+                await finishClickObservationPreparation(
+                  watching,
+                  preparingObservation,
+                  inputSignal,
+                  inputDeadlineMs,
+                );
+                inputSignal.throwIfAborted();
+                pointerPhase = 'sending';
+                watching.dispatch();
+                // Отмена клиента не освобождает вкладку во время нативного ввода
+                await raceWithSignal(
+                  handle
+                    .click({
+                      count: request.params.dblClick ? 2 : 1,
+                      button: request.params.button,
+                    })
+                    .then(() => watching.returned()),
+                  signal,
+                );
+                pointerPhase = undefined;
+              } catch (error) {
+                await handleInputError(error, request.page, response, {
+                  handle,
+                  pointer: true,
+                  signal,
+                  cancelSignal: request.signal,
                 });
               }
-              inputSignal.throwIfAborted();
-              pointerPhase = 'sending';
-              // Отмена клиента не освобождает вкладку во время нативного ввода.
-              await raceWithSignal(
-                handle.click({
-                  count: request.params.dblClick ? 2 : 1,
-                  button: request.params.button,
-                }),
-                signal,
-              );
-              pointerPhase = undefined;
-            } catch (error) {
-              await handleInputError(error, request.page, response, {
-                handle,
-                pointer: true,
-                signal,
-                cancelSignal: request.signal,
-              });
-            }
-          },
-        );
-        response.appendResponseLine(`Successfully ${verb} on the element`);
-        response.attachWaitForResult(result);
-        if (request.params.includeSnapshot) {
-          response.includeSnapshot();
+            },
+          );
+          observation?.complete();
+          response.appendResponseLine(
+            observation
+              ? 'Native click input returned'
+              : `Successfully ${verb} on the element`,
+          );
+          response.attachWaitForResult(result);
+          if (request.params.includeSnapshot) {
+            response.includeSnapshot();
+          }
+        } catch (error) {
+          if (pointerPhase === 'preparing' && request.page.getDialog()) {
+            throw new Error('A dialog interrupted click preparation.', {
+              cause: error,
+            });
+          }
+          await handleActionError(error, uid, request.page);
+          response.appendResponseLine(
+            observation
+              ? 'Native click input was attempted; a dialog interrupted the action'
+              : `The element was ${verb} and it opened a dialog.`,
+          );
         }
-      } catch (error) {
-        if (pointerPhase === 'preparing' && request.page.getDialog()) {
-          throw new Error('A dialog interrupted click preparation.', {
-            cause: error,
-          });
+      } finally {
+        if (observation) {
+          await observation.stop(request.signal);
+          response.setClickDiagnostic(observation.finish());
         }
-        await handleActionError(error, uid, request.page);
-        response.appendResponseLine(
-          `The element was ${verb} and it opened a dialog.`,
-        );
       }
     },
   }),

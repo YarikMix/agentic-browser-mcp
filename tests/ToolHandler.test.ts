@@ -45,6 +45,7 @@ import {
 import {listNetworkRequests} from '../src/tools/network.js';
 import {
   managePageOwnership,
+  listPages,
   navigatePage,
   newPage,
   openTabPair,
@@ -76,6 +77,7 @@ import {TaskRunner, type TaskQueue} from '../src/utils/TaskRunner.js';
 
 import {
   createMockMcpContext,
+  createMockClickObservation,
   createMockParsedArguments,
   createMockPuppeteerBrowser,
   createMockPuppeteerConnection,
@@ -98,6 +100,233 @@ import {
 } from './utils.js';
 
 describe('ToolHandler', () => {
+  for (const phase of ['devtools', 'response']) {
+    for (const canceled of [false, true]) {
+      it(`keeps cancellation bound to the exact click until ${phase} delivery (canceled=${canceled})`, async () => {
+        const clock = sinon.useFakeTimers({
+          toFake: ['setTimeout', 'clearTimeout', 'performance'],
+        });
+        const f = await createMockClickObservation();
+        const args = createMockParsedArguments();
+        const page = createMockMcpPage({id: 7, pptrPage: f.page});
+        const context = createMockMcpContext({selectedPage: page});
+        context.ensureBrowser.resolves(createMockPuppeteerBrowser());
+        context.getPageById.returns(page);
+        context.getNavigationOwnershipRevision.resolves('revision-a');
+        page.getElementByUid.resolves(f.handle);
+        page.beginClick.returns(f.observation);
+        f.handle.click.callsFake(async () => {
+          f.request();
+        });
+        const entered = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        if (phase === 'devtools') {
+          context.getDevToolsData.callsFake(async () => {
+            entered.resolve();
+            await release.promise;
+            return undefined;
+          });
+        } else {
+          const handle = McpResponse.prototype.handle;
+          sinon.stub(McpResponse.prototype, 'handle').callsFake(async function (
+            this: McpResponse,
+            context,
+          ) {
+            entered.resolve();
+            await release.promise;
+            return await handle.call(this, context);
+          });
+        }
+        const controller = new AbortController();
+        const handler = new ToolHandler(
+          click(args),
+          createMockServerConfig(args),
+          async () => context,
+          () => {},
+        );
+        const pending = handler.handle(
+          {pageId: 7, uid: 'fixture'},
+          {signal: controller.signal},
+        );
+        try {
+          await entered.promise;
+          assert.equal(f.observation.finish().dispatch, 'returned');
+          assert.ok(f.observation.readLate('revision-a'));
+          if (canceled) {
+            controller.abort();
+            await assert.rejects(pending, {name: 'AbortError'});
+            assert.equal(f.observation.readLate('revision-a'), undefined);
+            assert.equal(f.session.listenerCount('Network.loadingFinished'), 0);
+            assert.equal(clock.countTimers(), 0);
+          }
+          release.resolve();
+          await settle();
+          if (!canceled) {
+            await pending;
+            controller.abort();
+            f.response();
+            f.finished();
+            assert.equal(
+              f.observation.readLate('revision-a')?.late?.network?.requests[0]
+                ?.httpStatus,
+              503,
+            );
+          }
+          assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
+          sinon.assert.calledOnceWithExactly(f.handle.click, {
+            count: 1,
+            button: undefined,
+          });
+        } finally {
+          release.resolve();
+          f.observation.dispose();
+          clock.restore();
+        }
+      });
+    }
+  }
+
+  for (const structured of [false, true]) {
+    it(`keeps click and navigation late evidence on the same mine row (structured=${structured})`, async () => {
+      const args = createMockParsedArguments({
+        experimentalStructuredContent: structured,
+      });
+      const page = createMockMcpPage({id: 7});
+      const context = createMockMcpContext({selectedPage: page});
+      context.ensureBrowser.resolves(createMockPuppeteerBrowser());
+      context.getPageOwnership.resolves({
+        state: 'self',
+        ownerSessionId: 'owner',
+        canClose: true,
+      });
+      context.getLateClickDiagnostic.resolves({
+        stage: 'complete',
+        dispatch: 'returned',
+        delivery: 'unknown',
+        late: {state: 'pending', elapsedMs: 10},
+      });
+      context.getLateNavigationDiagnostic.resolves({
+        operation: 'navigate_page',
+        mode: 'reload',
+        outcome: 'uncertain',
+        stage: 'load',
+        reason: 'load-timeout',
+        late: {state: 'pending'},
+      });
+      const result = await new ToolHandler(
+        listPages(args),
+        createMockServerConfig(args),
+        async () => context,
+        () => {},
+      ).handle({ownership: 'mine'});
+      assert.equal(result.isError, undefined);
+      assert.ok(result.structuredContent);
+      const rows = Reflect.get(result.structuredContent, 'pages');
+      assert.equal(rows.length, 1);
+      assert.equal(rows[0].id, 7);
+      assert.equal(rows[0].clickDiagnostic.late.state, 'pending');
+      assert.equal(rows[0].navigationDiagnostic.late.state, 'pending');
+    });
+  }
+
+  for (const structured of [false, true]) {
+    for (const fallback of [false, true]) {
+      for (const rejected of [false, true]) {
+        it(`delivers click dispatch and the original cause (structured=${structured}, fallback=${fallback}, rejected=${rejected})`, async () => {
+          const args = createMockParsedArguments({
+            experimentalStructuredContent: structured,
+          });
+          const page = createMockMcpPage({id: 7});
+          const context = createMockMcpContext({selectedPage: page});
+          context.ensureBrowser.resolves(createMockPuppeteerBrowser());
+          context.getPageById.withArgs(page.id).returns(page);
+          const {handle} = createMockElementHandle();
+          page.getElementByUid.resolves(handle);
+          if (rejected) {
+            handle.click.rejects(
+              new TypeError('native failure', {cause: new Error('inner')}),
+            );
+          }
+          if (fallback) {
+            sinon
+              .stub(McpResponse.prototype, 'handle')
+              .rejects(new Error('formatter failure'));
+          }
+          const result = await new ToolHandler(
+            click(args),
+            createMockServerConfig(args),
+            async () => context,
+            () => {},
+          ).handle({pageId: page.id, uid: 'fixture'});
+          assert.equal(result.isError === true, rejected || fallback);
+          assert.ok(result.structuredContent);
+          const report = Reflect.get(
+            result.structuredContent,
+            'clickDiagnostic',
+          );
+          assert.equal(report.dispatch, rejected ? 'attempted' : 'returned');
+          assert.equal(report.delivery, 'unknown');
+          const text = getTextContent(result.content[0]);
+          const line = JSON.stringify({clickDiagnostic: report});
+          assert.equal(text.split(line).length, 2);
+          if (rejected) {
+            assert.match(text, /native failure\nCause: Error: inner/);
+            assert.ok(text.indexOf('native failure') < text.indexOf(line));
+          }
+          sinon.assert.calledOnceWithExactly(handle.click, {
+            count: 1,
+            button: undefined,
+          });
+        });
+      }
+    }
+
+    for (const stage of [
+      'setup',
+      'validation',
+      'admission',
+      'connection',
+      'resolve',
+    ]) {
+      it(`reports only confirmed early click state at ${stage} (structured=${structured})`, async () => {
+        const args = createMockParsedArguments({
+          experimentalStructuredContent: structured,
+        });
+        const page = createMockMcpPage({id: 7});
+        const context = createMockMcpContext({selectedPage: page});
+        context.ensureBrowser.resolves(createMockPuppeteerBrowser());
+        context.getPageById.withArgs(page.id).returns(page);
+        if (stage === 'admission') {
+          context.assertTabListCurrent.throws(new Error('admission failure'));
+        } else if (stage === 'connection') {
+          context.ensureBrowser.rejects(new Error('connection failure'));
+        } else if (stage === 'resolve') {
+          page.getElementByUid.rejects(
+            new ElementLookupError('stale fixture', 'INTERACTION_STALE_UID'),
+          );
+        }
+        const result = await new ToolHandler(
+          click(args),
+          createMockServerConfig(args),
+          async () => {
+            if (stage === 'setup') {
+              throw new Error('setup failure');
+            }
+            return context;
+          },
+          () => {},
+        ).handle({pageId: 7, uid: stage === 'validation' ? 123 : 'fixture'});
+        assert.equal(result.isError, true);
+        assert.ok(result.structuredContent);
+        const report = Reflect.get(result.structuredContent, 'clickDiagnostic');
+        assert.equal(report.stage, stage);
+        assert.equal(report.dispatch, 'not-sent');
+        assert.equal(report.delivery, 'unknown');
+        assert.equal(report.events, undefined);
+      });
+    }
+  }
+
   for (const structured of [false, true]) {
     for (const fallback of [false, true]) {
       it(`keeps navigation evidence and cause in the response (structured=${structured}, fallback=${fallback})`, async () => {

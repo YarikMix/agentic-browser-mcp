@@ -3,11 +3,13 @@
 // found in the LICENSE file.
 
 import assert from 'node:assert';
+import {getEventListeners} from 'node:events';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {after, describe, it} from 'node:test';
 import sinon from 'sinon';
 
+import {ClickObservation} from '../src/ClickDiagnostic.js';
 import type {ParsedArguments} from '../src/config/mcp-options.js';
 import type {TargetUniverse} from '../src/devtools/DevtoolsUtils.js';
 import {ConsoleFormatter} from '../src/formatters/ConsoleFormatter.js';
@@ -39,6 +41,7 @@ import {parseByteSizeRange} from '../src/utils/bytes.js';
 
 import {
   createHandlerMocks,
+  createMockClickObservation,
   createMockConsoleMessage,
   createMockHeapSnapshotAggregate,
   createMockCDPSession,
@@ -101,6 +104,134 @@ after(() => {
 });
 
 describe('McpResponse', () => {
+  it('cancels only the exact observation and detaches cancellation on terminal cleanup', async () => {
+    const first = await createMockClickObservation();
+    const next = await createMockClickObservation();
+    const controller = new AbortController();
+    const response = new McpResponse(createMockServerConfig());
+    try {
+      first.observation.dispatch();
+      first.request();
+      first.observation.finish();
+      response.setClickObservation(first.observation, controller.signal);
+      next.observation.dispatch();
+      next.request();
+      next.observation.finish();
+      controller.abort();
+      assert.equal(first.observation.readLate('revision-a'), undefined);
+      assert.ok(next.observation.readLate('revision-a'));
+      response.completeClickDelivery(true);
+      assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
+      assert.ok(next.observation.readLate('revision-a'));
+      const delivered = new McpResponse(createMockServerConfig());
+      const laterController = new AbortController();
+      delivered.setClickObservation(next.observation, laterController.signal);
+      delivered.completeClickDelivery(false);
+      assert.equal(
+        getEventListeners(laterController.signal, 'abort').length,
+        0,
+      );
+      laterController.abort();
+      next.response();
+      next.finished();
+      assert.equal(
+        next.observation.readLate('revision-a')?.late?.network?.requests[0]
+          ?.httpStatus,
+        503,
+      );
+      const terminalController = new AbortController();
+      delivered.setClickObservation(
+        next.observation,
+        terminalController.signal,
+      );
+      next.observation.dispose();
+      assert.equal(
+        getEventListeners(terminalController.signal, 'abort').length,
+        0,
+      );
+      delivered.completeClickDelivery(true);
+    } finally {
+      first.observation.dispose();
+      next.observation.dispose();
+    }
+  });
+
+  it('keeps one click JSON after the original error without changing its cause', async () => {
+    const observation = new ClickObservation({count: 1});
+    observation.dispatch();
+    const report = observation.finish();
+    const response = new McpResponse(createMockServerConfig());
+    response.setClickDiagnostic(report);
+    const failure = new TypeError('original', {cause: new Error('inner')});
+    Object.defineProperty(failure, 'clickDiagnostic', {
+      get() {
+        throw new Error('SECRET');
+      },
+    });
+    response.setError(failure);
+    const result = await response.handle(createMockMcpContext());
+    const text = getTextContent(result.content[0]);
+    const line = JSON.stringify({clickDiagnostic: report});
+    assert.equal(text.split(line).length, 2);
+    assert.ok(text.indexOf('TypeError: original') < text.indexOf(line));
+    assert.strictEqual(
+      Reflect.get(result.structuredContent, 'clickDiagnostic'),
+      report,
+    );
+    assert.equal(response.error?.cause, failure);
+    assert.doesNotMatch(JSON.stringify(report), /SECRET|original|inner/);
+  });
+
+  for (const ownership of [undefined, 'all', 'mine'] satisfies Array<
+    'all' | 'mine' | undefined
+  >) {
+    it(`reveals click late facts only on an explicit mine row (${ownership ?? 'default'})`, async () => {
+      const page = createMockMcpPage({id: 7});
+      const context = createMockMcpContext({selectedPage: page});
+      context.getPageOwnership.resolves({
+        state: 'self',
+        ownerSessionId: 'owner',
+        canClose: true,
+      });
+      context.getLateClickDiagnostic.resolves({
+        stage: 'complete',
+        dispatch: 'returned',
+        delivery: 'unknown',
+        late: {state: 'pending', elapsedMs: 10},
+      });
+      context.getLateNavigationDiagnostic.resolves({
+        operation: 'navigate_page',
+        mode: 'reload',
+        outcome: 'uncertain',
+        stage: 'load',
+        reason: 'load-timeout',
+        late: {state: 'pending'},
+      });
+      const response = new McpResponse(createMockServerConfig());
+      await listPages(createMockParsedArguments()).handler(
+        {params: {ownership}},
+        response,
+        context,
+      );
+      const result = await response.handle(context);
+      const row = Reflect.get(result.structuredContent, 'pages')[0];
+      if (ownership === 'mine') {
+        assert.equal(row.clickDiagnostic.late.state, 'pending');
+        assert.equal(row.navigationDiagnostic.late.state, 'pending');
+        assert.equal(response.diagnosticPages.length, 1);
+        assert.equal(response.diagnosticPages[0]?.id, 7);
+        assert.match(
+          getTextContent(result.content[0]),
+          /Click diagnostic for pageId=7 targetId=/,
+        );
+      } else {
+        sinon.assert.notCalled(context.getLateClickDiagnostic);
+        sinon.assert.notCalled(context.getLateNavigationDiagnostic);
+        assert.equal(row.clickDiagnostic, undefined);
+      }
+    });
+  }
+
   it('measures server delivery separately without mutating the first failure snapshot', async () => {
     const clock = sinon.useFakeTimers({toFake: ['performance']});
     try {
