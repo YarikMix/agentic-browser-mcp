@@ -709,8 +709,14 @@ describe('e2e', {concurrency: true}, () => {
     it('returns blocked message when dialog is opened during tool execution', async () => {
       await withClient(async client => {
         const result = await createNewPageAndTriggerDialog(client);
-        assert.ok(result.structuredContent);
-        const diagnostic = result.structuredContent.clickDiagnostic;
+        assert.ok(
+          result.structuredContent &&
+            typeof result.structuredContent === 'object',
+        );
+        const diagnostic = Reflect.get(
+          result.structuredContent,
+          'clickDiagnostic',
+        );
         assert.ok(diagnostic && typeof diagnostic === 'object');
         assert.ok(
           ['attempted', 'returned'].includes(
