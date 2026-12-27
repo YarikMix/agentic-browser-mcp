@@ -66,6 +66,48 @@ describe('ClickDiagnostic', () => {
     });
   });
 
+  it('records a cancelled submit when the form itself is the UID target', async () => {
+    await withMcpContext(async (response, context, args) => {
+      const page = context.getSelectedMcpPage();
+      await page.pptrPage.setContent(html`
+        <form
+          aria-label="Target form"
+          style="width:320px;height:180px"
+          onclick="if (event.target === this) this.requestSubmit(this.querySelector('button'))"
+          onsubmit="event.preventDefault()"
+        >
+          <button>Submit</button>
+        </form>
+      `);
+      page.textSnapshot = await TextSnapshot.create(page);
+      const target = [...page.textSnapshot.idToNode.values()].find(
+        node => node.role === 'form' && node.name === 'Target form',
+      );
+      assert.ok(target);
+      await click(args).handler(
+        {params: {uid: target.id}, page},
+        response,
+        context,
+      );
+      const report = response.clickDiagnostic;
+      assert.ok(report);
+      assert.equal(report.dispatch, 'returned');
+      assert.equal(report.delivery, 'observed');
+      assert.equal(report.form?.associated, true);
+      assert.equal(report.form?.submitObserved, true);
+      assert.equal(report.form?.submitter, 'other');
+      assert.equal(report.form?.defaultPrevented, true);
+      assert.equal(
+        report.events?.find(event => event.type === 'submit')?.target,
+        'form',
+      );
+      assert.equal(
+        report.events?.find(event => event.type === 'click')?.target,
+        'target',
+      );
+    });
+  });
+
   it('records cancellation after bubbling', async () => {
     await withMcpContext(async (response, context, args) => {
       const page = context.getSelectedMcpPage();

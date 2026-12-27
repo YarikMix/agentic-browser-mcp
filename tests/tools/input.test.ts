@@ -7,6 +7,7 @@ import {describe, it} from 'node:test';
 import {setImmediate} from 'node:timers/promises';
 import sinon from 'sinon';
 
+import {ClickObservation} from '../../src/ClickDiagnostic.js';
 import {McpResponse} from '../../src/McpResponse.js';
 import {TextSnapshot} from '../../src/TextSnapshot.js';
 import {
@@ -14,7 +15,7 @@ import {
   TimeoutError,
   type ElementHandle,
 } from '../../src/third_party/browser.js';
-import {zod} from '../../src/third_party/index.js';
+import {loadBrowser, zod} from '../../src/third_party/index.js';
 import {ToolHandler} from '../../src/ToolHandler.js';
 import {
   click,
@@ -668,6 +669,77 @@ describe('input', () => {
           dispatch: 'not-sent',
           delivery: 'unknown',
         });
+      });
+    }
+
+    for (const phase of ['prepare', 'arm']) {
+      it(`keeps delayed diagnostic ${phase} within the original click deadline`, async () => {
+        await loadBrowser();
+        const {page, context, response, args} = createHandlerMocks();
+        const {handle} = createMockElementHandle();
+        const clock = sinon.useFakeTimers({
+          toFake: ['setTimeout', 'clearTimeout', 'performance'],
+        });
+        const observation = new ClickObservation({count: 1});
+        const pending = Promise.withResolvers<void>();
+        const prepare = sinon.stub(observation, 'prepare').resolves();
+        const arm = sinon.stub(observation, 'arm').resolves();
+        if (phase === 'prepare') {
+          prepare.returns(pending.promise);
+        } else {
+          arm.returns(pending.promise);
+        }
+        page.beginClick.returns(observation);
+        page.getElementByUid.resolves(handle);
+        page.pptrPage.getDefaultTimeout.returns(100);
+        const ready = Promise.withResolvers<undefined>();
+        handle.evaluate.returns(ready.promise);
+        let sentAtMs: number | undefined;
+        handle.click.callsFake(async () => {
+          sentAtMs = performance.now();
+        });
+        const failure = sinon.spy();
+        const action = click(args)
+          .handler({params: {uid: 'fixture'}, page}, response, context)
+          .catch(failure);
+        try {
+          await clock.tickAsync(30);
+          ready.resolve(undefined);
+          await clock.tickAsync(69);
+          sinon.assert.notCalled(handle.click);
+          await clock.tickAsync(1);
+          sinon.assert.calledOnceWithExactly(handle.click, {
+            count: 1,
+            button: undefined,
+          });
+          assert.equal(sentAtMs, 100);
+          await action;
+          sinon.assert.notCalled(failure);
+          sinon.assert.notCalled(response.setErrorCode);
+          sinon.assert.calledOnceWithMatch(response.setClickDiagnostic, {
+            dispatch: 'returned',
+            delivery: 'unknown',
+            incomplete: true,
+          });
+          pending.resolve();
+          await clock.tickAsync(0);
+          if (phase === 'prepare') {
+            sinon.assert.notCalled(arm);
+          } else {
+            sinon.assert.calledOnce(arm);
+          }
+          sinon.assert.calledOnce(handle.click);
+          assert.equal(clock.countTimers(), 0);
+        } finally {
+          ready.resolve(undefined);
+          pending.resolve();
+          try {
+            await clock.tickAsync(0);
+            await action;
+          } finally {
+            clock.restore();
+          }
+        }
       });
     }
 

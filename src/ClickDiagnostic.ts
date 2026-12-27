@@ -625,6 +625,7 @@ export class ClickObservation {
     if (this.#closedDom) {
       return;
     }
+    this.#incomplete = true;
     this.#collecting = false;
     this.#closedDom = true;
     this.#cancel.abort();

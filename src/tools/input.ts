@@ -273,6 +273,44 @@ async function selectNativeSelectOption(
   return true;
 }
 
+// Диагностика не продлевает срок подготовки и не отменяет единственный ввод
+async function finishClickObservationPreparation(
+  observation: ClickObservation,
+  preparation: Promise<void>,
+  signal: AbortSignal,
+  deadlineMs?: number,
+): Promise<void> {
+  const remainingMs =
+    deadlineMs === undefined
+      ? undefined
+      : Math.max(0, deadlineMs - performance.now());
+  if (remainingMs === 0) {
+    observation.dispose();
+    return;
+  }
+  let skipped = false;
+  const enrichment = (async () => {
+    await preparation;
+    if (!skipped && !signal.aborted) {
+      await observation.arm(signal);
+    }
+  })();
+  try {
+    if (remainingMs === undefined) {
+      await raceWithSignal(enrichment, signal);
+    } else {
+      await raceWithTimeout(enrichment, {
+        timeoutMs: remainingMs,
+        signal,
+        createError: () => new Error('Click observation preparation timed out'),
+      });
+    }
+  } catch {
+    skipped = true;
+    observation.dispose();
+  }
+}
+
 const clickSchema = {
   uid: zod
     .string()
@@ -394,6 +432,8 @@ export const click: PageToolFactory = definePageTool<typeof clickSchema>(
               );
               try {
                 const timeoutMs = request.page.pptrPage.getDefaultTimeout();
+                const inputDeadlineMs =
+                  timeoutMs === 0 ? undefined : performance.now() + timeoutMs;
                 const preparingObservation = watching.prepare(
                   handle,
                   inputSignal,
@@ -401,18 +441,22 @@ export const click: PageToolFactory = definePageTool<typeof clickSchema>(
                 const ready = waitForClickTarget(handle, inputSignal, facts =>
                   watching.preparation(facts),
                 );
-                if (timeoutMs === 0) {
+                if (inputDeadlineMs === undefined) {
                   await raceWithSignal(ready, inputSignal);
                 } else {
                   await raceWithTimeout(ready, {
-                    timeoutMs,
+                    timeoutMs: Math.max(0, inputDeadlineMs - performance.now()),
                     createError: () => new TimeoutError('Click timed out.'),
                     onTimeout: () => deadline.abort(),
                     signal: inputSignal,
                   });
                 }
-                await preparingObservation;
-                await watching.arm(inputSignal);
+                await finishClickObservationPreparation(
+                  watching,
+                  preparingObservation,
+                  inputSignal,
+                  inputDeadlineMs,
+                );
                 inputSignal.throwIfAborted();
                 pointerPhase = 'sending';
                 watching.dispatch();

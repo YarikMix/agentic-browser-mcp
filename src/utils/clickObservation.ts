@@ -620,7 +620,10 @@ export function installClickObservation(
       defaultPrevented?: true;
     } = {
       order: events.length + 1,
-      target: relation(recipient),
+      target:
+        type === 'submit' && form !== null && recipient === form
+          ? 'form'
+          : relation(recipient),
       elapsedMs: Math.min(
         86400000,
         Math.max(0, Math.floor(performance.now() - startedAt)),
