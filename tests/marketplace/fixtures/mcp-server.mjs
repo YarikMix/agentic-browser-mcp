@@ -292,7 +292,11 @@ if (effective.get('categoryExtensions') === 'false') {
   );
 }
 if (effective.get('categoryExperimentalThirdParty') === 'true') {
-  tools.push(tool('list_third_party'));
+  for (const name of ['list_3p_developer_tools', 'execute_3p_developer_tool']) {
+    if (mode !== `missing-${name}`) {
+      tools.push(tool(name));
+    }
+  }
 }
 if (effective.get('categoryExperimentalWebmcp') === 'true') {
   tools.push(tool('list_webmcp_tools'), tool('execute_webmcp_tool'));
