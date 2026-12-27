@@ -657,9 +657,32 @@ export function createMockPuppeteerTarget(
   return target;
 }
 
+export interface MockClickRequest {
+  id?: string;
+  frameId?: string;
+  loaderId?: string;
+  type?: Protocol.Network.ResourceType;
+  method?: string;
+  url?: string;
+  redirectStatus?: number;
+}
+
+export interface MockClickObservation {
+  page: MockPuppeteerPage;
+  frame: CdpFrame;
+  session: CDPSession;
+  handle: sinon.SinonStubbedInstance<ElementHandle<Element>>;
+  observation: ClickObservation;
+  request(input?: MockClickRequest): void;
+  response(status?: number, id?: string, loaderId?: string): void;
+  finished(id?: string): void;
+  failed(errorText?: string, id?: string): void;
+  navigation(loaderId?: string, url?: string): void;
+}
+
 export async function createMockClickObservation(
   options: {revision?: string} = {revision: 'revision-a'},
-) {
+): Promise<MockClickObservation> {
   const page = createMockPuppeteerPage();
   page.isClosed.returns(false);
   const frame = page.mainFrame();
@@ -693,17 +716,7 @@ export async function createMockClickObservation(
       fromServiceWorker: false,
     };
   }
-  function request(
-    input: {
-      id?: string;
-      frameId?: string;
-      loaderId?: string;
-      type?: Protocol.Network.ResourceType;
-      method?: string;
-      url?: string;
-      redirectStatus?: number;
-    } = {},
-  ) {
+  function request(input: MockClickRequest = {}): void {
     session.emit('Network.requestWillBeSent', {
       requestId: input.id ?? 'request',
       frameId: input.frameId ?? 'main',
@@ -727,7 +740,7 @@ export async function createMockClickObservation(
         : {redirectResponse: responseData(input.redirectStatus)}),
     });
   }
-  function response(status = 503, id = 'request', loaderId = 'old') {
+  function response(status = 503, id = 'request', loaderId = 'old'): void {
     session.emit('Network.responseReceived', {
       requestId: id,
       loaderId,
@@ -738,14 +751,17 @@ export async function createMockClickObservation(
       response: responseData(status),
     });
   }
-  function finished(id = 'request') {
+  function finished(id = 'request'): void {
     session.emit('Network.loadingFinished', {
       requestId: id,
       timestamp: performance.now() / 1000,
       encodedDataLength: 0,
     });
   }
-  function failed(errorText = 'net::ERR_CONNECTION_RESET', id = 'request') {
+  function failed(
+    errorText = 'net::ERR_CONNECTION_RESET',
+    id = 'request',
+  ): void {
     session.emit('Network.loadingFailed', {
       requestId: id,
       timestamp: performance.now() / 1000,
@@ -754,7 +770,10 @@ export async function createMockClickObservation(
       canceled: false,
     });
   }
-  function navigation(loaderId = 'next', url = 'https://example.test/next') {
+  function navigation(
+    loaderId = 'next',
+    url = 'https://example.test/next',
+  ): void {
     session.emit('Page.frameStartedNavigating', {
       frameId: 'main',
       loaderId,
