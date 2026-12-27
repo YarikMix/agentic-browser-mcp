@@ -2176,12 +2176,18 @@ test('names alone allow waits for ordinary text, sign-in prompts and controls wi
           targetId: 'owned-target',
           steps: [{wait: label}],
         });
-        assert.equal(report.status, 'passed', `${operation}: ${role}: ${label}`);
+        assert.equal(
+          report.status,
+          'passed',
+          `${operation}: ${role}: ${label}`,
+        );
         assert.equal(report.lastVerifiedStep, 1);
         assert.equal(report.ui.expectedTextMatched, true);
         assert.equal(f.calls.filter(c => c.name === 'wait_for').length, 1);
         assert.equal(
-          f.calls.some(c => ['fill', 'click', 'take_screenshot'].includes(c.name)),
+          f.calls.some(c =>
+            ['fill', 'click', 'take_screenshot'].includes(c.name),
+          ),
           false,
         );
         secretFree(report);
@@ -2300,7 +2306,9 @@ test('login redirect in wait results stops further input and screenshots', async
   assert.equal(report.status, 'blocked');
   assert.equal(report.reason, 'SNAPSHOT_ORIGIN_UNVERIFIED');
   assert.equal(
-    redirect.calls.some(c => ['fill', 'click', 'take_screenshot'].includes(c.name)),
+    redirect.calls.some(c =>
+      ['fill', 'click', 'take_screenshot'].includes(c.name),
+    ),
     false,
   );
   secretFree(report);
@@ -2334,7 +2342,10 @@ test('sensitivity changes before diagnostic capture prevent screenshots after ti
         ? 'SENSITIVITY_UNVERIFIED'
         : 'SENSITIVE_UI',
     );
-    assert.equal(f.calls.some(c => c.name === 'take_screenshot'), false);
+    assert.equal(
+      f.calls.some(c => c.name === 'take_screenshot'),
+      false,
+    );
     assert.equal(f.calls.at(-1)?.name, 'take_snapshot');
     secretFree(report);
   }
