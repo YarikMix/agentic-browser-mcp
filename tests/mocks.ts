@@ -695,7 +695,10 @@ export async function createMockClickObservation(
   page.frames.returns([frame]);
   const session = frame._client();
   const {handle} = createMockElementHandle();
-  sinon.stub(handle, 'frame').get(() => frame);
+  Object.defineProperty(handle, 'frame', {
+    configurable: true,
+    get: () => frame,
+  });
   const observation = new ClickObservation(
     {count: 1, ownershipRevision: options.revision},
     {page, javascriptEvaluation: false},

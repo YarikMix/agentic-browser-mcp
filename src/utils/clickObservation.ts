@@ -416,7 +416,6 @@ export function installClickObservation(
   let stopped = false;
   let startedAt = 0;
   let dropped = 0;
-  let expiry: ReturnType<typeof setTimeout> | undefined;
   const types: ClickEventType[] = [
     'pointerdown',
     'pointerup',
@@ -740,6 +739,10 @@ export function installClickObservation(
     Reflect.deleteProperty(globalThis, bindingName);
     events.length = 0;
   }
+  const expiry = setTimeout(
+    lost,
+    Math.min(60000, Math.max(0, expiresAt - Date.now())),
+  );
   if (
     typeof sink !== 'function' ||
     Date.now() >= expiresAt ||
@@ -755,10 +758,6 @@ export function installClickObservation(
     }
   }
   view?.addEventListener('pagehide', lost, {capture: true, passive: true});
-  expiry = setTimeout(
-    lost,
-    Math.min(60000, Math.max(0, expiresAt - Date.now())),
-  );
   state();
   return {
     arm(): void {

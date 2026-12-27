@@ -184,7 +184,9 @@ export class ClickNetwork {
 
   constructor(source?: Source) {
     this.#source = source;
-    if (!source) return;
+    if (!source) {
+      return;
+    }
     const {session, page} = source;
     this.#effectPartial = !source.mainFrame || !source.singleFrame();
     try {
@@ -208,13 +210,19 @@ export class ClickNetwork {
   }
 
   dispatch(): void {
-    if (this.#startedAt !== undefined || this.#invalid) return;
+    if (this.#startedAt !== undefined || this.#invalid) {
+      return;
+    }
     this.#startedAt = performance.now();
-    if (!this.#source) return;
+    if (!this.#source) {
+      return;
+    }
     this.#expiry = setTimeout(() => this.dispose(), RETENTION_MS);
     this.#expiry.unref();
     this.#newRequestsTimer = setTimeout(() => {
-      if (this.#resultAt !== undefined) this.#stopNewRequests();
+      if (this.#resultAt !== undefined) {
+        this.#stopNewRequests();
+      }
     }, NEW_REQUEST_MS);
     this.#newRequestsTimer.unref();
   }
@@ -283,7 +291,9 @@ export class ClickNetwork {
   #stopNewRequests(): void {
     this.#accepting = false;
     clearTimeout(this.#newRequestsTimer);
-    if (!this.#pending()) this.#detachFacts();
+    if (!this.#pending()) {
+      this.#detachFacts();
+    }
   }
   #stopAtBoundary(): void {
     this.#partial = true;
@@ -292,7 +302,9 @@ export class ClickNetwork {
   }
 
   #ensureCurrentDocument(): boolean {
-    if (this.#source?.current()) return true;
+    if (this.#source?.current()) {
+      return true;
+    }
     this.#documentLost = true;
     this.#effectPartial = true;
     this.#stopAtBoundary();
@@ -308,10 +320,13 @@ export class ClickNetwork {
       this.#invalid ||
       this.#documentLost ||
       !this.#ensureCurrentDocument()
-    )
+    ) {
       return;
+    }
     const source = this.#source;
-    if (!source) return;
+    if (!source) {
+      return;
+    }
     const existing = this.#requests.find(
       request => request.id === event.requestId,
     );
@@ -320,8 +335,9 @@ export class ClickNetwork {
         !existing.active ||
         event.frameId !== source.frameId ||
         event.loaderId !== existing.loaderId
-      )
+      ) {
         return;
+      }
       if (!event.redirectResponse) {
         this.#partial = true;
         this.#changed = true;
@@ -357,14 +373,18 @@ export class ClickNetwork {
       return;
     }
     const type = requestType(event.type);
-    if (!type || !this.#inWindow()) return;
+    if (!type || !this.#inWindow()) {
+      return;
+    }
     if (!event.frameId || !event.loaderId) {
       this.#partial = true;
       this.#dropped = this.#increment(this.#dropped);
       this.#changed = true;
       return;
     }
-    if (event.frameId !== source.frameId) return;
+    if (event.frameId !== source.frameId) {
+      return;
+    }
     if (type === 'document') {
       if (!this.#navigationLoader) {
         this.#partial = true;
@@ -372,9 +392,15 @@ export class ClickNetwork {
         this.#dropped = this.#increment(this.#dropped);
         return;
       }
-      if (event.loaderId !== this.#navigationLoader || this.#navigationRequest)
+      if (
+        event.loaderId !== this.#navigationLoader ||
+        this.#navigationRequest
+      ) {
         return;
-    } else if (event.loaderId !== source.loaderId) return;
+      }
+    } else if (event.loaderId !== source.loaderId) {
+      return;
+    }
     this.#observed = this.#increment(this.#observed);
     this.#changed = true;
     if (this.#requests.length === 16) {
@@ -400,8 +426,9 @@ export class ClickNetwork {
     this.#requests.push(request);
     if (type === 'document') {
       this.#navigationRequest = event.requestId;
-      if (this.#origin(event.request.url) !== 'same-origin')
+      if (this.#origin(event.request.url) !== 'same-origin') {
         this.#stopAtBoundary();
+      }
     }
   };
 
@@ -420,8 +447,9 @@ export class ClickNetwork {
       this.#documentLost ||
       (event.frameId && event.frameId !== this.#source?.frameId) ||
       !this.#ensureCurrentDocument()
-    )
+    ) {
       return;
+    }
     const response = event.response;
     request.facts = {
       ...request.facts,
@@ -454,8 +482,9 @@ export class ClickNetwork {
       this.#invalid ||
       this.#documentLost ||
       !this.#ensureCurrentDocument()
-    )
+    ) {
       return;
+    }
     request.facts = {...request.facts, fromCache: true};
     request.changed = true;
     this.#changed = true;
@@ -467,8 +496,9 @@ export class ClickNetwork {
       this.#invalid ||
       this.#documentLost ||
       !this.#ensureCurrentDocument()
-    )
+    ) {
       return;
+    }
     request.active = false;
     request.facts = {
       ...request.facts,
@@ -487,14 +517,18 @@ export class ClickNetwork {
         case 'aborted':
           request.facts = {...request.facts, errorClass};
       }
-      if (failure.canceled !== undefined)
+      if (failure.canceled !== undefined) {
         request.facts = {...request.facts, canceled: failure.canceled};
-      if (failure.blockedReason)
+      }
+      if (failure.blockedReason) {
         request.facts = {...request.facts, blocked: true};
+      }
     }
     request.changed = true;
     this.#changed = true;
-    if (!this.#accepting && !this.#pending()) this.#detachFacts();
+    if (!this.#accepting && !this.#pending()) {
+      this.#detachFacts();
+    }
   }
   readonly #finished = (event: Protocol.Network.LoadingFinishedEvent): void =>
     this.#terminal(event.requestId);
@@ -510,13 +544,15 @@ export class ClickNetwork {
       event.frameId !== source.frameId ||
       !this.#inWindow() ||
       !this.#ensureCurrentDocument()
-    )
+    ) {
       return;
+    }
     if (
       event.navigationType === 'sameDocument' ||
       event.navigationType === 'historySameDocument'
-    )
+    ) {
       return;
+    }
     if (!event.loaderId || event.loaderId === source.loaderId) {
       this.#effectPartial = true;
       this.#changed = true;
@@ -528,7 +564,9 @@ export class ClickNetwork {
       this.#detach();
       return;
     }
-    if (this.#navigationLoader) return;
+    if (this.#navigationLoader) {
+      return;
+    }
     this.#navigationLoader = event.loaderId;
     this.#effect({
       type: 'navigation-start',
@@ -546,8 +584,9 @@ export class ClickNetwork {
       this.#documentLost ||
       event.frame.id !== source.frameId ||
       event.frame.loaderId === source.loaderId
-    )
+    ) {
       return;
+    }
     if (event.frame.loaderId === this.#navigationLoader) {
       this.#effect({
         type: 'document-changed',
@@ -571,8 +610,9 @@ export class ClickNetwork {
       event.frameId !== source.frameId ||
       !this.#inWindow() ||
       !this.#ensureCurrentDocument()
-    )
+    ) {
       return;
+    }
     this.#effect({
       type: 'same-document',
       elapsedMs: this.#elapsed(),
@@ -586,8 +626,9 @@ export class ClickNetwork {
       !this.#inWindow() ||
       this.#resultAt !== undefined ||
       !this.#ensureCurrentDocument()
-    )
+    ) {
       return false;
+    }
     if (!this.#source.mainFrame || !this.#source.singleFrame()) {
       this.#effectPartial = true;
       this.#changed = true;
@@ -598,7 +639,9 @@ export class ClickNetwork {
   readonly #dialog = (
     event: Protocol.Page.JavascriptDialogOpeningEvent,
   ): void => {
-    if (!this.#pageEffectAvailable()) return;
+    if (!this.#pageEffectAvailable()) {
+      return;
+    }
     switch (event.type) {
       case 'alert':
       case 'confirm':
@@ -612,7 +655,9 @@ export class ClickNetwork {
     }
   };
   readonly #popup = (event: Protocol.Page.WindowOpenEvent): void => {
-    if (!this.#pageEffectAvailable()) return;
+    if (!this.#pageEffectAvailable()) {
+      return;
+    }
     this.#effect({
       type: 'popup',
       elapsedMs: this.#elapsed(),
@@ -629,7 +674,9 @@ export class ClickNetwork {
   #snapshot(late = false): Snapshot {
     const requests: ClickRequest[] = [];
     for (const request of this.#requests) {
-      if (late && !request.changed) continue;
+      if (late && !request.changed) {
+        continue;
+      }
       requests.push(
         Object.freeze({
           ...request.facts,
@@ -662,7 +709,9 @@ export class ClickNetwork {
     });
   }
   finish(retain: boolean): Snapshot {
-    if (this.#initial) return this.#initial;
+    if (this.#initial) {
+      return this.#initial;
+    }
     this.#resultAt = performance.now();
     clearTimeout(this.#expiry);
     if (this.#source && !this.#source.current()) {
@@ -674,7 +723,9 @@ export class ClickNetwork {
     this.#initial = this.#snapshot();
     this.#primaryEffects = this.#effects.length;
     this.#changed = false;
-    for (const request of this.#requests) request.changed = false;
+    for (const request of this.#requests) {
+      request.changed = false;
+    }
     if (
       !retain ||
       this.#startedAt === undefined ||
@@ -686,8 +737,9 @@ export class ClickNetwork {
     } else {
       this.#expiry = setTimeout(() => this.dispose(), RETENTION_MS);
       this.#expiry.unref();
-      if (performance.now() - this.#startedAt >= NEW_REQUEST_MS)
+      if (performance.now() - this.#startedAt >= NEW_REQUEST_MS) {
         this.#stopNewRequests();
+      }
     }
     return this.#initial;
   }
@@ -707,8 +759,9 @@ export class ClickNetwork {
     if (
       this.#startedAt !== undefined &&
       performance.now() - this.#startedAt >= NEW_REQUEST_MS
-    )
+    ) {
       this.#stopNewRequests();
+    }
     const elapsedMs = this.#elapsed();
     const snapshot = this.#snapshot(true);
     let state: ClickLateFacts['state'] = this.#changed ? 'updated' : 'pending';
@@ -717,8 +770,9 @@ export class ClickNetwork {
       !this.#pending() &&
       !this.#partial &&
       !this.#effectPartial
-    )
+    ) {
       state = 'complete';
+    }
     const networkChanged =
       snapshot.network.requests.length > 0 ||
       initial.network.observation !== snapshot.network.observation ||
@@ -736,11 +790,15 @@ export class ClickNetwork {
     });
   }
   #detachFacts(): void {
-    if (this.#factsDetached) return;
+    if (this.#factsDetached) {
+      return;
+    }
     this.#factsDetached = true;
     clearTimeout(this.#newRequestsTimer);
     const source = this.#source;
-    if (!source) return;
+    if (!source) {
+      return;
+    }
     const {session} = source;
     session.off('Network.requestWillBeSent', this.#request);
     session.off('Network.responseReceived', this.#response);
@@ -753,7 +811,9 @@ export class ClickNetwork {
     session.off('Page.windowOpen', this.#popup);
   }
   #detach(): void {
-    if (this.#detached) return;
+    if (this.#detached) {
+      return;
+    }
     this.#detached = true;
     this.#detachFacts();
     this.#source?.session.off('Page.frameNavigated', this.#committed);

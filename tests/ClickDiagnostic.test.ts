@@ -8,7 +8,12 @@ import sinon from 'sinon';
 
 import {ClickObservation} from '../src/ClickDiagnostic.js';
 import {TextSnapshot} from '../src/TextSnapshot.js';
-import {CdpFrame, CDPSessionEvent} from '../src/third_party/browser.js';
+import {
+  CdpFrame,
+  CDPSessionEvent,
+  type HTTPRequest,
+  type Protocol,
+} from '../src/third_party/browser.js';
 import {click} from '../src/tools/input.js';
 import {readClickObservationMessage} from '../src/utils/clickObservation.js';
 import {raceWithTimeout} from '../src/utils/raceWithTimeout.js';
@@ -260,11 +265,14 @@ describe('ClickDiagnostic', () => {
     const f = await createMockClickObservation();
     try {
       f.observation.dispatch();
-      for (let index = 0; index < 15; index++)
+      for (let index = 0; index < 15; index++) {
         f.request({id: `initial-${index}`});
+      }
       const first = f.observation.finish();
       f.request({id: 'last'});
-      for (let index = 0; index < 65540; index++) f.request({id: 'overflow'});
+      for (let index = 0; index < 65540; index++) {
+        f.request({id: 'overflow'});
+      }
       for (let index = 0; index < 12; index++) {
         f.session.emit('Page.navigatedWithinDocument', {
           frameId: 'main',
@@ -486,6 +494,128 @@ describe('ClickDiagnostic', () => {
     });
   });
 
+  it('accepts in-flight binding packets at the renderer stop barrier but rejects packets after stop or loss', async () => {
+    await withMcpContext(async (_response, context) => {
+      const page = context.getSelectedMcpPage();
+      await page.pptrPage.setContent('<button>Target</button>');
+      using target = await page.pptrPage.$('button');
+      assert.ok(target);
+      const frame = target.frame;
+      assert.ok(frame instanceof CdpFrame);
+      const session = frame._client();
+      let binding: Protocol.Runtime.BindingCalledEvent | undefined;
+      const rememberBinding = (
+        event: Protocol.Runtime.BindingCalledEvent,
+      ): void => {
+        if (event.name.startsWith('__agenticClick_')) {
+          binding = event;
+        }
+      };
+      session.on('Runtime.bindingCalled', rememberBinding);
+      const observation = page.beginClick({count: 1});
+      let next: ClickObservation | undefined;
+      const send = sinon.stub(session, 'send').callThrough();
+      try {
+        await observation.prepare(target, new AbortController().signal);
+        await observation.arm(new AbortController().signal);
+        assert.ok(binding);
+        const identity = {
+          name: binding.name,
+          executionContextId: binding.executionContextId,
+        };
+        const delayedPacket = (order: number): void => {
+          session.emit('Runtime.bindingCalled', {
+            ...identity,
+            payload: JSON.stringify({
+              kind: 'event',
+              event: {
+                order,
+                type: 'click',
+                target: 'other',
+                trusted: true,
+                cancelable: true,
+                phase: 'capture',
+                button: 0,
+                count: 1,
+                elapsedMs: 0,
+              },
+            }),
+          });
+          session.emit('Runtime.bindingCalled', {
+            ...identity,
+            payload: JSON.stringify({
+              kind: 'settled',
+              order,
+              phase: 'complete',
+              defaultPrevented: false,
+            }),
+          });
+        };
+        send
+          .withArgs(
+            'Runtime.callFunctionOn',
+            sinon.match.has(
+              'functionDeclaration',
+              'function() { this.stop(); }',
+            ),
+            sinon.match({timeout: 200}),
+          )
+          .callsFake(async (): Promise<{result: {type: 'undefined'}}> => {
+            delayedPacket(1);
+            return {result: {type: 'undefined'}};
+          });
+        observation.dispatch();
+        observation.returned();
+        await observation.stop();
+        const first = observation.finish();
+        assert.equal(first.delivery, 'other-target');
+        assert.ok(first.events);
+        assert.equal(first.events.length, 1);
+        assert.equal(first.events[0]?.phase, 'complete');
+        delayedPacket(2);
+        assert.equal(first.events.length, 1);
+        next = page.beginClick({count: 1});
+        await next.prepare(target, new AbortController().signal);
+        await next.arm(new AbortController().signal);
+        next.dispatch();
+        delayedPacket(1);
+        assert.ok(binding);
+        const nextIdentity = {
+          name: binding.name,
+          executionContextId: binding.executionContextId,
+        };
+        session.emit('Runtime.executionContextsCleared', undefined);
+        session.emit('Runtime.bindingCalled', {
+          ...nextIdentity,
+          payload: JSON.stringify({
+            kind: 'event',
+            event: {
+              order: 1,
+              type: 'click',
+              target: 'target',
+              trusted: true,
+              cancelable: true,
+              phase: 'capture',
+              button: 0,
+              count: 1,
+              elapsedMs: 0,
+            },
+          }),
+        });
+        next.returned();
+        const later = next.finish();
+        assert.equal(later.events?.length, 0);
+        assert.equal(later.delivery, 'unknown');
+        assert.equal(first.events.length, 1);
+      } finally {
+        session.off('Runtime.bindingCalled', rememberBinding);
+        observation.dispose();
+        next?.dispose();
+        send.restore();
+      }
+    });
+  });
+
   it('does not retain a tail without a guarded ownership revision', async () => {
     const f = await createMockClickObservation({});
     try {
@@ -679,16 +809,23 @@ describe('ClickDiagnostic', () => {
     });
   });
 
-  it('observes one interrupted real form navigation without retrying submit', async () => {
+  it('observes one interrupted real form POST without retrying submit', async () => {
     let submissions = 0;
+    let method: string | undefined;
     server.addRoute('/click-interrupted', (request, response) => {
       submissions++;
-      request.socket.destroy();
-      response.destroy();
+      method = request.method;
+      response.writeHead(200, {
+        'Content-Type': 'text/html',
+        'Content-Length': 1024,
+      });
+      response.write('<html><body>Fixture', () => {
+        response.destroy();
+      });
     });
     server.addHtmlRoute(
       '/click-interrupted-source',
-      '<form method="POST" action="/click-interrupted"><button>Send</button></form>',
+      '<form method="POST" action="/click-interrupted" onsubmit="event.preventDefault();fetch(this.action,{method: this.method.toUpperCase()}).catch(() => {})"><button>Send</button></form>',
     );
     await withMcpContext(async (response, context, args) => {
       const page = context.getSelectedMcpPage();
@@ -697,18 +834,55 @@ describe('ClickDiagnostic', () => {
       assert.ok(target);
       sinon.stub(page, 'getElementByUid').resolves(target);
       const send = sinon.spy(target, 'click');
-      await click(args).handler(
-        {params: {uid: 'fixture'}, page},
-        response,
-        context,
-      );
-      assert.equal(response.clickDiagnostic?.dispatch, 'returned');
-      assert.equal(
-        response.clickDiagnostic?.network?.requests[0]?.state,
-        'failed',
-      );
-      assert.equal(submissions, 1);
-      sinon.assert.calledOnce(send);
+      const failed = Promise.withResolvers<void>();
+      const onFailed = (request: HTTPRequest): void => {
+        if (
+          request.url() === server.getRoute('/click-interrupted') &&
+          request.method() === 'POST'
+        ) {
+          failed.resolve();
+        }
+      };
+      page.pptrPage.on('requestfailed', onFailed);
+      const waitForAction = page.waitForEventsAfterAction.bind(page);
+      sinon.stub(page, 'waitForEventsAfterAction').callsFake(async action => {
+        const result = await waitForAction(action);
+        await raceWithTimeout(failed.promise, {
+          timeoutMs: 2000,
+          createError: () =>
+            new Error('Expected the interrupted form POST to fail'),
+        });
+        return result;
+      });
+      try {
+        await click(args).handler(
+          {params: {uid: 'fixture'}, page},
+          response,
+          context,
+        );
+        const report = response.clickDiagnostic;
+        assert.equal(report?.dispatch, 'returned');
+        assert.equal(report?.form?.submitObserved, true);
+        assert.equal(report?.form?.defaultPrevented, true);
+        assert.equal(
+          report?.events?.filter(
+            event =>
+              event.type === 'submit' &&
+              event.trusted &&
+              event.target === 'form',
+          ).length,
+          1,
+        );
+        assert.equal(report?.network?.requests[0]?.state, 'failed');
+        assert.equal(report?.network?.requests[0]?.type, 'fetch');
+        assert.equal(report?.network?.requests[0]?.method, 'POST');
+        assert.equal(report?.network?.requests[0]?.httpStatus, 200);
+        assert.equal(submissions, 1);
+        assert.equal(method, 'POST');
+        sinon.assert.calledOnceWithExactly(send, {count: 1, button: undefined});
+      } finally {
+        page.pptrPage.off('requestfailed', onFailed);
+      }
     });
   });
 
@@ -1219,19 +1393,26 @@ describe('ClickDiagnostic', () => {
   it('keeps the observed recipient when the center hit changes before input', async () => {
     await withMcpContext(async (response, context, args) => {
       const page = context.getSelectedMcpPage();
-      await page.pptrPage.setContent('<button>Target</button>');
+      await page.pptrPage.setContent(
+        '<button style="position:fixed;left:200px;top:200px">Target</button>',
+      );
       using target = await page.pptrPage.$('button');
       assert.ok(target);
-      sinon.stub(page, 'getElementByUid').resolves(target);
-      const nativeClick = target.click.bind(target);
-      const send = sinon.stub(target, 'click').callsFake(async options => {
-        await page.pptrPage.evaluate(() => {
-          const cover = document.createElement('aside');
-          cover.style.cssText = 'position:fixed;inset:0;z-index:10';
-          document.body.append(cover);
-        });
-        await nativeClick(options);
+      await page.pptrPage.evaluate(() => {
+        document.addEventListener(
+          'pointermove',
+          event => {
+            if (event.isTrusted) {
+              const cover = document.createElement('aside');
+              cover.style.cssText = 'position:fixed;inset:0;z-index:10';
+              document.body.append(cover);
+            }
+          },
+          {once: true},
+        );
       });
+      sinon.stub(page, 'getElementByUid').resolves(target);
+      const send = sinon.spy(target, 'click');
       await click(args).handler(
         {params: {uid: 'fixture'}, page},
         response,
@@ -1239,6 +1420,12 @@ describe('ClickDiagnostic', () => {
       );
       assert.equal(response.clickDiagnostic?.target?.hit, 'target');
       assert.equal(response.clickDiagnostic?.delivery, 'other-target');
+      assert.ok(
+        response.clickDiagnostic?.events?.some(
+          event =>
+            event.type === 'click' && event.trusted && event.target === 'other',
+        ),
+      );
       sinon.assert.calledOnce(send);
     });
   });

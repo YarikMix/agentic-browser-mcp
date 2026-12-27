@@ -155,7 +155,9 @@ export class ClickObservation {
     handle: ElementHandle<Element>,
     signal: AbortSignal,
   ): Promise<void> {
-    if (this.#disposed) return;
+    if (this.#disposed) {
+      return;
+    }
     try {
       const page = this.environment?.page;
       const frame = handle.frame;
@@ -505,7 +507,6 @@ export class ClickObservation {
     if (this.#closedDom) {
       return;
     }
-    this.#collecting = false;
     const source = this.#source;
     try {
       if (source?.observerObjectId && this.#current() && !signal?.aborted) {
@@ -538,6 +539,7 @@ export class ClickObservation {
       if (signal?.aborted) {
         this.#network.dispose();
       }
+      this.#collecting = false;
       this.#closedDom = true;
       this.#detach();
       this.#cleanup();
@@ -671,13 +673,17 @@ export class ClickObservation {
           : {}),
       });
     }
-    if (this.#dispatch === 'not-sent') this.#network.dispose();
+    if (this.#dispatch === 'not-sent') {
+      this.#network.dispose();
+    }
     this.disposeDom();
     return this.#report;
   }
 
   readLate(revision: string): ClickDiagnostic | undefined {
-    if (!this.#report) return undefined;
+    if (!this.#report) {
+      return undefined;
+    }
     if (
       this.#report.dispatch === 'not-sent' ||
       !this.options.ownershipRevision ||

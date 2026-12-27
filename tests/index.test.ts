@@ -706,10 +706,34 @@ describe('e2e', {concurrency: true}, () => {
       return result;
     }
 
-    it('returns blocked message when dialog is opened during tool execution', async t => {
+    it('returns blocked message when dialog is opened during tool execution', async () => {
       await withClient(async client => {
         const result = await createNewPageAndTriggerDialog(client);
-        t.assert.snapshot(JSON.stringify(result));
+        assert.ok(result.structuredContent);
+        const diagnostic = result.structuredContent.clickDiagnostic;
+        assert.ok(diagnostic && typeof diagnostic === 'object');
+        assert.ok(
+          ['attempted', 'returned'].includes(
+            Reflect.get(diagnostic, 'dispatch'),
+          ),
+        );
+        assert.equal(Reflect.get(diagnostic, 'button'), 'left');
+        assert.equal(Reflect.get(diagnostic, 'count'), 1);
+        const lines = getFirstText(result).split('\n');
+        assert.ok(
+          [
+            'Native click input returned',
+            'Native click input was attempted; a dialog interrupted the action',
+          ].includes(lines[0]),
+        );
+        assert.deepEqual(lines.slice(1, 4), [
+          '# Open dialog',
+          'alert: test dialog.',
+          'Call handle_dialog to handle it before continuing.',
+        ]);
+        assert.deepEqual(lines.slice(4), [
+          JSON.stringify({clickDiagnostic: diagnostic}),
+        ]);
       });
     });
 

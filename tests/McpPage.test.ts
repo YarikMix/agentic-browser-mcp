@@ -764,16 +764,25 @@ describe('McpPage', () => {
           observation.returned();
           observation.finish();
           assert.ok(page.readClickDiagnostic('revision-a')?.late);
-          if (replacement === 'document') f.frame._loaderId = 'new';
-          if (replacement === 'frame') f.frame._id = 'replacement';
+          if (replacement === 'document') {
+            f.frame._loaderId = 'new';
+          }
+          if (replacement === 'frame') {
+            f.frame._id = 'replacement';
+          }
           if (replacement === 'session') {
             const session = createMockBrowserCDPSession();
             sinon.replace(f.frame, '_client', () => session);
           }
-          if (replacement === 'input') page.beginClick({count: 1});
-          if (replacement === 'navigation')
+          if (replacement === 'input') {
+            page.beginClick({count: 1});
+          }
+          if (replacement === 'navigation') {
             page.beginNavigation({operation: 'navigate_page', mode: 'reload'});
-          if (replacement === 'dispose') page.dispose();
+          }
+          if (replacement === 'dispose') {
+            page.dispose();
+          }
           assert.equal(
             page.readClickDiagnostic(
               replacement === 'revision' ? 'changed' : 'revision-a',
