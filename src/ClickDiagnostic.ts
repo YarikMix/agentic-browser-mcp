@@ -115,11 +115,33 @@ export class ClickObservation {
   #network = new ClickNetwork();
   #networkPrepared = false;
   #disposed = false;
+  #deliverySignal?: AbortSignal;
 
   constructor(
     readonly options: ClickOptions,
     readonly environment?: {page: Page; javascriptEvaluation: boolean},
   ) {}
+
+  bindCancellation(signal?: AbortSignal): void {
+    this.completeDelivery();
+    if (this.#disposed) {
+      return;
+    }
+    this.#deliverySignal = signal;
+    signal?.addEventListener('abort', this.#onCanceled, {once: true});
+    if (signal?.aborted) {
+      this.dispose();
+    }
+  }
+
+  completeDelivery(): void {
+    this.#deliverySignal?.removeEventListener('abort', this.#onCanceled);
+    this.#deliverySignal = undefined;
+  }
+
+  readonly #onCanceled = (): void => {
+    this.dispose();
+  };
 
   preparing(): void {
     this.#stage = 'preparation';
@@ -715,6 +737,7 @@ export class ClickObservation {
   }
 
   dispose(): void {
+    this.completeDelivery();
     this.#disposed = true;
     this.#network.dispose();
     this.disposeDom();

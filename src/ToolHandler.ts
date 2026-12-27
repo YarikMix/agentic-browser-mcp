@@ -846,6 +846,7 @@ export class ToolHandler {
         rawArgs,
       );
     } finally {
+      response?.completeClickDelivery(signal.aborted);
       void ClearcutLogger.get()?.logToolInvocation({
         toolName: tool.name,
         params: isCookieTool(tool) ? {} : rawArgs,

@@ -397,6 +397,7 @@ export const click: PageToolFactory = definePageTool<typeof clickSchema>(
       let observation: ClickObservation | undefined;
       if (!shouldSelectNativeOption) {
         observation = request.page.beginClick(clickOptions);
+        response.setClickObservation(observation, request.signal);
       }
       try {
         using handle = await getInputHandle(
@@ -426,6 +427,7 @@ export const click: PageToolFactory = definePageTool<typeof clickSchema>(
                 clickOptions.ownershipRevision =
                   await context.getNavigationOwnershipRevision(request.page.id);
                 observation = request.page.beginClick(clickOptions);
+                response.setClickObservation(observation, request.signal);
               }
               const watching = observation;
               watching.preparing();

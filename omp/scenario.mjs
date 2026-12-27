@@ -1254,6 +1254,7 @@ export function selectClickDiagnostic(value, {allowLate = false} = {}) {
       for (const request of network.requests) {
         if (
           request.order <= previousOrder ||
+          (network.observed !== undefined && request.order > network.observed) ||
           request.elapsedMs < previousTime ||
           (request.state === 'pending'
             ? request.completedMs !== undefined

@@ -301,6 +301,10 @@ export class ElementLookupError extends Error {
 
 export interface Response {
   setClickDiagnostic(value: ClickDiagnostic): void;
+  setClickObservation(
+    observation: ClickObservation,
+    signal?: AbortSignal,
+  ): void;
   setNavigationDiagnostic(value: NavigationDiagnostic | undefined): void;
   setIncludeLateNavigationDiagnostics(): void;
   setIncludeLateClickDiagnostics(): void;

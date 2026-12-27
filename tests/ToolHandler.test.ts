@@ -77,6 +77,7 @@ import {TaskRunner, type TaskQueue} from '../src/utils/TaskRunner.js';
 
 import {
   createMockMcpContext,
+  createMockClickObservation,
   createMockParsedArguments,
   createMockPuppeteerBrowser,
   createMockPuppeteerConnection,
@@ -99,6 +100,92 @@ import {
 } from './utils.js';
 
 describe('ToolHandler', () => {
+  for (const phase of ['devtools', 'response']) {
+    for (const canceled of [false, true]) {
+      it(`keeps cancellation bound to the exact click until ${phase} delivery (canceled=${canceled})`, async () => {
+        const clock = sinon.useFakeTimers({
+          toFake: ['setTimeout', 'clearTimeout', 'performance'],
+        });
+        const f = await createMockClickObservation();
+        const args = createMockParsedArguments();
+        const page = createMockMcpPage({id: 7, pptrPage: f.page});
+        const context = createMockMcpContext({selectedPage: page});
+        context.ensureBrowser.resolves(createMockPuppeteerBrowser());
+        context.getPageById.returns(page);
+        context.getNavigationOwnershipRevision.resolves('revision-a');
+        page.getElementByUid.resolves(f.handle);
+        page.beginClick.returns(f.observation);
+        f.handle.click.callsFake(async () => {
+          f.request();
+        });
+        const entered = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        if (phase === 'devtools') {
+          context.getDevToolsData.callsFake(async () => {
+            entered.resolve();
+            await release.promise;
+            return undefined;
+          });
+        } else {
+          const handle = McpResponse.prototype.handle;
+          sinon.stub(McpResponse.prototype, 'handle').callsFake(async function (
+            this: McpResponse,
+            context,
+          ) {
+            entered.resolve();
+            await release.promise;
+            return await handle.call(this, context);
+          });
+        }
+        const controller = new AbortController();
+        const handler = new ToolHandler(
+          click(args),
+          createMockServerConfig(args),
+          async () => context,
+          () => {},
+        );
+        const pending = handler.handle(
+          {pageId: 7, uid: 'fixture'},
+          {signal: controller.signal},
+        );
+        try {
+          await entered.promise;
+          assert.equal(f.observation.finish().dispatch, 'returned');
+          assert.ok(f.observation.readLate('revision-a'));
+          if (canceled) {
+            controller.abort();
+            await assert.rejects(pending, {name: 'AbortError'});
+            assert.equal(f.observation.readLate('revision-a'), undefined);
+            assert.equal(f.session.listenerCount('Network.loadingFinished'), 0);
+            assert.equal(clock.countTimers(), 0);
+          }
+          release.resolve();
+          await settle();
+          if (!canceled) {
+            await pending;
+            controller.abort();
+            f.response();
+            f.finished();
+            assert.equal(
+              f.observation.readLate('revision-a')?.late?.network?.requests[0]
+                ?.httpStatus,
+              503,
+            );
+          }
+          assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
+          sinon.assert.calledOnceWithExactly(f.handle.click, {
+            count: 1,
+            button: undefined,
+          });
+        } finally {
+          release.resolve();
+          f.observation.dispose();
+          clock.restore();
+        }
+      });
+    }
+  }
+
   for (const structured of [false, true]) {
     it(`keeps click and navigation late evidence on the same mine row (structured=${structured})`, async () => {
       const args = createMockParsedArguments({

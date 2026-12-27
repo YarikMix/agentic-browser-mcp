@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import type {ClickDiagnostic} from './ClickDiagnostic.js';
+import type {ClickDiagnostic, ClickObservation} from './ClickDiagnostic.js';
 import {UncaughtError} from './collectors/PageCollector.js';
 import type {ReadonlyServerConfig} from './config/ServerConfig.js';
 import {
@@ -124,6 +124,7 @@ interface PageDiagnostics {
 export class McpResponse implements Response {
   #includePages = false;
   #clickDiagnostic?: ClickDiagnostic;
+  #clickObservation?: ClickObservation;
   #includeLateNavigationDiagnostics = false;
   #includeLateClickDiagnostics = false;
   #navigationDiagnostic?: NavigationDiagnostic;
@@ -222,6 +223,24 @@ export class McpResponse implements Response {
 
   setClickDiagnostic(value: ClickDiagnostic): void {
     this.#clickDiagnostic = value;
+  }
+
+  setClickObservation(
+    observation: ClickObservation,
+    signal?: AbortSignal,
+  ): void {
+    this.completeClickDelivery(true);
+    this.#clickObservation = observation;
+    observation.bindCancellation(signal);
+  }
+
+  completeClickDelivery(discard: boolean): void {
+    if (discard) {
+      this.#clickObservation?.dispose();
+    } else {
+      this.#clickObservation?.completeDelivery();
+    }
+    this.#clickObservation = undefined;
   }
 
   get navigationDiagnostic(): NavigationDiagnostic | undefined {

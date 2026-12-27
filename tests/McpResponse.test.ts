@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 import assert from 'node:assert';
+import {getEventListeners} from 'node:events';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {after, describe, it} from 'node:test';
@@ -40,6 +41,7 @@ import {parseByteSizeRange} from '../src/utils/bytes.js';
 
 import {
   createHandlerMocks,
+  createMockClickObservation,
   createMockConsoleMessage,
   createMockHeapSnapshotAggregate,
   createMockCDPSession,
@@ -102,6 +104,58 @@ after(() => {
 });
 
 describe('McpResponse', () => {
+  it('cancels only the exact observation and detaches cancellation on terminal cleanup', async () => {
+    const first = await createMockClickObservation();
+    const next = await createMockClickObservation();
+    const controller = new AbortController();
+    const response = new McpResponse(createMockServerConfig());
+    try {
+      first.observation.dispatch();
+      first.request();
+      first.observation.finish();
+      response.setClickObservation(first.observation, controller.signal);
+      next.observation.dispatch();
+      next.request();
+      next.observation.finish();
+      controller.abort();
+      assert.equal(first.observation.readLate('revision-a'), undefined);
+      assert.ok(next.observation.readLate('revision-a'));
+      response.completeClickDelivery(true);
+      assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
+      assert.ok(next.observation.readLate('revision-a'));
+      const delivered = new McpResponse(createMockServerConfig());
+      const laterController = new AbortController();
+      delivered.setClickObservation(next.observation, laterController.signal);
+      delivered.completeClickDelivery(false);
+      assert.equal(
+        getEventListeners(laterController.signal, 'abort').length,
+        0,
+      );
+      laterController.abort();
+      next.response();
+      next.finished();
+      assert.equal(
+        next.observation.readLate('revision-a')?.late?.network?.requests[0]
+          ?.httpStatus,
+        503,
+      );
+      const terminalController = new AbortController();
+      delivered.setClickObservation(
+        next.observation,
+        terminalController.signal,
+      );
+      next.observation.dispose();
+      assert.equal(
+        getEventListeners(terminalController.signal, 'abort').length,
+        0,
+      );
+      delivered.completeClickDelivery(true);
+    } finally {
+      first.observation.dispose();
+      next.observation.dispose();
+    }
+  });
+
   it('keeps one click JSON after the original error without changing its cause', async () => {
     const observation = new ClickObservation({count: 1});
     observation.dispatch();

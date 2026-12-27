@@ -999,7 +999,7 @@ export class BrowserSessionPool {
       let dispatch = 'not-sent';
       const code = ownData(original, 'errorCode');
       if (!tabCurrent || reconnected) {
-        stage = 'connection';
+        stage = 'unknown';
         dispatch = 'unknown';
       } else if (code === 'BROWSER_CALL_UNCERTAIN') {
         stage = 'response';
@@ -1065,10 +1065,29 @@ export class BrowserSessionPool {
       };
     }
     const structuredCopy = navigationDataCopy(original);
-    const pages = ownData(original, 'pages');
+    const collections = ['pages', 'extensionPages'];
+    const idCounts = new Map();
+    const targetCounts = new Map();
+    for (const collection of collections) {
+      const rows = ownData(original, collection);
+      if (!Array.isArray(rows)) {
+        continue;
+      }
+      for (let index = 0; index < rows.length; index++) {
+        const row = ownData(rows, String(index));
+        const id = ownData(row, 'id');
+        const target = ownData(row, 'targetId');
+        idCounts.set(id, (idCounts.get(id) ?? 0) + 1);
+        targetCounts.set(target, (targetCounts.get(target) ?? 0) + 1);
+      }
+    }
     const lateLines = [];
-    if (Array.isArray(pages)) {
-      structuredCopy.pages = [];
+    for (const collection of collections) {
+      const pages = ownData(original, collection);
+      if (!Array.isArray(pages)) {
+        continue;
+      }
+      structuredCopy[collection] = [];
       for (let index = 0; index < pages.length; index++) {
         const row = ownData(pages, String(index));
         const copy = navigationDataCopy(row);
@@ -1115,27 +1134,17 @@ export class BrowserSessionPool {
               `Click diagnostic for pageId=${id} targetId=${targetId}\n` +
               JSON.stringify({clickDiagnostic: click}),
           });
-          let matches = 0;
-          for (
-            let candidateIndex = 0;
-            candidateIndex < pages.length;
-            candidateIndex++
-          ) {
-            const candidateRow = ownData(pages, String(candidateIndex));
-            if (
-              ownData(candidateRow, 'id') === id ||
-              ownData(candidateRow, 'targetId') === targetId
-            ) {
-              matches++;
-            }
-          }
           if (
             current &&
             callContext.explicitMine &&
             result.isError !== true &&
             result.details?.isError !== true &&
-            (minimal || mine) &&
-            matches === 1
+            (minimal ||
+              (object(row) &&
+                Object.getPrototypeOf(row) === Object.prototype &&
+                mine)) &&
+            idCounts.get(id) === 1 &&
+            targetCounts.get(targetId) === 1
           ) {
             copy.clickDiagnostic = click;
             lateLines.push(
@@ -1191,7 +1200,7 @@ export class BrowserSessionPool {
             );
           }
         }
-        structuredCopy.pages.push(copy);
+        structuredCopy[collection].push(copy);
       }
     }
     const rawContent = ownData(result.details, 'rawContent');

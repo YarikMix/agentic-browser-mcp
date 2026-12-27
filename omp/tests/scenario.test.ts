@@ -742,6 +742,32 @@ test('click redirects cannot follow response or completion beyond integer roundi
   }
 });
 
+test('click observed covers request ordinals in primary and sparse changed-only late', () => {
+  const request = {
+    order: 16,
+    type: 'fetch',
+    method: 'POST',
+    state: 'pending',
+    elapsedMs: 1,
+  };
+  for (const observed of [1, 16]) {
+    const network = {...clickEvidence.network, observed, requests: [request]};
+    const primary = {...clickEvidence, network};
+    assert.deepEqual(
+      selectClickDiagnostic(primary),
+      observed === 16 ? primary : undefined,
+    );
+    const late = {
+      ...clickEvidence,
+      late: {state: 'updated', elapsedMs: 2, network},
+    };
+    assert.deepEqual(
+      selectClickDiagnostic(late, {allowLate: true}),
+      observed === 16 ? late : undefined,
+    );
+  }
+});
+
 test('click late new requests accept 4999 and reject 5000 with coherent clocks and counters', () => {
   for (const elapsedMs of [4999, 5000]) {
     const report = {
