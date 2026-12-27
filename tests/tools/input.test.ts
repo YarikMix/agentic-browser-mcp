@@ -672,6 +672,25 @@ describe('input', () => {
       });
     }
 
+    it('does not let an unavailable ownership revision suppress native input', async () => {
+      const {page, context, response, args} = createHandlerMocks();
+      const {handle} = createMockElementHandle();
+      context.getNavigationOwnershipRevision.resolves(undefined);
+      page.getElementByUid.resolves(handle);
+      await click(args).handler(
+        {params: {uid: 'fixture'}, page},
+        response,
+        context,
+      );
+      sinon.assert.calledOnceWithExactly(handle.click, {
+        count: 1,
+        button: undefined,
+      });
+      sinon.assert.calledOnceWithMatch(response.setClickDiagnostic, {
+        dispatch: 'returned',
+      });
+    });
+
     for (const phase of ['prepare', 'arm']) {
       it(`keeps delayed diagnostic ${phase} within the original click deadline`, async () => {
         await loadBrowser();

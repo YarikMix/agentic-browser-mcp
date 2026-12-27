@@ -45,6 +45,7 @@ import {
 import {listNetworkRequests} from '../src/tools/network.js';
 import {
   managePageOwnership,
+  listPages,
   navigatePage,
   newPage,
   openTabPair,
@@ -98,6 +99,49 @@ import {
 } from './utils.js';
 
 describe('ToolHandler', () => {
+  for (const structured of [false, true]) {
+    it(`keeps click and navigation late evidence on the same mine row (structured=${structured})`, async () => {
+      const args = createMockParsedArguments({
+        experimentalStructuredContent: structured,
+      });
+      const page = createMockMcpPage({id: 7});
+      const context = createMockMcpContext({selectedPage: page});
+      context.ensureBrowser.resolves(createMockPuppeteerBrowser());
+      context.getPageOwnership.resolves({
+        state: 'self',
+        ownerSessionId: 'owner',
+        canClose: true,
+      });
+      context.getLateClickDiagnostic.resolves({
+        stage: 'complete',
+        dispatch: 'returned',
+        delivery: 'unknown',
+        late: {state: 'pending', elapsedMs: 10},
+      });
+      context.getLateNavigationDiagnostic.resolves({
+        operation: 'navigate_page',
+        mode: 'reload',
+        outcome: 'uncertain',
+        stage: 'load',
+        reason: 'load-timeout',
+        late: {state: 'pending'},
+      });
+      const result = await new ToolHandler(
+        listPages(args),
+        createMockServerConfig(args),
+        async () => context,
+        () => {},
+      ).handle({ownership: 'mine'});
+      assert.equal(result.isError, undefined);
+      assert.ok(result.structuredContent);
+      const rows = Reflect.get(result.structuredContent, 'pages');
+      assert.equal(rows.length, 1);
+      assert.equal(rows[0].id, 7);
+      assert.equal(rows[0].clickDiagnostic.late.state, 'pending');
+      assert.equal(rows[0].navigationDiagnostic.late.state, 'pending');
+    });
+  }
+
   for (const structured of [false, true]) {
     for (const fallback of [false, true]) {
       for (const rejected of [false, true]) {

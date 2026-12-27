@@ -5,6 +5,12 @@
 import {randomUUID} from 'node:crypto';
 
 import {
+  ClickNetwork,
+  type ClickNetworkFacts,
+  type ClickEffects,
+  type ClickLateFacts,
+} from './ClickNetwork.js';
+import {
   CdpFrame,
   CDPSessionEvent,
   type BrowserCDPSession,
@@ -47,6 +53,9 @@ interface ClickFacts {
   readonly elapsedMs?: number;
   readonly incomplete?: true;
   readonly truncated?: true;
+  readonly network?: ClickNetworkFacts;
+  readonly effects?: ClickEffects;
+  readonly late?: ClickLateFacts;
 }
 type ClickDispatchProgress =
   | {readonly stage: 'dispatch'; readonly dispatch: 'attempted'}
@@ -73,6 +82,7 @@ export type ClickDiagnostic = ClickFacts &
 export interface ClickOptions {
   button?: 'left' | 'right';
   count: 1 | 2;
+  ownershipRevision?: string;
 }
 interface ClickSource {
   session: BrowserCDPSession;
@@ -102,6 +112,9 @@ export class ClickObservation {
   #messages = 0;
   #expiry?: NodeJS.Timeout;
   #report?: ClickDiagnostic;
+  #network = new ClickNetwork();
+  #networkPrepared = false;
+  #disposed = false;
 
   constructor(
     readonly options: ClickOptions,
@@ -120,15 +133,62 @@ export class ClickObservation {
     handle: ElementHandle<Element>,
     signal: AbortSignal,
   ): Promise<void> {
-    if (!this.environment?.javascriptEvaluation || this.#closedDom) {
-      return;
-    }
+    if (this.#disposed) return;
     try {
+      const page = this.environment?.page;
       const frame = handle.frame;
-      if (
-        !(frame instanceof CdpFrame) ||
-        frame.page() !== this.environment.page
-      ) {
+      if (!page || !(frame instanceof CdpFrame) || frame.page() !== page) {
+        return;
+      }
+      if (!this.#networkPrepared) {
+        this.#networkPrepared = true;
+        const session = frame._client();
+        const frameId = frame._id;
+        const loaderId = frame._loaderId;
+        const mainFrame = page.mainFrame();
+        const mainLoader =
+          mainFrame instanceof CdpFrame ? mainFrame._loaderId : undefined;
+        const mainFrameId =
+          mainFrame instanceof CdpFrame ? mainFrame._id : undefined;
+        const mainSession =
+          mainFrame instanceof CdpFrame ? mainFrame._client() : undefined;
+        let origin = 'null';
+        try {
+          origin = new URL(frame.url()).origin;
+        } catch {
+          // Непрозрачный origin не расширяет границу перехода
+        }
+        this.#network.dispose();
+        this.#network = new ClickNetwork({
+          page,
+          session,
+          loaderId,
+          frameId,
+          origin,
+          mainFrame: mainFrame === frame,
+          current: () => {
+            try {
+              return (
+                !page.isClosed() &&
+                !frame.detached &&
+                frame.page() === page &&
+                frame._id === frameId &&
+                frame._loaderId === loaderId &&
+                frame._client() === session &&
+                page.mainFrame() === mainFrame &&
+                (!(mainFrame instanceof CdpFrame) ||
+                  (mainFrame._id === mainFrameId &&
+                    mainFrame._loaderId === mainLoader &&
+                    mainFrame._client() === mainSession))
+              );
+            } catch {
+              return false;
+            }
+          },
+          singleFrame: () => page.frames().length === 1,
+        });
+      }
+      if (!this.environment?.javascriptEvaluation || this.#closedDom) {
         return;
       }
       const world = frame.isolatedRealm();
@@ -163,7 +223,7 @@ export class ClickObservation {
       });
     } catch {
       this.#incomplete = true;
-      this.dispose();
+      this.disposeDom();
     }
   }
 
@@ -271,6 +331,7 @@ export class ClickObservation {
     if (!this.#report) {
       this.#dispatch = 'attempted';
       this.#stage = 'dispatch';
+      this.#network.dispatch();
     }
   }
 
@@ -289,7 +350,7 @@ export class ClickObservation {
 
   readonly #onLost = (): void => {
     this.#incomplete = true;
-    this.dispose();
+    this.disposeDom();
   };
 
   readonly #onDestroyed = (
@@ -312,7 +373,7 @@ export class ClickObservation {
     if (this.#messages === 256) {
       this.#incomplete = true;
       this.#truncated = true;
-      this.dispose();
+      this.disposeDom();
       return;
     }
     this.#messages++;
@@ -416,6 +477,7 @@ export class ClickObservation {
   };
 
   async stop(signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) this.#network.dispose();
     if (this.#closedDom) {
       return;
     }
@@ -558,9 +620,20 @@ export class ClickObservation {
           dispatch: 'returned',
         };
       }
+      const network = this.#network.finish(
+        Boolean(this.options.ownershipRevision),
+      );
       this.#report = Object.freeze({
         ...facts,
         ...progress,
+        ...network,
+        ...(network.network.observation !== 'available' ||
+        network.effects.observation !== 'available'
+          ? {incomplete: true}
+          : {}),
+        ...(network.network.truncated || network.effects.truncated
+          ? {truncated: true}
+          : {}),
         delivery: this.#delivery(),
         ...(this.#available
           ? {
@@ -571,8 +644,23 @@ export class ClickObservation {
           : {}),
       });
     }
-    this.dispose();
+    if (this.#dispatch === 'not-sent') this.#network.dispose();
+    this.disposeDom();
     return this.#report;
+  }
+
+  readLate(revision: string): ClickDiagnostic | undefined {
+    if (!this.#report) return undefined;
+    if (
+      this.#report.dispatch === 'not-sent' ||
+      !this.options.ownershipRevision ||
+      this.options.ownershipRevision !== revision
+    ) {
+      this.dispose();
+      return undefined;
+    }
+    const late = this.#network.readLate();
+    return late ? Object.freeze({...this.#report, late}) : undefined;
   }
 
   #detach(): void {
@@ -622,6 +710,12 @@ export class ClickObservation {
   }
 
   dispose(): void {
+    this.#disposed = true;
+    this.#network.dispose();
+    this.disposeDom();
+  }
+
+  disposeDom(): void {
     if (this.#closedDom) {
       return;
     }

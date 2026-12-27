@@ -128,6 +128,56 @@ describe('McpResponse', () => {
     assert.doesNotMatch(JSON.stringify(report), /SECRET|original|inner/);
   });
 
+  for (const ownership of [undefined, 'all', 'mine'] satisfies Array<
+    'all' | 'mine' | undefined
+  >) {
+    it(`reveals click late facts only on an explicit mine row (${ownership ?? 'default'})`, async () => {
+      const page = createMockMcpPage({id: 7});
+      const context = createMockMcpContext({selectedPage: page});
+      context.getPageOwnership.resolves({
+        state: 'self',
+        ownerSessionId: 'owner',
+        canClose: true,
+      });
+      context.getLateClickDiagnostic.resolves({
+        stage: 'complete',
+        dispatch: 'returned',
+        delivery: 'unknown',
+        late: {state: 'pending', elapsedMs: 10},
+      });
+      context.getLateNavigationDiagnostic.resolves({
+        operation: 'navigate_page',
+        mode: 'reload',
+        outcome: 'uncertain',
+        stage: 'load',
+        reason: 'load-timeout',
+        late: {state: 'pending'},
+      });
+      const response = new McpResponse(createMockServerConfig());
+      await listPages(createMockParsedArguments()).handler(
+        {params: {ownership}},
+        response,
+        context,
+      );
+      const result = await response.handle(context);
+      const row = Reflect.get(result.structuredContent, 'pages')[0];
+      if (ownership === 'mine') {
+        assert.equal(row.clickDiagnostic.late.state, 'pending');
+        assert.equal(row.navigationDiagnostic.late.state, 'pending');
+        assert.equal(response.diagnosticPages.length, 1);
+        assert.equal(response.diagnosticPages[0]?.id, 7);
+        assert.match(
+          getTextContent(result.content[0]),
+          /Click diagnostic for pageId=7 targetId=/,
+        );
+      } else {
+        sinon.assert.notCalled(context.getLateClickDiagnostic);
+        sinon.assert.notCalled(context.getLateNavigationDiagnostic);
+        assert.equal(row.clickDiagnostic, undefined);
+      }
+    });
+  }
+
   it('measures server delivery separately without mutating the first failure snapshot', async () => {
     const clock = sinon.useFakeTimers({toFake: ['performance']});
     try {

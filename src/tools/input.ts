@@ -285,7 +285,7 @@ async function finishClickObservationPreparation(
       ? undefined
       : Math.max(0, deadlineMs - performance.now());
   if (remainingMs === 0) {
-    observation.dispose();
+    observation.disposeDom();
     return;
   }
   let skipped = false;
@@ -307,7 +307,7 @@ async function finishClickObservationPreparation(
     }
   } catch {
     skipped = true;
-    observation.dispose();
+    observation.disposeDom();
   }
 }
 
@@ -390,6 +390,9 @@ export const click: PageToolFactory = definePageTool<typeof clickSchema>(
       const clickOptions = {
         button: request.params.button,
         count: request.params.dblClick ? 2 : 1,
+        ownershipRevision: shouldSelectNativeOption
+          ? undefined
+          : await context.getNavigationOwnershipRevision(request.page.id),
       } satisfies ClickOptions;
       let observation: ClickObservation | undefined;
       if (!shouldSelectNativeOption) {
@@ -419,7 +422,11 @@ export const click: PageToolFactory = definePageTool<typeof clickSchema>(
                 return;
               }
 
-              observation ??= request.page.beginClick(clickOptions);
+              if (!observation) {
+                clickOptions.ownershipRevision =
+                  await context.getNavigationOwnershipRevision(request.page.id);
+                observation = request.page.beginClick(clickOptions);
+              }
               const watching = observation;
               watching.preparing();
               pointerPhase = 'preparing';

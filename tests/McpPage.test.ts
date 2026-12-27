@@ -32,7 +32,9 @@ import {formatToolDiagnostic} from '../src/utils/errorHandling.js';
 
 import {
   createMockAuthenticatorId,
+  createMockBrowserCDPSession,
   createMockCDPSession,
+  createMockClickObservation,
   createMockDialog,
   createMockMcpContext,
   createMockMcpResponse,
@@ -733,6 +735,56 @@ describe('McpPage', () => {
       mcpPage.dispose();
       sinon.assert.calledOnce(disposeLast);
     });
+
+    for (const replacement of [
+      'revision',
+      'document',
+      'frame',
+      'session',
+      'input',
+      'navigation',
+      'dispose',
+    ]) {
+      it(`revokes retained click facts on ${replacement}`, async () => {
+        const f = await createMockClickObservation();
+        f.observation.dispose();
+        const page = new McpPage(createMockPuppeteerTarget({page: f.page}), 7, {
+          config: createMockServerConfig({javascriptEvaluation: false}),
+          locatorClass: Locator,
+        });
+        try {
+          await page.init({emulateFocus: false});
+          const observation = page.beginClick({
+            count: 1,
+            ownershipRevision: 'revision-a',
+          });
+          await observation.prepare(f.handle, new AbortController().signal);
+          observation.dispatch();
+          f.request();
+          observation.returned();
+          observation.finish();
+          assert.ok(page.readClickDiagnostic('revision-a')?.late);
+          if (replacement === 'document') f.frame._loaderId = 'new';
+          if (replacement === 'frame') f.frame._id = 'replacement';
+          if (replacement === 'session') {
+            const session = createMockBrowserCDPSession();
+            sinon.replace(f.frame, '_client', () => session);
+          }
+          if (replacement === 'input') page.beginClick({count: 1});
+          if (replacement === 'navigation')
+            page.beginNavigation({operation: 'navigate_page', mode: 'reload'});
+          if (replacement === 'dispose') page.dispose();
+          assert.equal(
+            page.readClickDiagnostic(
+              replacement === 'revision' ? 'changed' : 'revision-a',
+            ),
+            undefined,
+          );
+        } finally {
+          page.dispose();
+        }
+      });
+    }
 
     it('reports the applied navigation timeout including an explicit disabled timeout', async () => {
       const {mcpPage, pptrPage} = await createMcpPage();

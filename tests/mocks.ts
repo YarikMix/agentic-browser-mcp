@@ -362,6 +362,7 @@ export function createMockPuppeteerPage(): MockPuppeteerPage {
   stubEventEmitter(mainFrameStub);
   // SinonStubbedInstance<CdpFrame> is not assignable to Frame due to private fields.
   page.mainFrame.returns(mainFrameStub as unknown as Frame);
+  page.frames.returns([page.mainFrame()]);
 
   // _client() is a private internal Puppeteer API used by ConsoleCollector
   // in the McpPage constructor. Not on the CdpPage prototype, so added
@@ -386,6 +387,8 @@ export function createMockPuppeteerPage(): MockPuppeteerPage {
     cdpSession.off(name, handler);
     return frameSession;
   });
+  frameSession.emit.callsFake((name, event) => cdpListener.emit(name, event));
+  frameSession.listenerCount.callsFake(name => cdpListener.listenerCount(name));
   mainFrameStub._client.returns(frameSession);
   mainFrameStub._id = 'main';
   mainFrameStub._loaderId = 'old';
@@ -654,6 +657,125 @@ export function createMockPuppeteerTarget(
   return target;
 }
 
+export async function createMockClickObservation(
+  options: {revision?: string} = {revision: 'revision-a'},
+) {
+  const page = createMockPuppeteerPage();
+  page.isClosed.returns(false);
+  const frame = page.mainFrame();
+  if (!(frame instanceof CdpFrame)) {
+    throw new Error('Expected a CDP frame');
+  }
+  sinon.replace(frame, 'url', () => 'https://example.test/source');
+  sinon.replaceGetter(frame, 'detached', () => false);
+  page.frames.returns([frame]);
+  const session = frame._client();
+  const {handle} = createMockElementHandle();
+  sinon.stub(handle, 'frame').get(() => frame);
+  const observation = new ClickObservation(
+    {count: 1, ownershipRevision: options.revision},
+    {page, javascriptEvaluation: false},
+  );
+  await observation.prepare(handle, new AbortController().signal);
+  function responseData(status: number): Protocol.Network.Response {
+    return {
+      url: 'https://example.test/private-response',
+      status,
+      statusText: 'PRIVATE',
+      headers: {'x-private': 'PRIVATE'},
+      mimeType: 'text/html',
+      charset: 'utf-8',
+      connectionReused: false,
+      connectionId: 1,
+      encodedDataLength: 0,
+      securityState: 'unknown',
+      fromDiskCache: true,
+      fromServiceWorker: false,
+    };
+  }
+  function request(
+    input: {
+      id?: string;
+      frameId?: string;
+      loaderId?: string;
+      type?: Protocol.Network.ResourceType;
+      method?: string;
+      url?: string;
+      redirectStatus?: number;
+    } = {},
+  ) {
+    session.emit('Network.requestWillBeSent', {
+      requestId: input.id ?? 'request',
+      frameId: input.frameId ?? 'main',
+      loaderId: input.loaderId ?? 'old',
+      type: input.type ?? 'Fetch',
+      documentURL: 'https://example.test/source',
+      request: {
+        url: input.url ?? 'https://api.example.test/private?token=PRIVATE',
+        method: input.method ?? 'POST',
+        headers: {'x-private': 'PRIVATE'},
+        initialPriority: 'High',
+        referrerPolicy: 'no-referrer',
+        postData: 'PRIVATE',
+      },
+      timestamp: performance.now() / 1000,
+      wallTime: 123456,
+      initiator: {type: 'other'},
+      redirectHasExtraInfo: false,
+      ...(input.redirectStatus === undefined
+        ? {}
+        : {redirectResponse: responseData(input.redirectStatus)}),
+    });
+  }
+  function response(status = 503, id = 'request', loaderId = 'old') {
+    session.emit('Network.responseReceived', {
+      requestId: id,
+      loaderId,
+      frameId: 'main',
+      type: 'Fetch',
+      timestamp: performance.now() / 1000,
+      hasExtraInfo: false,
+      response: responseData(status),
+    });
+  }
+  function finished(id = 'request') {
+    session.emit('Network.loadingFinished', {
+      requestId: id,
+      timestamp: performance.now() / 1000,
+      encodedDataLength: 0,
+    });
+  }
+  function failed(errorText = 'net::ERR_CONNECTION_RESET', id = 'request') {
+    session.emit('Network.loadingFailed', {
+      requestId: id,
+      timestamp: performance.now() / 1000,
+      type: 'Fetch',
+      errorText,
+      canceled: false,
+    });
+  }
+  function navigation(loaderId = 'next', url = 'https://example.test/next') {
+    session.emit('Page.frameStartedNavigating', {
+      frameId: 'main',
+      loaderId,
+      url,
+      navigationType: 'differentDocument',
+    });
+  }
+  return {
+    page,
+    frame,
+    session,
+    handle,
+    observation,
+    request,
+    response,
+    finished,
+    failed,
+    navigation,
+  };
+}
+
 export function createMockMcpPage(
   options: {
     id?: number;
@@ -800,6 +922,7 @@ export function createMockMcpContext(
   context.networkOverrideMeasurementState.returns('inactive');
   context.getNavigationOwnershipRevision.resolves('revision-a');
   context.getLateNavigationDiagnostic.resolves(undefined);
+  context.getLateClickDiagnostic.resolves(undefined);
   context.withOwnedPage.callsFake(async (_pageId, action) => await action());
   // Real queues, so handler tests observe the real scheduling.
   const taskRunner = options.taskRunner ?? new TaskRunner();

@@ -303,6 +303,7 @@ export interface Response {
   setClickDiagnostic(value: ClickDiagnostic): void;
   setNavigationDiagnostic(value: NavigationDiagnostic | undefined): void;
   setIncludeLateNavigationDiagnostics(): void;
+  setIncludeLateClickDiagnostics(): void;
   setCreatedPage(page: ContextPage): void;
   setTabPair(value: TabPairReceipt): void;
   setTabSwitch(value: TabSwitchReceipt): void;

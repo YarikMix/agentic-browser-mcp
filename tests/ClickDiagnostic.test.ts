@@ -8,16 +8,753 @@ import sinon from 'sinon';
 
 import {ClickObservation} from '../src/ClickDiagnostic.js';
 import {TextSnapshot} from '../src/TextSnapshot.js';
-import {CdpFrame} from '../src/third_party/browser.js';
+import {CdpFrame, CDPSessionEvent} from '../src/third_party/browser.js';
 import {click} from '../src/tools/input.js';
 import {readClickObservationMessage} from '../src/utils/clickObservation.js';
 
-import {createHandlerMocks, createMockElementHandle} from './mocks.js';
+import {
+  createHandlerMocks,
+  createMockClickObservation,
+  createMockElementHandle,
+} from './mocks.js';
 import {serverHooks} from './server.js';
 import {html, withMcpContext} from './utils.js';
 
 describe('ClickDiagnostic', () => {
   const server = serverHooks();
+
+  it('reports canceled submit and independent fetch', async () => {
+    let submissions = 0;
+    let release: (() => void) | undefined;
+    server.addRoute('/click-api', (_request, response) => {
+      submissions++;
+      release = () => {
+        response.writeHead(503, {'Content-Type': 'text/plain'});
+        response.end('Fixture');
+      };
+    });
+    server.addHtmlRoute(
+      '/click-source',
+      html`
+        <form><button>Send</button></form>
+        <script>
+          document.querySelector('form').addEventListener('submit', event => {
+            event.preventDefault();
+            fetch('/click-api', {method: 'POST'});
+          });
+        </script>
+      `,
+    );
+    await withMcpContext(async (response, context, args) => {
+      const page = context.getSelectedMcpPage();
+      await page.pptrPage.goto(server.getRoute('/click-source'));
+      using target = await page.pptrPage.$('button');
+      assert.ok(target);
+      sinon.stub(page, 'getElementByUid').resolves(target);
+      const send = sinon.spy(target, 'click');
+      await click(args).handler(
+        {params: {uid: 'fixture'}, page},
+        response,
+        context,
+      );
+      const first = response.clickDiagnostic;
+      assert.ok(first);
+      assert.equal(first.form?.defaultPrevented, true);
+      assert.equal(first.network?.requests[0]?.method, 'POST');
+      assert.equal(first.network?.requests[0]?.state, 'pending');
+      assert.ok(release);
+      release();
+      await page.pptrPage.waitForNetworkIdle({idleTime: 20, timeout: 2000});
+      const revision = await context.getNavigationOwnershipRevision(page.id);
+      assert.ok(revision);
+      const later = page.readClickDiagnostic(revision);
+      assert.ok(later?.late?.network);
+      assert.equal(later.late.network.requests[0]?.httpStatus, 503);
+      assert.equal(first.late, undefined);
+      assert.equal(submissions, 1);
+      sinon.assert.calledOnce(send);
+    });
+  });
+
+  it('ignores previous XHR and foreign frame', async () => {
+    const f = await createMockClickObservation();
+    try {
+      f.request({id: 'previous', type: 'XHR'});
+      f.observation.dispatch();
+      f.response(200, 'previous');
+      f.finished('previous');
+      f.request({id: 'foreign', frameId: 'child'});
+      f.request({id: 'stale', loaderId: 'previous'});
+      f.request({id: 'own', type: 'XHR'});
+      const first = f.observation.finish();
+      assert.ok(first.network);
+      assert.equal(first.network.requests.length, 1);
+      assert.equal(first.network.requests[0]?.type, 'xhr');
+      assert.equal(first.network.requests[0]?.state, 'pending');
+      assert.doesNotMatch(
+        JSON.stringify(first),
+        /PRIVATE|example|requestId|loaderId|frameId/,
+      );
+    } finally {
+      f.observation.dispose();
+    }
+  });
+
+  it('keeps original click facts when late network finishes', async () => {
+    const clock = sinon.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'performance'],
+    });
+    const f = await createMockClickObservation();
+    try {
+      f.observation.dispatch();
+      f.request();
+      f.observation.returned();
+      const first = f.observation.finish();
+      const original = JSON.stringify(first);
+      assert.equal(first.network?.requests[0]?.method, 'POST');
+      assert.equal(first.network?.requests[0]?.state, 'pending');
+      clock.tick(12);
+      f.response();
+      clock.tick(8);
+      f.finished();
+      const later = f.observation.readLate('revision-a');
+      assert.equal(later?.late?.network?.requests[0]?.httpStatus, 503);
+      assert.equal(later?.late?.network?.requests[0]?.responseMs, 12);
+      assert.equal(later?.late?.network?.requests[0]?.completedMs, 20);
+      assert.equal(later?.dispatch, 'returned');
+      assert.equal(first.late, undefined);
+      assert.equal(JSON.stringify(first), original);
+      assert.strictEqual(f.observation.finish(), first);
+      assert.equal(Object.isFrozen(first.network?.requests[0]), true);
+      clock.tick(4980);
+      assert.equal(
+        f.observation.readLate('revision-a')?.late?.state,
+        'complete',
+      );
+      assert.equal(f.session.listenerCount('Network.loadingFinished'), 0);
+    } finally {
+      f.observation.dispose();
+      assert.equal(clock.countTimers(), 0);
+      clock.restore();
+    }
+  });
+
+  it('retains independent network evidence when DOM enrichment is disposed', async () => {
+    const f = await createMockClickObservation();
+    try {
+      f.observation.disposeDom();
+      f.observation.dispatch();
+      f.request();
+      f.observation.returned();
+      const first = f.observation.finish();
+      assert.equal(first.dispatch, 'returned');
+      assert.equal(first.delivery, 'unknown');
+      assert.equal(first.events, undefined);
+      assert.equal(first.network?.observation, 'available');
+      assert.equal(first.network?.requests[0]?.method, 'POST');
+    } finally {
+      f.observation.dispose();
+    }
+  });
+
+  it('admits late requests at 4999ms but not 5000ms and never extends retention', async () => {
+    const clock = sinon.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'performance'],
+    });
+    const f = await createMockClickObservation();
+    try {
+      f.observation.dispatch();
+      clock.tick(10);
+      f.observation.finish();
+      clock.tick(4989);
+      f.request({id: 'before'});
+      clock.tick(1);
+      f.request({id: 'boundary'});
+      f.response(200, 'before');
+      f.finished('before');
+      assert.equal(
+        f.observation.readLate('revision-a')?.late?.network?.requests.length,
+        1,
+      );
+      clock.tick(55009);
+      assert.ok(f.observation.readLate('revision-a'));
+      clock.tick(1);
+      assert.equal(f.observation.readLate('revision-a'), undefined);
+      assert.equal(clock.countTimers(), 0);
+    } finally {
+      f.observation.dispose();
+      clock.restore();
+    }
+  });
+
+  for (const loss of [
+    'close',
+    'disconnect',
+    'dispose',
+    'revision',
+    'document',
+  ]) {
+    it(`does not retain evidence after ${loss}`, async () => {
+      const f = await createMockClickObservation();
+      try {
+        f.observation.dispatch();
+        f.request();
+        const first = f.observation.finish();
+        if (loss === 'close') {
+          f.page.emit('close', undefined);
+        } else if (loss === 'disconnect') {
+          f.session.emit(CDPSessionEvent.Disconnected, undefined);
+        } else if (loss === 'dispose') {
+          f.observation.dispose();
+        } else if (loss === 'document') {
+          f.frame._loaderId = 'replacement';
+        }
+        assert.equal(
+          f.observation.readLate(
+            loss === 'revision' ? 'changed' : 'revision-a',
+          ),
+          undefined,
+        );
+        assert.equal(first.network?.requests[0]?.state, 'pending');
+        assert.equal(f.session.listenerCount('Network.loadingFinished'), 0);
+      } finally {
+        f.observation.dispose();
+      }
+    });
+  }
+
+  it('bounds records, transitions, counters and milliseconds across primary and late', async () => {
+    const clock = sinon.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'performance'],
+    });
+    const f = await createMockClickObservation();
+    try {
+      f.observation.dispatch();
+      for (let index = 0; index < 15; index++)
+        f.request({id: `initial-${index}`});
+      const first = f.observation.finish();
+      f.request({id: 'last'});
+      for (let index = 0; index < 65540; index++) f.request({id: 'overflow'});
+      for (let index = 0; index < 12; index++) {
+        f.session.emit('Page.navigatedWithinDocument', {
+          frameId: 'main',
+          url: `https://example.test/source#${index}`,
+          navigationType: 'fragment',
+        });
+      }
+      const late = f.observation.readLate('revision-a')?.late;
+      assert.equal(first.network?.requests.length, 15);
+      assert.equal(late?.network?.requests.length, 1);
+      assert.equal(late?.network?.observed, 65535);
+      assert.equal(late?.network?.dropped, 65535);
+      assert.equal(late?.network?.truncated, true);
+      assert.equal(late?.effects?.events.length, 8);
+      assert.equal(late?.effects?.truncated, true);
+    } finally {
+      f.observation.dispose();
+      clock.restore();
+    }
+  });
+
+  it('clamps long primary timings without inventing a late completion', async () => {
+    const clock = sinon.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'performance'],
+    });
+    const f = await createMockClickObservation();
+    try {
+      f.observation.dispatch();
+      f.request();
+      sinon.stub(performance, 'now').returns(86400001);
+      f.response();
+      f.finished();
+      f.observation.returned();
+      const first = f.observation.finish();
+      assert.equal(first.elapsedMs, 86400000);
+      assert.equal(first.network?.requests[0]?.responseMs, 86400000);
+      assert.equal(first.network?.requests[0]?.completedMs, 86400000);
+      assert.equal(first.network?.truncated, true);
+      assert.notEqual(
+        f.observation.readLate('revision-a')?.late?.state,
+        'complete',
+      );
+    } finally {
+      f.observation.dispose();
+      clock.restore();
+    }
+  });
+
+  it('revokes a completed tail when its exact session disconnects after listener quiescence', async () => {
+    const clock = sinon.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'performance'],
+    });
+    const f = await createMockClickObservation();
+    try {
+      f.observation.dispatch();
+      f.observation.finish();
+      clock.tick(5000);
+      assert.equal(f.session.listenerCount('Network.loadingFinished'), 0);
+      f.session.emit(CDPSessionEvent.Disconnected, undefined);
+      assert.equal(f.observation.readLate('revision-a'), undefined);
+      assert.equal(clock.countTimers(), 0);
+    } finally {
+      f.observation.dispose();
+      clock.restore();
+    }
+  });
+
+  it('preserves a memory-cache event when response disk-cache flags are false', async () => {
+    const f = await createMockClickObservation();
+    try {
+      f.observation.dispatch();
+      f.request();
+      f.session.emit('Network.requestServedFromCache', {requestId: 'request'});
+      f.session.emit('Network.responseReceived', {
+        requestId: 'request',
+        loaderId: 'old',
+        frameId: 'main',
+        type: 'Fetch',
+        timestamp: 1,
+        hasExtraInfo: false,
+        response: {
+          url: 'https://api.example.test/private',
+          status: 200,
+          statusText: 'Fixture',
+          headers: {},
+          mimeType: 'text/plain',
+          charset: 'utf-8',
+          connectionReused: false,
+          connectionId: 1,
+          encodedDataLength: 0,
+          securityState: 'unknown',
+          fromDiskCache: false,
+          fromPrefetchCache: false,
+        },
+      });
+      assert.equal(
+        f.observation.finish().network?.requests[0]?.fromCache,
+        true,
+      );
+    } finally {
+      f.observation.dispose();
+    }
+  });
+
+  it('does not retain a network tail after caller cancellation', async () => {
+    const f = await createMockClickObservation();
+    try {
+      f.observation.dispatch();
+      f.request();
+      await f.observation.stop(AbortSignal.abort());
+      const first = f.observation.finish();
+      assert.equal(first.dispatch, 'attempted');
+      assert.equal(first.network?.requests[0]?.state, 'pending');
+      assert.equal(first.network?.observation, 'partial');
+      assert.equal(f.observation.readLate('revision-a'), undefined);
+    } finally {
+      f.observation.dispose();
+    }
+  });
+
+  it('does not retain a tail without a guarded ownership revision', async () => {
+    const f = await createMockClickObservation({});
+    try {
+      f.observation.dispatch();
+      f.request();
+      assert.equal(f.observation.finish().network?.requests.length, 1);
+      assert.equal(f.observation.readLate('revision-a'), undefined);
+      assert.equal(f.session.listenerCount('Network.loadingFinished'), 0);
+    } finally {
+      f.observation.dispose();
+    }
+  });
+
+  it('records canceled and blocked failures without an invented error class', async () => {
+    const f = await createMockClickObservation();
+    try {
+      f.observation.dispatch();
+      f.request();
+      f.session.emit('Network.loadingFailed', {
+        requestId: 'request',
+        timestamp: 1,
+        type: 'Fetch',
+        errorText: 'PRIVATE',
+        canceled: true,
+        blockedReason: 'csp',
+      });
+      const first = f.observation.finish();
+      assert.equal(first.network?.requests[0]?.state, 'failed');
+      assert.equal(first.network?.requests[0]?.canceled, true);
+      assert.equal(first.network?.requests[0]?.blocked, true);
+      assert.equal(first.network?.requests[0]?.errorClass, undefined);
+    } finally {
+      f.observation.dispose();
+    }
+  });
+
+  it('keeps a primary request window through the existing action wait after 5000ms', async () => {
+    const clock = sinon.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'performance'],
+    });
+    const f = await createMockClickObservation();
+    try {
+      f.observation.dispatch();
+      clock.tick(5001);
+      f.request();
+      assert.equal(f.observation.finish().network?.requests.length, 1);
+      f.request({id: 'too-late'});
+      assert.equal(
+        f.observation.readLate('revision-a')?.late?.network,
+        undefined,
+      );
+    } finally {
+      f.observation.dispose();
+      clock.restore();
+    }
+  });
+
+  for (const child of [false, true]) {
+    it(`reports only attributable dialog and popup facts (child=${child})`, async () => {
+      const f = await createMockClickObservation();
+      try {
+        if (child) f.page.frames.returns([f.frame, f.frame]);
+        f.observation.dispatch();
+        f.session.emit('Page.javascriptDialogOpening', {
+          url: 'https://example.test/source',
+          type: 'alert',
+          message: 'PRIVATE',
+          hasBrowserHandler: true,
+        });
+        f.session.emit('Page.windowOpen', {
+          url: 'https://other.test/PRIVATE',
+          windowName: 'PRIVATE',
+          windowFeatures: [],
+          userGesture: true,
+        });
+        const first = f.observation.finish();
+        assert.equal(
+          first.effects?.observation,
+          child ? 'partial' : 'available',
+        );
+        assert.deepEqual(
+          first.effects?.events.map(event => event.type),
+          child ? [] : ['dialog', 'popup'],
+        );
+        assert.doesNotMatch(
+          JSON.stringify(first),
+          /PRIVATE|other\.test|message|windowName/,
+        );
+      } finally {
+        f.observation.dispose();
+      }
+    });
+  }
+
+  it('shares the eight-transition cap between redirects and document effects', async () => {
+    const f = await createMockClickObservation();
+    try {
+      f.observation.dispatch();
+      f.navigation();
+      f.request({
+        type: 'Document',
+        loaderId: 'next',
+        url: 'https://example.test/next',
+      });
+      for (let index = 0; index < 12; index++) {
+        f.request({
+          type: 'Document',
+          loaderId: 'next',
+          url: 'https://example.test/next',
+          redirectStatus: 302,
+        });
+      }
+      const first = f.observation.finish();
+      assert.equal(first.network?.requests[0]?.redirects?.length, 7);
+      assert.equal(first.effects?.events.length, 1);
+      assert.equal(first.network?.truncated, true);
+    } finally {
+      f.observation.dispose();
+    }
+  });
+
+  it('observes native XHR and beacon from one click on the original document', async () => {
+    let submissions = 0;
+    server.addRoute('/click-signals', (_request, response) => {
+      submissions++;
+      response.end('Fixture');
+    });
+    server.addHtmlRoute(
+      '/click-signals-source',
+      html`
+        <button
+          onclick="const xhr = new XMLHttpRequest(); xhr.open('POST', '/click-signals'); xhr.send(); navigator.sendBeacon('/click-signals', 'fixture')"
+          >Send</button
+        >
+      `,
+    );
+    await withMcpContext(async (response, context, args) => {
+      const page = context.getSelectedMcpPage();
+      await page.pptrPage.goto(server.getRoute('/click-signals-source'));
+      using target = await page.pptrPage.$('button');
+      assert.ok(target);
+      sinon.stub(page, 'getElementByUid').resolves(target);
+      await click(args).handler(
+        {params: {uid: 'fixture'}, page},
+        response,
+        context,
+      );
+      await page.pptrPage.waitForNetworkIdle({idleTime: 20, timeout: 2000});
+      const types = response.clickDiagnostic?.network?.requests.map(
+        request => request.type,
+      );
+      assert.deepEqual(types?.sort(), ['beacon', 'xhr']);
+      assert.equal(submissions, 2);
+    });
+  });
+
+  it('observes a native popup without following the new target', async () => {
+    server.addHtmlRoute('/click-popup', '<p>Fixture popup</p>');
+    server.addHtmlRoute(
+      '/click-popup-source',
+      '<button onclick="window.open(\'/click-popup\')">Open</button>',
+    );
+    await withMcpContext(async (response, context, args) => {
+      const page = context.getSelectedMcpPage();
+      await page.pptrPage.goto(server.getRoute('/click-popup-source'));
+      using target = await page.pptrPage.$('button');
+      assert.ok(target);
+      sinon.stub(page, 'getElementByUid').resolves(target);
+      const send = sinon.spy(target, 'click');
+      await click(args).handler(
+        {params: {uid: 'fixture'}, page},
+        response,
+        context,
+      );
+      assert.ok(
+        response.clickDiagnostic?.effects?.events.some(
+          event => event.type === 'popup' && event.userGesture,
+        ),
+      );
+      assert.equal(
+        response.clickDiagnostic?.network?.requests.some(
+          request => request.type === 'document',
+        ),
+        false,
+      );
+      sinon.assert.calledOnce(send);
+    });
+  });
+
+  it('observes one interrupted real form navigation without retrying submit', async () => {
+    let submissions = 0;
+    server.addRoute('/click-interrupted', (request, response) => {
+      submissions++;
+      request.socket.destroy();
+      response.destroy();
+    });
+    server.addHtmlRoute(
+      '/click-interrupted-source',
+      '<form method="POST" action="/click-interrupted"><button>Send</button></form>',
+    );
+    await withMcpContext(async (response, context, args) => {
+      const page = context.getSelectedMcpPage();
+      await page.pptrPage.goto(server.getRoute('/click-interrupted-source'));
+      using target = await page.pptrPage.$('button');
+      assert.ok(target);
+      sinon.stub(page, 'getElementByUid').resolves(target);
+      const send = sinon.spy(target, 'click');
+      await click(args).handler(
+        {params: {uid: 'fixture'}, page},
+        response,
+        context,
+      );
+      assert.equal(response.clickDiagnostic?.dispatch, 'returned');
+      assert.equal(
+        response.clickDiagnostic?.network?.requests[0]?.state,
+        'failed',
+      );
+      assert.equal(submissions, 1);
+      sinon.assert.calledOnce(send);
+    });
+  });
+
+  for (const type of ['Fetch', 'XHR', 'Ping'] satisfies Array<
+    'Fetch' | 'XHR' | 'Ping'
+  >) {
+    it(`records ${type}, cache and Service Worker without exposing transport data`, async () => {
+      const f = await createMockClickObservation();
+      try {
+        f.observation.dispatch();
+        f.request({type, method: 'PRIVATE'});
+        f.response(200);
+        f.finished();
+        const first = f.observation.finish();
+        assert.equal(
+          first.network?.requests[0]?.type,
+          type === 'Ping' ? 'beacon' : type.toLowerCase(),
+        );
+        assert.equal(first.network?.requests[0]?.method, 'other');
+        assert.equal(first.network?.requests[0]?.state, 'finished');
+        assert.equal(first.network?.requests[0]?.fromCache, true);
+        assert.equal(first.network?.requests[0]?.fromServiceWorker, false);
+        assert.doesNotMatch(
+          JSON.stringify(first),
+          /PRIVATE|api\.example|headers|postData|wallTime|connectionId/,
+        );
+      } finally {
+        f.observation.dispose();
+      }
+    });
+  }
+
+  for (const [errorText, errorClass] of [
+    ['net::ERR_NAME_NOT_RESOLVED', 'dns'],
+    ['net::ERR_PROXY_CONNECTION_FAILED', 'proxy'],
+    ['net::ERR_CERT_INVALID', 'tls'],
+    ['net::ERR_CONNECTION_RESET', 'connection'],
+    ['net::ERR_TIMED_OUT', 'network-timeout'],
+    ['net::ERR_BLOCKED_BY_CLIENT', 'blocked'],
+    ['net::ERR_ABORTED', 'aborted'],
+    ['PRIVATE failure', undefined],
+  ]) {
+    it(`keeps a failed request separate from command success (${errorClass ?? 'unknown'})`, async () => {
+      const f = await createMockClickObservation();
+      try {
+        f.observation.dispatch();
+        f.request();
+        f.failed(errorText);
+        f.observation.returned();
+        const first = f.observation.finish();
+        assert.equal(first.dispatch, 'returned');
+        assert.equal(first.network?.requests[0]?.state, 'failed');
+        assert.equal(first.network?.requests[0]?.errorClass, errorClass);
+        assert.equal(first.network?.requests[0]?.canceled, false);
+        assert.doesNotMatch(JSON.stringify(first), /PRIVATE/);
+      } finally {
+        f.observation.dispose();
+      }
+    });
+  }
+
+  it('records a bound document request and stops at a cross-origin redirect', async () => {
+    const f = await createMockClickObservation();
+    try {
+      f.observation.dispatch();
+      f.navigation();
+      f.request({
+        type: 'Document',
+        loaderId: 'next',
+        url: 'https://example.test/next',
+      });
+      f.request({
+        type: 'Document',
+        loaderId: 'next',
+        url: 'https://other.test/private',
+        redirectStatus: 302,
+      });
+      f.request({id: 'foreign-document', type: 'Fetch', loaderId: 'next'});
+      f.response(200, 'request', 'next');
+      f.finished();
+      const first = f.observation.finish();
+      assert.equal(first.network?.requests.length, 1);
+      assert.equal(first.network?.requests[0]?.type, 'document');
+      assert.equal(first.network?.requests[0]?.redirects?.[0]?.httpStatus, 302);
+      assert.equal(
+        first.network?.requests[0]?.redirects?.[0]?.origin,
+        'other-origin',
+      );
+      assert.equal(first.network?.requests[0]?.state, 'pending');
+      assert.equal(first.network?.observation, 'partial');
+      assert.equal(first.effects?.events[0]?.type, 'navigation-start');
+      assert.notEqual(
+        f.observation.readLate('revision-a')?.late?.state,
+        'complete',
+      );
+    } finally {
+      f.observation.dispose();
+    }
+  });
+
+  it('does not add tracked completions after the source document is replaced', async () => {
+    const f = await createMockClickObservation();
+    try {
+      f.observation.dispatch();
+      f.request();
+      f.frame._loaderId = 'replacement';
+      f.response();
+      f.finished();
+      const first = f.observation.finish();
+      assert.equal(first.network?.requests[0]?.state, 'pending');
+      assert.equal(first.network?.requests[0]?.httpStatus, undefined);
+      assert.equal(first.network?.observation, 'partial');
+      assert.equal(f.observation.readLate('revision-a'), undefined);
+    } finally {
+      f.observation.dispose();
+    }
+  });
+
+  it('keeps unavailable, empty and partial observations distinct', async () => {
+    const missing = new ClickObservation({count: 1});
+    missing.dispatch();
+    assert.equal(missing.finish().network?.observation, 'unavailable');
+    const f = await createMockClickObservation();
+    try {
+      f.observation.dispatch();
+      const first = f.observation.finish();
+      assert.equal(first.network?.observation, 'available');
+      assert.equal(first.network?.observed, 0);
+      f.request({frameId: ''});
+      const later = f.observation.readLate('revision-a');
+      assert.equal(later?.late?.network?.observation, 'partial');
+      assert.equal(later?.late?.network?.dropped, 1);
+      assert.notEqual(later?.late?.state, 'complete');
+    } finally {
+      f.observation.dispose();
+    }
+  });
+
+  for (const background of [false, true]) {
+    it(`submits one real local form to HTTP 503 without retry (background=${background})`, async () => {
+      let submissions = 0;
+      server.addRoute('/click-submit', (_request, response) => {
+        submissions++;
+        response.writeHead(503, {'Content-Type': 'text/html'});
+        response.end('<p>Fixture failure</p>');
+      });
+      server.addHtmlRoute(
+        '/click-form',
+        '<form method="POST" action="/click-submit"><button>Send</button></form>',
+      );
+      await withMcpContext(async (response, context, args) => {
+        const page = background
+          ? await context.newPage({background: true})
+          : context.getSelectedMcpPage();
+        await page.init({emulateFocus: false});
+        await page.pptrPage.goto(server.getRoute('/click-form'));
+        using target = await page.pptrPage.$('button');
+        assert.ok(target);
+        sinon.stub(page, 'getElementByUid').resolves(target);
+        const send = sinon.spy(target, 'click');
+        await click(args).handler(
+          {params: {uid: 'fixture'}, page},
+          response,
+          context,
+        );
+        assert.equal(response.clickDiagnostic?.dispatch, 'returned');
+        assert.equal(
+          response.clickDiagnostic?.network?.requests[0]?.type,
+          'document',
+        );
+        assert.equal(
+          response.clickDiagnostic?.network?.requests[0]?.httpStatus,
+          503,
+        );
+        assert.equal(submissions, 1);
+        assert.equal(response.error, undefined);
+        sinon.assert.calledOnce(send);
+        assert.equal(await context.getLateClickDiagnostic(page.id), undefined);
+      });
+    });
+  }
 
   it('distinguishes pointer delivery from focus and form submission', async () => {
     await withMcpContext(async (response, context, args) => {
@@ -325,6 +1062,13 @@ describe('ClickDiagnostic', () => {
           assert.notEqual(report.dispatch, 'not-sent');
           assert.equal(report.delivery, 'observed');
           assert.equal(report.incomplete, true);
+          assert.ok(
+            report.effects?.events.some(
+              event =>
+                event.type ===
+                (mode === 'dialog' ? 'dialog' : 'navigation-start'),
+            ),
+          );
           assert.equal(
             session.listenerCount('Runtime.bindingCalled'),
             baseline,

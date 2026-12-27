@@ -2,7 +2,11 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import {ClickObservation, type ClickOptions} from './ClickDiagnostic.js';
+import {
+  ClickObservation,
+  type ClickOptions,
+  type ClickDiagnostic,
+} from './ClickDiagnostic.js';
 import {
   ConsoleCollector,
   NetworkCollector,
@@ -953,6 +957,18 @@ export class McpPage implements ContextPage {
     const observation = new ClickObservation(options, environment);
     this.#clickObservation = observation;
     return observation;
+  }
+
+  readClickDiagnostic(revision: string): ClickDiagnostic | undefined {
+    try {
+      if (!this.#disposed && !this.isClosed()) {
+        return this.#clickObservation?.readLate(revision);
+      }
+    } catch {
+      // Закрытие или потеря источника не срывает явное чтение своей строки
+    }
+    this.invalidateClickDiagnostic();
+    return undefined;
   }
 
   invalidateClickDiagnostic(): void {

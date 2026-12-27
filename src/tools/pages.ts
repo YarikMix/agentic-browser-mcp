@@ -48,6 +48,7 @@ export const listPages: ToolFactory = defineTool((args: ParsedArguments) => {
       response.setPagesOwnershipFilter(request.params.ownership ?? 'all');
       if (request.params.ownership === 'mine') {
         response.setIncludeLateNavigationDiagnostics();
+        response.setIncludeLateClickDiagnostics();
       }
       response.setIncludePages(true);
       response.setListThirdPartyDeveloperTools();

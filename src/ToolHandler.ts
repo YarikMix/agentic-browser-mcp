@@ -743,7 +743,7 @@ export class ToolHandler {
         response.diagnostic ||
         response.clickDiagnostic ||
         response.navigationDiagnostic ||
-        response.navigationPages.length
+        response.diagnosticPages.length
       ) {
         result.structuredContent = {
           ...(response.diagnostic
@@ -758,8 +758,8 @@ export class ToolHandler {
           ...(response.navigationDiagnostic
             ? {navigationDiagnostic: response.navigationDiagnostic}
             : {}),
-          ...(response.navigationPages.length
-            ? {pages: response.navigationPages}
+          ...(response.diagnosticPages.length
+            ? {pages: response.diagnosticPages}
             : {}),
           ...(response.errorCode ? {errorCode: response.errorCode} : {}),
           ...(response.createdPage ? {createdPage: response.createdPage} : {}),

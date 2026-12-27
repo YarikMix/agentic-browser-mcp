@@ -450,6 +450,7 @@ describe('McpContext network override lifecycle', () => {
     response.setIncludePages(true);
     response.setPagesOwnershipFilter('mine');
     response.setIncludeLateNavigationDiagnostics();
+    response.setIncludeLateClickDiagnostics();
     sinon.stub(context, 'getTargetInfos').callsFake(async () => {
       browser.emit('targetdestroyed', target);
       assert.throws(() => context.getPageById(page.id), /No page found/);
@@ -461,6 +462,7 @@ describe('McpContext network override lifecycle', () => {
       const pages = Reflect.get(result.structuredContent, 'pages');
       assert.equal(pages[0].id, page.id);
       assert.equal(pages[0].navigationDiagnostic, undefined);
+      assert.equal(pages[0].clickDiagnostic, undefined);
     } finally {
       context.dispose();
     }
@@ -909,6 +911,40 @@ describe('McpContext ownership core', () => {
     });
     const next = await f.context.getNavigationOwnershipRevision(f.page.id);
     assert.notEqual(next, first);
+  });
+
+  it('does not expose click after ownership transfer or disappearing target', async () => {
+    await using f = await fixture();
+    await f.ownership.registerCreated('tab', async () => {});
+    const first = await f.context.getNavigationOwnershipRevision(f.page.id);
+    assert.ok(first);
+    await f.context.getLateClickDiagnostic(f.page.id);
+    sinon.assert.calledOnceWithExactly(f.page.readClickDiagnostic, first);
+    await f.context.managePageOwnership(f.page.id, {
+      action: 'release',
+      confirm: true,
+    });
+    sinon.assert.calledOnce(f.page.invalidateClickDiagnostic);
+    assert.equal(await f.context.getLateClickDiagnostic(f.page.id), undefined);
+    await f.context.managePageOwnership(f.page.id, {
+      action: 'adopt',
+      confirm: true,
+    });
+    const next = await f.context.getNavigationOwnershipRevision(f.page.id);
+    assert.notEqual(next, first);
+    f.page.readClickDiagnostic.resetHistory();
+    f.cdp.send.resolves({targetInfos: []});
+    assert.equal(await f.context.getLateClickDiagnostic(f.page.id), undefined);
+    sinon.assert.notCalled(f.page.readClickDiagnostic);
+  });
+
+  it('omits retained click facts after its browser generation is cleared', async () => {
+    await using f = await fixture();
+    await f.ownership.registerCreated('tab', async () => {});
+    await f.context.onBrowserClosed();
+    assert.equal(await f.context.getLateClickDiagnostic(f.page.id), undefined);
+    sinon.assert.notCalled(f.page.readClickDiagnostic);
+    sinon.assert.calledOnce(f.page.invalidateClickDiagnostic);
   });
 
   it('uses real ownership for overrides on adopted targets and denies unowned targets', async () => {

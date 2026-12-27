@@ -13,6 +13,7 @@ import {isDeepStrictEqual} from 'node:util';
 
 import {isNativeAgentChrome} from './agentChrome/startup.mjs';
 import {readBrowserTargetSnapshot} from './BrowserTargetSnapshot.js';
+import type {ClickDiagnostic} from './ClickDiagnostic.js';
 import type {UncaughtError} from './collectors/PageCollector.js';
 import {ServiceWorkerCollector} from './collectors/ServiceWorkerCollector.js';
 import type {ParsedArguments} from './config/mcp-options.js';
@@ -622,6 +623,7 @@ export class McpContext implements Context, BrowserlessContext {
   };
 
   #onDisconnected = (): void => {
+    for (const page of this.#allMcpPages()) page.invalidateClickDiagnostic();
     this.#tabPairs?.dispose();
     this.#tabPairs = undefined;
     void this.disposeNetworkOverrides().catch(() => {
@@ -1128,6 +1130,43 @@ export class McpContext implements Context, BrowserlessContext {
       return await this.#options.tabOwnership.withOwnedTab(page.targetId, read);
     } catch {
       page.invalidateNavigationDiagnostic();
+      page.invalidateClickDiagnostic();
+      return undefined;
+    }
+  }
+
+  async getLateClickDiagnostic(
+    pageId: number,
+  ): Promise<ClickDiagnostic | undefined> {
+    let page: McpPage | undefined;
+    try {
+      page = this.getPageById(pageId);
+      const browser = this.browser;
+      const currentPage = page;
+      return await this.#options.tabOwnership.withOwnedTab(
+        currentPage.targetId,
+        async () => {
+          const revision =
+            await this.#options.tabOwnership.getOwnedRevisionLocked(
+              currentPage.targetId,
+            );
+          const targets = await readBrowserTargetSnapshot(browser);
+          if (
+            this.#disposed ||
+            this.#browser !== browser ||
+            !browser.connected ||
+            this.getPageById(pageId) !== currentPage ||
+            currentPage.isClosed() ||
+            !targets.some(target => target.targetId === currentPage.targetId)
+          ) {
+            currentPage.invalidateClickDiagnostic();
+            return undefined;
+          }
+          return currentPage.readClickDiagnostic(revision);
+        },
+      );
+    } catch {
+      page?.invalidateClickDiagnostic();
       return undefined;
     }
   }
@@ -1254,6 +1293,7 @@ export class McpContext implements Context, BrowserlessContext {
       async () => {
         const page = this.getPageById(pageId);
         page.invalidateNavigationDiagnostic();
+        page.invalidateClickDiagnostic();
         await this.releaseNetworkOverridePage(page);
       },
     );

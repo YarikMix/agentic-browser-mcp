@@ -15,6 +15,7 @@ for_agents_module("core") {
     "BrowserManager.ts",
     "BrowserTargetSnapshot.ts",
     "ClickDiagnostic.ts",
+    "ClickNetwork.ts",
     "LogpointManager.ts",
     "McpWorker.ts",
     "NavigationDiagnostic.ts",
