@@ -17,6 +17,7 @@ import {
   createHandlerMocks,
   createMockClickObservation,
   createMockElementHandle,
+  createMockPuppeteerPage,
 } from './mocks.js';
 import {serverHooks} from './server.js';
 import {html, withMcpContext} from './utils.js';
@@ -546,9 +547,13 @@ describe('ClickDiagnostic', () => {
     it(`reports only attributable dialog and popup facts (child=${child})`, async () => {
       const f = await createMockClickObservation();
       try {
-        if (child) f.page.frames.returns([f.frame, f.frame]);
+        if (child) {
+          const childFrame = createMockPuppeteerPage().mainFrame();
+          f.page.frames.returns([f.page.mainFrame(), childFrame]);
+        }
         f.observation.dispatch();
         f.session.emit('Page.javascriptDialogOpening', {
+          frameId: child ? 'child' : 'main',
           url: 'https://example.test/source',
           type: 'alert',
           message: 'PRIVATE',
@@ -856,7 +861,7 @@ describe('ClickDiagnostic', () => {
       );
       await withMcpContext(async (response, context, args) => {
         const page = background
-          ? await context.newPage({background: true})
+          ? await context.newPage(true)
           : context.getSelectedMcpPage();
         await page.init({emulateFocus: false});
         await page.pptrPage.goto(server.getRoute('/click-form'));
