@@ -255,8 +255,9 @@ export class ClickNetwork {
         origin === 'null' ||
         !this.#source?.origin ||
         this.#source.origin === 'null'
-      )
+      ) {
         return 'unknown';
+      }
       return origin === this.#source.origin ? 'same-origin' : 'other-origin';
     } catch {
       return 'unknown';

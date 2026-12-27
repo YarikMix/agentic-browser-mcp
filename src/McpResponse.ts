@@ -1467,8 +1467,9 @@ Call ${handleDialog(this.#config.resolved).name} to handle it before continuing.
         if (
           this.#pagesOwnershipFilter !== 'mine' ||
           (await getOwnershipView(mcpPage)).state !== 'self'
-        )
+        ) {
           return;
+        }
         const navigationDiagnostic = this.#includeLateNavigationDiagnostics
           ? await context.getLateNavigationDiagnostic(mcpPage.id)
           : undefined;

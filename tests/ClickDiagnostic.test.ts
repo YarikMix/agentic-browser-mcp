@@ -296,13 +296,14 @@ describe('ClickDiagnostic', () => {
 
   it('clamps long primary timings without inventing a late completion', async () => {
     const clock = sinon.useFakeTimers({
-      toFake: ['setTimeout', 'clearTimeout', 'performance'],
+      toFake: ['setTimeout', 'clearTimeout'],
     });
+    const now = sinon.stub(performance, 'now').returns(0);
     const f = await createMockClickObservation();
     try {
       f.observation.dispatch();
       f.request();
-      sinon.stub(performance, 'now').returns(86400001);
+      now.returns(86400001);
       f.response();
       f.finished();
       f.observation.returned();
@@ -317,6 +318,7 @@ describe('ClickDiagnostic', () => {
       );
     } finally {
       f.observation.dispose();
+      now.restore();
       clock.restore();
     }
   });

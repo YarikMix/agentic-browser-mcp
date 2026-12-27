@@ -623,7 +623,9 @@ export class McpContext implements Context, BrowserlessContext {
   };
 
   #onDisconnected = (): void => {
-    for (const page of this.#allMcpPages()) page.invalidateClickDiagnostic();
+    for (const page of this.#allMcpPages()) {
+      page.invalidateClickDiagnostic();
+    }
     this.#tabPairs?.dispose();
     this.#tabPairs = undefined;
     void this.disposeNetworkOverrides().catch(() => {

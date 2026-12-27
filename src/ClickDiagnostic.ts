@@ -70,7 +70,7 @@ export type ClickDiagnostic = ClickFacts &
       }
     | (ClickDispatchProgress & {
         readonly delivery: ClickDelivery;
-        readonly events?: readonly Readonly<ClickDomEvent>[];
+        readonly events?: ReadonlyArray<Readonly<ClickDomEvent>>;
       })
     | {
         readonly stage: 'response' | 'unknown';
