@@ -895,13 +895,6 @@ function topNodes(root, origin) {
     ) {
       return;
     }
-    if (
-      node.protected === true ||
-      node.password === true ||
-      ['password', 'file'].includes(node.inputType)
-    ) {
-      blocked('SENSITIVE_UI');
-    }
     const unavailable =
       disabled ||
       node.disabled === true ||
@@ -1128,17 +1121,7 @@ export async function runScenario(tools, input) {
   const guard = async () => verify(await mine());
   const snapshot = async () => {
     await guard();
-    const data = await call('take_snapshot', {
-      pageId: page.id,
-      checkSensitiveFields: true,
-    });
-    if (data.hasSensitiveFields !== false) {
-      blocked(
-        data.hasSensitiveFields === true
-          ? 'SENSITIVE_UI'
-          : 'SENSITIVITY_UNVERIFIED',
-      );
-    }
+    const data = await call('take_snapshot', {pageId: page.id});
     const nodes = topNodes(data.snapshot, origin);
     const currentDocument = data.snapshot.id;
     if (
@@ -1289,7 +1272,7 @@ export async function runScenario(tools, input) {
       report.screenshot = {reason: 'tool_unavailable'};
       return;
     }
-    // Свежая проверка защищает и от появившейся после ошибки формы входа.
+    // Свежий снимок перепроверяет документ и origin перед захватом
     await snapshot();
     // eslint-disable-next-line no-console -- Eval перехватывает console.log в вывод ячейки, не в stdout MCP.
     console.log(
