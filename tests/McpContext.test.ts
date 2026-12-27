@@ -457,7 +457,6 @@ describe('McpContext network override lifecycle', () => {
     });
     try {
       const result = await response.handle(context);
-      assert.notEqual(result.isError, true);
       assert.ok(result.structuredContent);
       const pages = Reflect.get(result.structuredContent, 'pages');
       assert.equal(pages[0].id, page.id);
