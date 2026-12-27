@@ -14,6 +14,7 @@ for_agents_module("core") {
   sources = [
     "BrowserManager.ts",
     "BrowserTargetSnapshot.ts",
+    "ClickDiagnostic.ts",
     "LogpointManager.ts",
     "McpWorker.ts",
     "NavigationDiagnostic.ts",

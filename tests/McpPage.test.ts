@@ -719,6 +719,21 @@ describe('McpPage', () => {
   }
 
   describe('lazy initialization', () => {
+    it('invalidates the previous click on new input, navigation and dispose', async () => {
+      const {mcpPage} = await createMcpPage();
+      const first = mcpPage.beginClick({count: 1});
+      const disposeFirst = sinon.spy(first, 'dispose');
+      const second = mcpPage.beginClick({count: 2, button: 'right'});
+      sinon.assert.calledOnce(disposeFirst);
+      const disposeSecond = sinon.spy(second, 'dispose');
+      mcpPage.beginNavigation({operation: 'navigate_page', mode: 'reload'});
+      sinon.assert.calledOnce(disposeSecond);
+      const last = mcpPage.beginClick({count: 1});
+      const disposeLast = sinon.spy(last, 'dispose');
+      mcpPage.dispose();
+      sinon.assert.calledOnce(disposeLast);
+    });
+
     it('reports the applied navigation timeout including an explicit disabled timeout', async () => {
       const {mcpPage, pptrPage} = await createMcpPage();
       pptrPage.getDefaultNavigationTimeout.returns(25000);

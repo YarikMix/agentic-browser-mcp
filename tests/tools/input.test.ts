@@ -663,6 +663,11 @@ describe('input', () => {
         } else {
           sinon.assert.notCalled(response.setErrorCode);
         }
+        sinon.assert.calledOnceWithMatch(response.setClickDiagnostic, {
+          stage: 'preparation',
+          dispatch: 'not-sent',
+          delivery: 'unknown',
+        });
       });
     }
 
@@ -690,7 +695,7 @@ describe('input', () => {
       await action;
       sinon.assert.calledOnceWithExactly(
         response.appendResponseLine,
-        'Successfully clicked on the element',
+        'Native click input returned',
       );
     });
 
@@ -962,6 +967,8 @@ describe('input', () => {
           response,
           context,
         );
+        sinon.assert.notCalled(response.setClickDiagnostic);
+        sinon.assert.notCalled(page.beginClick);
         sinon.assert.calledOnceWithExactly(page.capturePopupClick, '1_1');
         sinon.assert.calledOnceWithExactly(
           context.openBackgroundPopup,
@@ -1164,7 +1171,7 @@ describe('input', () => {
         );
         assert.strictEqual(
           response.responseLines[0],
-          'Successfully clicked on the element',
+          'Native click input returned',
         );
         assert.ok(response.includeSnapshot);
         assert.ok(await page.$('text/clicked'));
@@ -1194,7 +1201,7 @@ describe('input', () => {
         );
         assert.strictEqual(
           response.responseLines[0],
-          'Successfully double clicked on the element',
+          'Native click input returned',
         );
         assert.ok(response.includeSnapshot);
         assert.ok(await page.$('text/dblclicked'));
@@ -1225,7 +1232,7 @@ describe('input', () => {
         );
         assert.strictEqual(
           response.responseLines[0],
-          'Successfully right clicked on the element',
+          'Native click input returned',
         );
         assert.ok(await page.$('text/ctx 2 true'));
       });
@@ -1398,7 +1405,7 @@ describe('input', () => {
       });
       sinon.assert.calledOnceWithExactly(
         response.appendResponseLine,
-        'Successfully clicked on the element',
+        'Native click input returned',
       );
       sinon.assert.notCalled(response.includeSnapshot);
     });
@@ -1427,7 +1434,7 @@ describe('input', () => {
       });
       sinon.assert.calledOnceWithExactly(
         response.appendResponseLine,
-        'Successfully clicked on the element',
+        'Native click input returned',
       );
       sinon.assert.calledOnce(response.includeSnapshot);
     });
@@ -1463,6 +1470,7 @@ describe('input', () => {
           response.responseLines[0],
           'Successfully clicked on the element',
         );
+        assert.equal(response.clickDiagnostic, undefined);
         assert.deepStrictEqual(
           await page.evaluate(() => {
             const select = document.querySelector('select');
@@ -1512,6 +1520,7 @@ describe('input', () => {
           response.responseLines[0],
           'Successfully clicked on the element',
         );
+        assert.equal(response.clickDiagnostic, undefined);
         assert.deepStrictEqual(
           await page.evaluate(() => {
             const select = document.querySelector('select');
@@ -1610,7 +1619,7 @@ describe('input', () => {
 
         assert.strictEqual(
           response.responseLines[0],
-          'Successfully clicked on the element',
+          'Native click input returned',
         );
         assert.strictEqual(
           await page.evaluate(() => document.body.dataset.clicked),
@@ -1640,7 +1649,7 @@ describe('input', () => {
 
       sinon.assert.calledOnceWithExactly(
         response.appendResponseLine,
-        'The element was clicked and it opened a dialog.',
+        'Native click input was attempted; a dialog interrupted the action',
       );
       sinon.assert.notCalled(response.includeSnapshot);
     });
@@ -1667,7 +1676,7 @@ describe('input', () => {
 
       sinon.assert.calledOnceWithExactly(
         response.appendResponseLine,
-        'The element was double clicked and it opened a dialog.',
+        'Native click input was attempted; a dialog interrupted the action',
       );
       sinon.assert.notCalled(response.includeSnapshot);
     });
@@ -1695,7 +1704,7 @@ describe('input', () => {
       });
       sinon.assert.calledOnceWithExactly(
         response.appendResponseLine,
-        'Successfully clicked on the element',
+        'Native click input returned',
       );
     });
 
@@ -1723,7 +1732,7 @@ describe('input', () => {
       });
       sinon.assert.calledOnceWithExactly(
         response.appendResponseLine,
-        'Successfully double right clicked on the element',
+        'Native click input returned',
       );
     });
 
@@ -1753,7 +1762,7 @@ describe('input', () => {
       });
       sinon.assert.calledOnceWithExactly(
         response.appendResponseLine,
-        'The element was right clicked and it opened a dialog.',
+        'Native click input was attempted; a dialog interrupted the action',
       );
       sinon.assert.notCalled(response.includeSnapshot);
     });
@@ -1878,6 +1887,8 @@ describe('input', () => {
         response.appendResponseLine,
         'Successfully clicked at the coordinates',
       );
+      sinon.assert.notCalled(response.setClickDiagnostic);
+      sinon.assert.notCalled(page.beginClick);
       sinon.assert.notCalled(response.includeSnapshot);
     });
 

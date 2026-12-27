@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import type {ClickDiagnostic} from './ClickDiagnostic.js';
 import {UncaughtError} from './collectors/PageCollector.js';
 import type {ReadonlyServerConfig} from './config/ServerConfig.js';
 import {
@@ -115,6 +116,7 @@ interface ContextAnalysisOptions
 
 export class McpResponse implements Response {
   #includePages = false;
+  #clickDiagnostic?: ClickDiagnostic;
   #includeLateNavigationDiagnostics = false;
   #navigationDiagnostic?: NavigationDiagnostic;
   #navigationPages: Array<{
@@ -208,6 +210,14 @@ export class McpResponse implements Response {
 
   constructor(config: ReadonlyServerConfig) {
     this.#config = config;
+  }
+
+  get clickDiagnostic(): ClickDiagnostic | undefined {
+    return this.#clickDiagnostic;
+  }
+
+  setClickDiagnostic(value: ClickDiagnostic): void {
+    this.#clickDiagnostic = value;
   }
 
   get navigationDiagnostic(): NavigationDiagnostic | undefined {
@@ -1130,6 +1140,7 @@ export class McpResponse implements Response {
       tabSwitch?: TabSwitchReceipt;
       tabOperation?: TabOperationError['tabOperation'];
       tabDiagnostic?: TabDiagnostic;
+      clickDiagnostic?: ClickDiagnostic;
       navigationDiagnostic?: NavigationDiagnostic;
       errorCode?: string;
       tabId?: string;
@@ -2108,6 +2119,11 @@ Call ${handleDialog(this.#config.resolved).name} to handle it before continuing.
       if (code) {
         structuredContent.errorCode = code;
       }
+    }
+
+    if (this.#clickDiagnostic) {
+      structuredContent.clickDiagnostic = this.#clickDiagnostic;
+      response.push(JSON.stringify({clickDiagnostic: this.#clickDiagnostic}));
     }
 
     if (this.#navigationDiagnostic) {

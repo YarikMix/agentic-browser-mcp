@@ -8,6 +8,7 @@ import {join} from 'node:path';
 import {after, describe, it} from 'node:test';
 import sinon from 'sinon';
 
+import {ClickObservation} from '../src/ClickDiagnostic.js';
 import type {ParsedArguments} from '../src/config/mcp-options.js';
 import type {TargetUniverse} from '../src/devtools/DevtoolsUtils.js';
 import {ConsoleFormatter} from '../src/formatters/ConsoleFormatter.js';
@@ -101,6 +102,32 @@ after(() => {
 });
 
 describe('McpResponse', () => {
+  it('keeps one click JSON after the original error without changing its cause', async () => {
+    const observation = new ClickObservation({count: 1});
+    observation.dispatch();
+    const report = observation.finish();
+    const response = new McpResponse(createMockServerConfig());
+    response.setClickDiagnostic(report);
+    const failure = new TypeError('original', {cause: new Error('inner')});
+    Object.defineProperty(failure, 'clickDiagnostic', {
+      get() {
+        throw new Error('SECRET');
+      },
+    });
+    response.setError(failure);
+    const result = await response.handle(createMockMcpContext());
+    const text = getTextContent(result.content[0]);
+    const line = JSON.stringify({clickDiagnostic: report});
+    assert.equal(text.split(line).length, 2);
+    assert.ok(text.indexOf('TypeError: original') < text.indexOf(line));
+    assert.strictEqual(
+      Reflect.get(result.structuredContent, 'clickDiagnostic'),
+      report,
+    );
+    assert.equal(response.error?.cause, failure);
+    assert.doesNotMatch(JSON.stringify(report), /SECRET|original|inner/);
+  });
+
   it('measures server delivery separately without mutating the first failure snapshot', async () => {
     const clock = sinon.useFakeTimers({toFake: ['performance']});
     try {

@@ -31,6 +31,7 @@ import vm from 'node:vm';
 import sinon from 'sinon';
 
 import {BrowserManager} from '../src/BrowserManager.js';
+import {ClickObservation} from '../src/ClickDiagnostic.js';
 import type {ParsedArguments} from '../src/config/mcp-options.js';
 import {ServerConfig} from '../src/config/ServerConfig.js';
 import type {TargetUniverse} from '../src/devtools/DevtoolsUtils.js';
@@ -674,6 +675,7 @@ export function createMockMcpPage(
   page.url.callsFake(() => pptrPage.url());
   page.getTitle.returns('');
   page.isClosed.callsFake(() => Boolean(pptrPage.isClosed()));
+  page.beginClick.callsFake(options => new ClickObservation(options));
   page.beginNavigation.callsFake(options => new NavigationObservation(options));
   page.waitForEventsAfterAction.callsFake(async action => {
     await action(new AbortController().signal);

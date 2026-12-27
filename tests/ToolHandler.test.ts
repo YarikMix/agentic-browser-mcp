@@ -100,6 +100,104 @@ import {
 describe('ToolHandler', () => {
   for (const structured of [false, true]) {
     for (const fallback of [false, true]) {
+      for (const rejected of [false, true]) {
+        it(`delivers click dispatch and the original cause (structured=${structured}, fallback=${fallback}, rejected=${rejected})`, async () => {
+          const args = createMockParsedArguments({
+            experimentalStructuredContent: structured,
+          });
+          const page = createMockMcpPage({id: 7});
+          const context = createMockMcpContext({selectedPage: page});
+          context.ensureBrowser.resolves(createMockPuppeteerBrowser());
+          context.getPageById.withArgs(page.id).returns(page);
+          const {handle} = createMockElementHandle();
+          page.getElementByUid.resolves(handle);
+          if (rejected) {
+            handle.click.rejects(
+              new TypeError('native failure', {cause: new Error('inner')}),
+            );
+          }
+          if (fallback) {
+            sinon
+              .stub(McpResponse.prototype, 'handle')
+              .rejects(new Error('formatter failure'));
+          }
+          const result = await new ToolHandler(
+            click(args),
+            createMockServerConfig(args),
+            async () => context,
+            () => {},
+          ).handle({pageId: page.id, uid: 'fixture'});
+          assert.equal(result.isError === true, rejected || fallback);
+          assert.ok(result.structuredContent);
+          const report = Reflect.get(
+            result.structuredContent,
+            'clickDiagnostic',
+          );
+          assert.equal(report.dispatch, rejected ? 'attempted' : 'returned');
+          assert.equal(report.delivery, 'unknown');
+          const text = getTextContent(result.content[0]);
+          const line = JSON.stringify({clickDiagnostic: report});
+          assert.equal(text.split(line).length, 2);
+          if (rejected) {
+            assert.match(text, /native failure\nCause: Error: inner/);
+            assert.ok(text.indexOf('native failure') < text.indexOf(line));
+          }
+          sinon.assert.calledOnceWithExactly(handle.click, {
+            count: 1,
+            button: undefined,
+          });
+        });
+      }
+    }
+
+    for (const stage of [
+      'setup',
+      'validation',
+      'admission',
+      'connection',
+      'resolve',
+    ]) {
+      it(`reports only confirmed early click state at ${stage} (structured=${structured})`, async () => {
+        const args = createMockParsedArguments({
+          experimentalStructuredContent: structured,
+        });
+        const page = createMockMcpPage({id: 7});
+        const context = createMockMcpContext({selectedPage: page});
+        context.ensureBrowser.resolves(createMockPuppeteerBrowser());
+        context.getPageById.withArgs(page.id).returns(page);
+        if (stage === 'admission') {
+          context.assertTabListCurrent.throws(new Error('admission failure'));
+        } else if (stage === 'connection') {
+          context.ensureBrowser.rejects(new Error('connection failure'));
+        } else if (stage === 'resolve') {
+          page.getElementByUid.rejects(
+            new ElementLookupError('stale fixture', 'INTERACTION_STALE_UID'),
+          );
+        }
+        const result = await new ToolHandler(
+          click(args),
+          createMockServerConfig(args),
+          async () => {
+            if (stage === 'setup') {
+              throw new Error('setup failure');
+            }
+            return context;
+          },
+          () => {},
+        ).handle({pageId: 7, uid: stage === 'validation' ? 123 : 'fixture'});
+        assert.equal(result.isError, true);
+        assert.ok(result.structuredContent);
+        const report = Reflect.get(result.structuredContent, 'clickDiagnostic');
+        assert.equal(report.stage, stage);
+        assert.equal(report.dispatch, 'not-sent');
+        assert.equal(report.delivery, 'unknown');
+        assert.equal(report.events, undefined);
+      });
+    }
+  }
+
+  for (const structured of [false, true]) {
+    for (const fallback of [false, true]) {
       it(`keeps navigation evidence and cause in the response (structured=${structured}, fallback=${fallback})`, async () => {
         const args = createMockParsedArguments({
           experimentalStructuredContent: structured,

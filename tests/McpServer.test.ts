@@ -602,6 +602,22 @@ describe('McpServer', () => {
       sinon.assert.notCalled(browserManager.ensureBrowser);
     });
 
+    it('keeps a validation refusal and minimal click evidence through the server', async () => {
+      const {server, browserManager} = await createTestServer();
+      const result = await server.callTool('click', {uid: 123});
+      assert.equal(result.isError, true);
+      assert.ok(result.structuredContent);
+      assert.deepEqual(
+        Reflect.get(result.structuredContent, 'clickDiagnostic'),
+        {stage: 'validation', dispatch: 'not-sent', delivery: 'unknown'},
+      );
+      const first = result.content[0];
+      assert.ok(first.type === 'text');
+      assert.match(first.text, /^Error: Input validation error:/);
+      assert.equal(first.text.split('{"clickDiagnostic":').length, 2);
+      sinon.assert.notCalled(browserManager.ensureBrowser);
+    });
+
     it('preserves each validation rule, path and own diagnostic without the parent error', () => {
       const cause = new TypeError('validation inner', {
         cause: new Error('last-cause'),

@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import {ClickObservation, type ClickOptions} from './ClickDiagnostic.js';
 import {
   ConsoleCollector,
   NetworkCollector,
@@ -234,6 +235,7 @@ export class McpPage implements ContextPage {
 
   #networkCollector?: NetworkCollector;
   #consoleCollector?: ConsoleCollector;
+  #clickObservation?: ClickObservation;
   #navigationObservation?: NavigationObservation;
   #navigationSource?: {
     frame: CdpFrame;
@@ -937,7 +939,29 @@ export class McpPage implements ContextPage {
     return new WaitForHelper(this.pptrPage, cpuMultiplier, networkMultiplier);
   }
 
+  beginClick(options: ClickOptions): ClickObservation {
+    this.invalidateClickDiagnostic();
+    const page = this.#pptrPage;
+    const environment =
+      page && !this.#disposed && !this.isClosed()
+        ? {
+            page,
+            javascriptEvaluation:
+              this.#config.resolved.javascriptEvaluation !== false,
+          }
+        : undefined;
+    const observation = new ClickObservation(options, environment);
+    this.#clickObservation = observation;
+    return observation;
+  }
+
+  invalidateClickDiagnostic(): void {
+    this.#clickObservation?.dispose();
+    this.#clickObservation = undefined;
+  }
+
   beginNavigation(options: NavigationOptions): NavigationObservation {
+    this.invalidateClickDiagnostic();
     this.invalidateNavigationDiagnostic();
     let observation: NavigationObservation;
     let effectiveOptions = options;
@@ -1307,6 +1331,7 @@ export class McpPage implements ContextPage {
   }
 
   dispose(): void {
+    this.invalidateClickDiagnostic();
     this.invalidateNavigationDiagnostic();
     this.#disposed = true;
     this.#isRunningPerformanceTrace = false;
