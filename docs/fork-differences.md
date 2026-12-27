@@ -806,7 +806,10 @@ Actions API должен подтвердить успех `verify` и всех 
   Проверки: [формат](../tests/utils/errorHandling.test.ts),
   [ответ](../tests/ToolHandler.test.ts), [пул](../omp/tests/session-pool.test.ts),
   [отчёт](../omp/tests/scenario.test.ts).
-  Opt-in sensitivity/unknown frames/origin loss запрещают снимок.
+  Наличие полей или неизвестная чувствительность, включая неопределённость
+  по фреймам, сами по себе не запрещают диагностический снимок при таймауте
+  Потеря origin по-прежнему запрещает снимок
+  Снимок может содержать личные данные
   Недостающий выданный observation tool помечается missing; deny прекращает всё.
 - Ввод передаёт типизированные `INTERACTION_STALE_UID` (нет снимка/UID или
   подтверждено отсоединение), `INTERACTION_UNAVAILABLE` (нет handle либо после
