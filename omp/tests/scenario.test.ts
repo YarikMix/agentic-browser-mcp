@@ -16,6 +16,7 @@ import {
   runScenario as unstampedScenario,
   selectNavigationDiagnostic,
 } from '../scenario.mjs';
+
 import {
   agentFixture,
   callContext,
