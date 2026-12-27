@@ -2431,11 +2431,14 @@ test('install indexes only public tools and never bootstraps during discovery', 
       catalog.tools.map((tool: {name: string}) => tool.name),
       catalog.tools.map((tool: {name: string}) => tool.name).sort(),
     );
-    assert.ok(
-      catalog.tools.some(
-        (tool: {name: string}) => tool.name === 'list_third_party',
-      ),
-    );
+    for (const name of [
+      'list_3p_developer_tools',
+      'execute_3p_developer_tool',
+    ]) {
+      assert.ok(
+        catalog.tools.some((tool: {name: string}) => tool.name === name),
+      );
+    }
     assert.equal((await fs.stat(file)).mode & 0o777, 0o600);
     const events = (await fs.readFile(trace, 'utf8'))
       .trim()
@@ -4329,6 +4332,370 @@ for (const flag of [
         {code: 'OMP_BROWSER_PROFILE_UNSUPPORTED'},
       );
     } finally {
+      await f.cleanup();
+    }
+  });
+}
+
+async function thirdPartyFixture() {
+  const f = await installerFixture(12000);
+  f.route.args = f.route.args.filter(
+    arg => arg !== '--categoryExperimentalThirdParty=true',
+  );
+  const saveRoute = () =>
+    fs.writeFile(
+      nativeConfig,
+      JSON.stringify({mcpServers: {'chrome-devtools': f.route}}),
+    );
+  await saveRoute();
+  const trace = path.join(f.root, 'third-party-trace');
+  const previousTrace = process.env.CDM_PROBE_TRACE;
+  process.env.CDM_PROBE_TRACE = trace;
+  return {
+    ...f,
+    trace,
+    saveRoute,
+    async cleanup() {
+      if (previousTrace === undefined) {
+        delete process.env.CDM_PROBE_TRACE;
+      } else {
+        process.env.CDM_PROBE_TRACE = previousTrace;
+      }
+      await f.cleanup();
+    },
+  };
+}
+
+async function assertThirdPartyCatalog(releaseId: string) {
+  const tools = await readCatalog(
+    {stateDir: state},
+    releaseId,
+    await readManagedProfile(),
+  );
+  for (const name of ['list_3p_developer_tools', 'execute_3p_developer_tool']) {
+    assert.ok(
+      tools.some((tool: {name: string}) => tool.name === name),
+      name,
+    );
+  }
+  return tools;
+}
+
+test('third-party opt-in updates an existing profile and survives upgrades', async () => {
+  const f = await thirdPartyFixture();
+  const next = await installation('release', '1.17.0-y.1234567');
+  try {
+    const {installOmpBrowser} = await f.installer();
+    await installOmpBrowser({...f.options, apply: true}, f.dependencies);
+    const original = await readManagedProfile();
+    const before = await snapshot(state);
+    const trace = await fs.readFile(f.trace, 'utf8');
+    const opts = {pluginDir: f.plugin, enableThirdParty: true};
+    assert.equal(
+      (await installOmpBrowser(opts, f.dependencies)).status,
+      'planned',
+    );
+    assert.deepEqual(await snapshot(state), before);
+    assert.equal(await fs.readFile(f.trace, 'utf8'), trace);
+    assert.equal(
+      (await installOmpBrowser({...opts, apply: true}, f.dependencies)).status,
+      'installed',
+    );
+    const enabled = await readManagedProfile();
+    assert.deepEqual(enabled.args, [
+      original.args[0],
+      '--categoryExperimentalThirdParty=true',
+      ...original.args.slice(1),
+    ]);
+    assert.deepEqual(enabled.env, original.env);
+    assert.equal(enabled.timeout, 12000);
+    await assertThirdPartyCatalog(f.prior.releaseId);
+    const stable = await fs.readFile(f.trace, 'utf8');
+    assert.equal(
+      (await installOmpBrowser({...opts, apply: true}, f.dependencies)).status,
+      'unchanged',
+    );
+    assert.equal(await fs.readFile(f.trace, 'utf8'), stable);
+    await installOmpBrowser(
+      {pluginDir: next.plugin, apply: true, enableThirdParty: false},
+      f.dependencies,
+    );
+    assert.deepEqual(await readManagedProfile(), enabled);
+    const current = await f.store.readCurrent();
+    assert.ok(current);
+    await assertThirdPartyCatalog(current.releaseId);
+  } finally {
+    await next.cleanup();
+    await f.cleanup();
+  }
+});
+
+for (const webMcp of [false, true]) {
+  test(`third-party first install supports independent WebMCP opt-in (${webMcp})`, async () => {
+    const f = await thirdPartyFixture();
+    try {
+      await fs.rm(state, {recursive: true, force: true});
+      const {installOmpBrowser} = await f.installer();
+      await installOmpBrowser(
+        {
+          ...f.options,
+          apply: true,
+          enableThirdParty: true,
+          enableWebMcp: webMcp,
+        },
+        f.dependencies,
+      );
+      const current = await f.store.readCurrent();
+      assert.ok(current);
+      const tools = await assertThirdPartyCatalog(current.releaseId);
+      for (const name of ['list_webmcp_tools', 'execute_webmcp_tool']) {
+        assert.equal(
+          tools.some((tool: {name: string}) => tool.name === name),
+          webMcp,
+        );
+      }
+      assert.deepEqual((await readManagedProfile()).env, f.route.env);
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+
+for (const extra of [
+  '--javascriptEvaluation=false --categoryExperimentalThirdParty true',
+  'true --javascriptEvaluation=false',
+]) {
+  test(`third-party opt-in preserves effective true and split arguments: ${extra}`, async () => {
+    const f = await thirdPartyFixture();
+    try {
+      if (extra.startsWith('true')) {
+        f.route.args.push('--categoryExperimentalThirdParty');
+      }
+      f.route.env.CDM_EXTRA_ARGS = extra;
+      await f.saveRoute();
+      const {installOmpBrowser} = await f.installer();
+      await installOmpBrowser(
+        {...f.options, apply: true, enableThirdParty: true},
+        f.dependencies,
+      );
+      const managed = await readManagedProfile();
+      assert.deepEqual(managed.args.slice(1), f.route.args.slice(1));
+      assert.deepEqual(managed.env, f.route.env);
+      await assertThirdPartyCatalog(f.prior.releaseId);
+    } finally {
+      await f.cleanup();
+    }
+  });
+}
+
+test('third-party opt-in prepends the category without splitting another option from extra', async () => {
+  const f = await thirdPartyFixture();
+  try {
+    f.route.args.push('--javascriptEvaluation');
+    f.route.env.CDM_EXTRA_ARGS = 'false';
+    await f.saveRoute();
+    const {installOmpBrowser} = await f.installer();
+    await installOmpBrowser(
+      {...f.options, apply: true, enableThirdParty: true},
+      f.dependencies,
+    );
+    const managed = await readManagedProfile();
+    assert.deepEqual(managed.args.slice(1), [
+      '--categoryExperimentalThirdParty=true',
+      ...f.route.args.slice(1),
+    ]);
+    assert.deepEqual(managed.env, f.route.env);
+    await assertThirdPartyCatalog(f.prior.releaseId);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+for (const source of ['argv', 'extra']) {
+  for (const flag of [
+    '--categoryExperimentalThirdParty false',
+    '--category-experimental-third-party=false',
+    '--no-category-experimental-third-party',
+  ]) {
+    test(`third-party opt-in cannot override ${source} opt-out: ${flag}`, async () => {
+      const f = await thirdPartyFixture();
+      try {
+        f.route.args.push('--categoryExperimentalThirdParty=true');
+        if (source === 'argv') {
+          f.route.args.push(...flag.split(' '));
+        } else {
+          f.route.env.CDM_EXTRA_ARGS += ` ${flag}`;
+        }
+        await f.saveRoute();
+        const {installOmpBrowser} = await f.installer();
+        const before = await snapshot(state);
+        const nativeBefore = await snapshot(path.dirname(nativeConfig));
+        for (const apply of [false, true]) {
+          await assert.rejects(
+            installOmpBrowser(
+              {...f.options, apply, enableThirdParty: true},
+              f.dependencies,
+            ),
+            {code: 'OMP_BROWSER_PROFILE_UNSUPPORTED'},
+          );
+        }
+        assert.deepEqual(await snapshot(state), before);
+        assert.deepEqual(
+          await snapshot(path.dirname(nativeConfig)),
+          nativeBefore,
+        );
+        await assert.rejects(fs.lstat(f.trace), {code: 'ENOENT'});
+        assert.deepEqual(f.links, []);
+      } finally {
+        await f.cleanup();
+      }
+    });
+  }
+}
+
+test('third-party CLI preview is side-effect free and rejects malformed opt-in options', async () => {
+  const f = await thirdPartyFixture();
+  try {
+    // Загружаем CLI только после настройки изолированного HOME и профиля.
+    const {runInstallerCli, installOmpBrowser} = await import('../install.mjs');
+    const before = await snapshot(state);
+    const nativeBefore = await snapshot(path.dirname(nativeConfig));
+    const stdout = sinon.stub(process.stdout, 'write').returns(true);
+    try {
+      await runInstallerCli([
+        '--plugin-dir',
+        f.plugin,
+        '--profile',
+        nativeConfig,
+        '--enable-third-party',
+      ]);
+      assert.equal(
+        JSON.parse(String(stdout.firstCall.args[0])).status,
+        'planned',
+      );
+    } finally {
+      stdout.restore();
+    }
+    for (const args of [
+      ['--enable-third-party', '--enable-third-party'],
+      ['--enable-third-party=true'],
+      ['--enable-third-party', 'false'],
+    ]) {
+      await assert.rejects(
+        runInstallerCli([
+          '--plugin-dir',
+          f.plugin,
+          '--profile',
+          nativeConfig,
+          ...args,
+        ]),
+        {code: 'OMP_BROWSER_ARGUMENTS_INVALID'},
+      );
+    }
+    for (const value of ['true', 1, null]) {
+      await assert.rejects(
+        installOmpBrowser(
+          {...f.options, enableThirdParty: value},
+          f.dependencies,
+        ),
+        {code: 'OMP_BROWSER_ARGUMENTS_INVALID'},
+      );
+    }
+    assert.deepEqual(await snapshot(state), before);
+    assert.deepEqual(await snapshot(path.dirname(nativeConfig)), nativeBefore);
+    await assert.rejects(fs.lstat(f.trace), {code: 'ENOENT'});
+    assert.deepEqual(f.links, []);
+  } finally {
+    await f.cleanup();
+  }
+});
+
+for (const missing of [
+  'list_3p_developer_tools',
+  'execute_3p_developer_tool',
+]) {
+  test(`third-party explicit apply repairs a safe catalog missing ${missing}`, async () => {
+    const f = await thirdPartyFixture();
+    try {
+      const {installOmpBrowser} = await f.installer();
+      await installOmpBrowser(
+        {...f.options, apply: true, enableThirdParty: true},
+        f.dependencies,
+      );
+      const {file, catalog} = await installedCatalog();
+      catalog.tools = catalog.tools.filter(
+        (tool: {name: string}) => tool.name !== missing,
+      );
+      await fs.writeFile(file, JSON.stringify(catalog));
+      const before = await snapshot(state);
+      const trace = await fs.readFile(f.trace, 'utf8');
+      const opts = {pluginDir: f.plugin, enableThirdParty: true};
+      await installOmpBrowser(opts, f.dependencies);
+      assert.deepEqual(await snapshot(state), before);
+      assert.equal(await fs.readFile(f.trace, 'utf8'), trace);
+      assert.equal(
+        (await installOmpBrowser({...opts, apply: true}, f.dependencies))
+          .status,
+        'installed',
+      );
+      assert.notEqual(await fs.readFile(f.trace, 'utf8'), trace);
+      await assertThirdPartyCatalog(f.prior.releaseId);
+      await fs.chmod(file, 0o644);
+      const unsafe = await snapshot(state);
+      const repairedTrace = await fs.readFile(f.trace, 'utf8');
+      await assert.rejects(
+        installOmpBrowser({...opts, apply: true}, f.dependencies),
+        {code: 'OMP_BROWSER_INSTALL_FAILED'},
+      );
+      assert.deepEqual(await snapshot(state), unsafe);
+      assert.equal(await fs.readFile(f.trace, 'utf8'), repairedTrace);
+    } finally {
+      await f.cleanup();
+    }
+  });
+
+  test(`third-party incomplete probe missing ${missing} cannot publish or activate`, async () => {
+    const f = await thirdPartyFixture();
+    const next = await installation(`missing-${missing}`, '1.17.0-y.1234567');
+    try {
+      const {installOmpBrowser} = await f.installer();
+      await installOmpBrowser({...f.options, apply: true}, f.dependencies);
+      const profileFile = path.join(state, 'omp-browser.json');
+      const profile = await fs.readFile(profileFile, 'utf8');
+      const indexes = (await fs.readdir(state)).filter(name =>
+        name.startsWith('omp-tools-'),
+      );
+      const beforeIndex = await Promise.all(
+        indexes.map(name => fs.readFile(path.join(state, name), 'utf8')),
+      );
+      const nativeBefore = await snapshot(path.dirname(nativeConfig));
+      const links = [...f.links];
+      await assert.rejects(
+        installOmpBrowser(
+          {pluginDir: next.plugin, apply: true, enableThirdParty: true},
+          f.dependencies,
+        ),
+        {code: 'OMP_BROWSER_INSTALL_FAILED'},
+      );
+      assert.equal((await f.store.readCurrent())?.releaseId, f.prior.releaseId);
+      assert.equal(await fs.readFile(profileFile, 'utf8'), profile);
+      assert.deepEqual(
+        (await fs.readdir(state)).filter(name => name.startsWith('omp-tools-')),
+        indexes,
+      );
+      assert.deepEqual(
+        await Promise.all(
+          indexes.map(name => fs.readFile(path.join(state, name), 'utf8')),
+        ),
+        beforeIndex,
+      );
+      assert.deepEqual(
+        await snapshot(path.dirname(nativeConfig)),
+        nativeBefore,
+      );
+      assert.deepEqual(f.links, links);
+    } finally {
+      await next.cleanup();
       await f.cleanup();
     }
   });

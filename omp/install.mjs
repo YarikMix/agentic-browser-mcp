@@ -45,6 +45,10 @@ import {
 } from './session-pool.mjs';
 
 const packageName = '@yarikmix/omp-agent-browser';
+const hasThirdPartyTools = tools =>
+  ['list_3p_developer_tools', 'execute_3p_developer_tool'].every(name =>
+    tools.some(tool => tool.name === name),
+  );
 const codes = new Set([
   'OMP_BROWSER_ARGUMENTS_INVALID',
   'OMP_BROWSER_PROFILE_UNSUPPORTED',
@@ -331,6 +335,17 @@ async function preflight(options, store, files) {
       profile = {...profile, args: [enabled, ...profile.args]};
     }
   }
+  if (options.enableThirdParty) {
+    if (effective.get('categoryExperimentalThirdParty') === false) {
+      refuse('OMP_BROWSER_PROFILE_UNSUPPORTED');
+    }
+    if (!effective.has('categoryExperimentalThirdParty')) {
+      profile = {
+        ...profile,
+        args: ['--categoryExperimentalThirdParty=true', ...profile.args],
+      };
+    }
+  }
   const stateRoot = (await stat(files.stateDir))
     ? await fs.realpath(files.stateDir)
     : files.stateDir;
@@ -387,6 +402,9 @@ async function preflight(options, store, files) {
   let catalog;
   try {
     catalog = await readCatalog(files, releaseId, profile);
+    if (options.enableThirdParty && !hasThirdPartyTools(catalog)) {
+      catalog = undefined;
+    }
   } catch (error) {
     if (error.code !== 'BROWSER_CATALOG_INVALID') {
       throw error;
@@ -540,6 +558,7 @@ export async function installOmpBrowser(options, dependencies = {}) {
             'apply',
             'enableWebMcp',
             'enableExtensions',
+            'enableThirdParty',
           ].includes(key),
       ) ||
       !path.isAbsolute(options.pluginDir ?? '') ||
@@ -551,6 +570,8 @@ export async function installOmpBrowser(options, dependencies = {}) {
         typeof options.enableWebMcp !== 'boolean') ||
       (options.enableExtensions !== undefined &&
         typeof options.enableExtensions !== 'boolean') ||
+      (options.enableThirdParty !== undefined &&
+        typeof options.enableThirdParty !== 'boolean') ||
       (options.apply !== undefined && typeof options.apply !== 'boolean')
     ) {
       refuse('OMP_BROWSER_ARGUMENTS_INVALID');
@@ -621,6 +642,9 @@ export async function installOmpBrowser(options, dependencies = {}) {
     ).version;
     verifyRuntime(probe, release.pluginVersion, upstream, release.sourceCommit);
     const tools = publicTools(probe.tools);
+    if (options.enableThirdParty && !hasThirdPartyTools(tools)) {
+      refuse();
+    }
     await store.readRelease(release.releaseId);
     await guardPlan(plan, files);
     await store.ensureLauncher();
@@ -726,7 +750,7 @@ export async function installOmpBrowser(options, dependencies = {}) {
 export async function runInstallerCli(argv) {
   if (argv.length === 1 && argv[0] === '--help') {
     process.stdout.write(
-      'npm run omp:install -- --plugin-dir <absolute-built-plugin> [--profile <absolute-native-OMP-profile>] [--enable-webmcp] [--enable-extensions] [--apply]\nInitial install requires --profile with this candidate launcher. Generic route must be absent or disabled by its owner. Without --apply: no-write, no-process preview. Requires native OMP loader, SessionManager and grants APIs. Restart OMP once after installation.\n',
+      'npm run omp:install -- --plugin-dir <absolute-built-plugin> [--profile <absolute-native-OMP-profile>] [--enable-webmcp] [--enable-extensions] [--enable-third-party] [--apply]\nInitial install requires --profile with this candidate launcher. Generic route must be absent or disabled by its owner. Without --apply: no-write, no-process preview. Third-party tools are an independent opt-in for trusted pages, preserved on upgrades. Requires native OMP loader, SessionManager and grants APIs. Restart OMP once after installation\n',
     );
     return;
   }
@@ -744,6 +768,8 @@ export async function runInstallerCli(argv) {
       options.enableWebMcp = true;
     } else if (flag === '--enable-extensions') {
       options.enableExtensions = true;
+    } else if (flag === '--enable-third-party') {
+      options.enableThirdParty = true;
     } else if (flag === '--plugin-dir' || flag === '--profile') {
       const value = argv[++index];
       if (!value || !path.isAbsolute(value)) {
