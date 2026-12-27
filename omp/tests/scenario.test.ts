@@ -615,6 +615,201 @@ test('click projection accepts source observer refusal, unavailable capture and 
   }
 });
 
+test('click not-observed rejects incomplete DOM without rejecting network-only partial coverage', () => {
+  const report = {
+    ...clickEvidence,
+    delivery: 'not-observed',
+    target: {kind: 'button'},
+    events: [],
+    form: {associated: false, submitControl: false},
+  };
+  assert.deepEqual(selectClickDiagnostic(report), report);
+  const networkPartial = {
+    ...report,
+    incomplete: true,
+    network: {
+      ...report.network,
+      observation: 'partial',
+      incomplete: true,
+      dropped: 1,
+    },
+  };
+  assert.deepEqual(selectClickDiagnostic(networkPartial), networkPartial);
+  const networkTruncated = {
+    ...networkPartial,
+    truncated: true,
+    network: {...networkPartial.network, truncated: true},
+  };
+  assert.deepEqual(selectClickDiagnostic(networkTruncated), networkTruncated);
+  assert.equal(selectClickDiagnostic({...report, incomplete: true}), undefined);
+  const capture = {
+    ...networkPartial,
+    events: [
+      {
+        ...clickEvidence.events[0],
+        trusted: false,
+        phase: 'capture',
+        defaultPrevented: true,
+      },
+    ],
+  };
+  assert.equal(selectClickDiagnostic(capture), undefined);
+  assert.equal(
+    selectClickDiagnostic({...capture, network: report.network}),
+    undefined,
+  );
+});
+
+test('click redirects cannot follow response or completion beyond integer rounding', () => {
+  const request = {
+    order: 1,
+    type: 'fetch',
+    method: 'POST',
+    state: 'finished',
+    elapsedMs: 10,
+    responseMs: 1,
+    completedMs: 2,
+  };
+  for (const facts of [
+    request,
+    {...request, completedMs: 40},
+    {...request, responseMs: undefined},
+  ]) {
+    const {responseMs, ...required} = facts;
+    const network = {
+      ...clickEvidence.network,
+      observed: 1,
+      requests: [
+        {
+          ...required,
+          ...(responseMs === undefined ? {} : {responseMs}),
+          redirects: [{elapsedMs: 30, origin: 'same-origin'}],
+        },
+      ],
+    };
+    assert.equal(selectClickDiagnostic({...clickEvidence, network}), undefined);
+  }
+  for (const request of [
+    {
+      order: 1,
+      type: 'fetch',
+      method: 'POST',
+      state: 'finished',
+      elapsedMs: 10,
+      responseMs: 1,
+      completedMs: 2,
+      redirects: [{elapsedMs: 12, origin: 'same-origin'}],
+    },
+    {
+      order: 1,
+      type: 'fetch',
+      method: 'POST',
+      state: 'finished',
+      elapsedMs: 10,
+      completedMs: 2,
+      redirects: [{elapsedMs: 13, origin: 'same-origin'}],
+    },
+    {
+      order: 1,
+      type: 'fetch',
+      method: 'POST',
+      state: 'finished',
+      elapsedMs: 86400000,
+      responseMs: 86400000,
+      completedMs: 86400000,
+      redirects: [{elapsedMs: 86400000, origin: 'same-origin'}],
+    },
+  ]) {
+    const report = {
+      ...clickEvidence,
+      network: {...clickEvidence.network, observed: 1, requests: [request]},
+    };
+    assert.deepEqual(selectClickDiagnostic(report), report);
+    const pending = {
+      order: request.order,
+      type: request.type,
+      method: request.method,
+      state: 'pending',
+      elapsedMs: request.elapsedMs,
+      redirects: request.redirects,
+    };
+    const late = {
+      ...report,
+      network: {...report.network, requests: [pending]},
+      late: {state: 'updated', elapsedMs: 86400000, network: report.network},
+    };
+    assert.deepEqual(selectClickDiagnostic(late, {allowLate: true}), late);
+  }
+});
+
+test('click late new requests accept 4999 and reject 5000 with coherent clocks and counters', () => {
+  for (const elapsedMs of [4999, 5000]) {
+    const report = {
+      ...clickEvidence,
+      late: {
+        state: 'updated',
+        elapsedMs: 5001,
+        network: {
+          ...clickEvidence.network,
+          observed: 1,
+          requests: [
+            {
+              order: 1,
+              type: 'fetch',
+              method: 'POST',
+              state: 'pending',
+              elapsedMs,
+            },
+          ],
+        },
+      },
+    };
+    assert.deepEqual(
+      selectClickDiagnostic(report, {allowLate: true}),
+      elapsedMs === 4999 ? report : undefined,
+    );
+  }
+  const request = {
+    order: 1,
+    type: 'fetch',
+    method: 'POST',
+    state: 'pending',
+    elapsedMs: 4999,
+  };
+  const primary = {
+    ...clickEvidence,
+    network: {...clickEvidence.network, observed: 1, requests: [request]},
+  };
+  for (const {elapsedMs, durationMs, accepted} of [
+    {elapsedMs: 5000, durationMs: 2, accepted: true},
+    {elapsedMs: 5000, durationMs: 3, accepted: false},
+    {elapsedMs: 86400000, durationMs: 86395002, accepted: true},
+  ]) {
+    const report = {
+      ...primary,
+      late: {
+        state: 'updated',
+        elapsedMs,
+        network: {
+          ...primary.network,
+          requests: [
+            {
+              ...request,
+              state: 'finished',
+              responseMs: durationMs,
+              completedMs: durationMs,
+            },
+          ],
+        },
+      },
+    };
+    assert.deepEqual(
+      selectClickDiagnostic(report, {allowLate: true}),
+      accepted ? report : undefined,
+    );
+  }
+});
+
 test('click projection bounds combined late records and prevents completion or form forgery', () => {
   const request = {
     order: 1,
@@ -664,8 +859,10 @@ test('click projection bounds combined late records and prevents completion or f
       ...primary,
       late: {
         ...updated.late,
+        elapsedMs: 5001,
         network: {
           ...updated.late.network,
+          observed: 2,
           requests: [{...request, order: 2, elapsedMs: 5000}],
         },
       },

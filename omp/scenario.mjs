@@ -1157,6 +1157,7 @@ export function selectClickDiagnostic(value, {allowLate = false} = {}) {
   }
   let order = 0;
   let time = -1;
+  let domIncomplete = false;
   for (const event of report.events ?? []) {
     if (
       event.order <= order ||
@@ -1172,6 +1173,7 @@ export function selectClickDiagnostic(value, {allowLate = false} = {}) {
     ) {
       return;
     }
+    domIncomplete ||= event.phase !== 'complete' || event.order !== order + 1;
     order = event.order;
     time = event.elapsedMs;
   }
@@ -1186,7 +1188,15 @@ export function selectClickDiagnostic(value, {allowLate = false} = {}) {
     }
     if (
       report.delivery === 'not-observed' &&
-      (!report.events || !report.target?.kind)
+      (!report.events ||
+        !report.target?.kind ||
+        domIncomplete ||
+        (report.incomplete &&
+          report.network.observation === 'available' &&
+          report.effects.observation === 'available') ||
+        (report.truncated &&
+          !report.network.truncated &&
+          !report.effects.truncated))
     ) {
       return;
     }
@@ -1262,7 +1272,15 @@ export function selectClickDiagnostic(value, {allowLate = false} = {}) {
         previousTime = request.elapsedMs;
         let redirectTime = request.elapsedMs;
         for (const redirect of request.redirects ?? []) {
-          if (redirect.elapsedMs < redirectTime) {
+          // Отдельно округлённые часы dispatch и запроса могут отличаться на 1 мс
+          if (
+            redirect.elapsedMs < redirectTime ||
+            (request.responseMs !== undefined &&
+              redirect.elapsedMs >
+                request.elapsedMs + request.responseMs + 1) ||
+            (request.completedMs !== undefined &&
+              redirect.elapsedMs > request.elapsedMs + request.completedMs + 1)
+          ) {
             return;
           }
           redirectTime = redirect.elapsedMs;
@@ -1297,9 +1315,11 @@ export function selectClickDiagnostic(value, {allowLate = false} = {}) {
           facts === report.late &&
           (request.elapsedMs > facts.elapsedMs ||
             (request.responseMs !== undefined &&
-              request.elapsedMs + request.responseMs > facts.elapsedMs) ||
+              Math.min(86400000, request.elapsedMs + request.responseMs) >
+                facts.elapsedMs + 1) ||
             (request.completedMs !== undefined &&
-              request.elapsedMs + request.completedMs > facts.elapsedMs))
+              Math.min(86400000, request.elapsedMs + request.completedMs) >
+                facts.elapsedMs + 1))
         ) {
           return;
         }
