@@ -2130,41 +2130,69 @@ test('origin, target, ownership, generation and session switches stop without fu
   assert.equal(aborted.calls.at(-1)?.name, 'fill');
 });
 
-test('explicitly labelled token, secret and API key text inputs stop before fill, click or screenshot', async () => {
-  for (const label of [
-    'API token',
-    'Token',
-    'Secret',
-    'API key',
-    'api-key',
-    'API_key',
+test('names alone allow waits for ordinary text, sign-in prompts and controls without secret input', async () => {
+  for (const role of [
+    'StaticText',
+    'heading',
+    'textbox',
+    'searchbox',
+    'combobox',
+    'spinbutton',
+    'button',
+    'link',
+    'checkbox',
+    'radio',
+    'switch',
+    'menuitem',
+    'option',
+    'tab',
   ]) {
-    const f = browserFixture({
-      fail: true,
-      reply: ({name}) =>
-        name === 'take_snapshot'
-          ? {
-              data: {
-                snapshot: root([{...field, name: label}, button()]),
-                hasSensitiveFields: false,
-              },
-            }
-          : undefined,
-    });
-    const report = await runScenario(f.bridge, {
-      targetId: 'owned-target',
-      steps: [
-        {fill: {role: 'textbox', name: label, value: 'SECRET_CREDENTIAL'}},
-        {click: {role: 'button', name: 'Сохранить'}},
-        {wait: 'Сохранено'},
-      ],
-    });
-    assert.equal(report.status, 'blocked');
-    assert.equal(
-      f.calls.some(c => ['fill', 'click', 'take_screenshot'].includes(c.name)),
-      false,
-    );
-    secretFree(report);
+    for (const label of [
+      'Инструкция: вход в раздел',
+      'Please sign in',
+      'Войти',
+      'Log-in',
+      'Password',
+      'Passcode',
+      'One time code',
+      'Пароль',
+      'Секрет',
+      'Токен',
+      'API token',
+      'Token',
+      'Secret',
+      'API key',
+      'api-key',
+      'API_key',
+    ]) {
+      for (const operation of ['take_snapshot', 'wait_for']) {
+        const f = browserFixture({
+          reply: ({name}) =>
+            name === operation
+              ? {data: {snapshot: root([{id: 'notice', role, name: label}])}}
+              : undefined,
+        });
+        const report = await runScenario(f.bridge, {
+          targetId: 'owned-target',
+          steps: [{wait: label}],
+        });
+        assert.equal(
+          report.status,
+          'passed',
+          `${operation}: ${role}: ${label}`,
+        );
+        assert.equal(report.lastVerifiedStep, 1);
+        assert.equal(report.ui.expectedTextMatched, true);
+        assert.equal(f.calls.filter(c => c.name === 'wait_for').length, 1);
+        assert.equal(
+          f.calls.some(c =>
+            ['fill', 'click', 'take_screenshot'].includes(c.name),
+          ),
+          false,
+        );
+        secretFree(report);
+      }
+    }
   }
 });
 
@@ -2218,7 +2246,7 @@ test('rendered scenario observations keep only trusted allowlisted exception cla
   secretFree(report);
 });
 
-test('login, password and secret controls never receive input or a screenshot', async () => {
+test('positive or unknown server sensitivity blocks input and screenshots', async () => {
   for (const signal of [true, undefined]) {
     const f = browserFixture({
       reply: ({name}) =>
@@ -2231,40 +2259,96 @@ test('login, password and secret controls never receive input or a screenshot', 
             }
           : undefined,
     });
-    assert.equal((await runScenario(f.bridge, plan)).status, 'blocked');
+    const report = await runScenario(f.bridge, plan);
+    assert.equal(report.status, 'blocked');
+    assert.equal(
+      report.reason,
+      signal === true ? 'SENSITIVE_UI' : 'SENSITIVITY_UNVERIFIED',
+    );
     assert.equal(
       f.calls.some(c => ['fill', 'click', 'take_screenshot'].includes(c.name)),
       false,
     );
+    secretFree(report);
   }
+});
+
+test('structural protection blocks input and screenshots even with a false server signal', async () => {
   for (const node of [
     {id: 'password', role: 'textbox', name: 'Название', inputType: 'password'},
     {id: 'password', role: 'textbox', name: 'Название', protected: true},
-    {id: 'password', role: 'textbox', name: 'Password', value: ''},
-    {id: 'login', role: 'button', name: 'Войти'},
+    {id: 'password', role: 'textbox', name: 'Название', password: true},
     {id: 'upload', role: 'button', name: 'Сохранить', inputType: 'file'},
   ]) {
     const f = browserFixture({
       reply: ({name}) =>
         name === 'take_snapshot' ? {data: {snapshot: root([node])}} : undefined,
     });
-    assert.equal((await runScenario(f.bridge, plan)).status, 'blocked');
+    const report = await runScenario(f.bridge, plan);
+    assert.equal(report.status, 'blocked');
+    assert.equal(report.reason, 'SENSITIVE_UI');
     assert.equal(
       f.calls.some(c => ['fill', 'click', 'take_screenshot'].includes(c.name)),
       false,
     );
+    secretFree(report);
   }
+});
+
+test('login redirect in wait results stops further input and screenshots', async () => {
   const redirect = browserFixture({
     reply: ({name}) =>
       name === 'wait_for'
         ? {data: {snapshot: root([], 'https://other.test/SECRET_LOGIN')}}
         : undefined,
   });
-  assert.equal((await runScenario(redirect.bridge, plan)).status, 'blocked');
+  const report = await runScenario(redirect.bridge, plan);
+  assert.equal(report.status, 'blocked');
+  assert.equal(report.reason, 'SNAPSHOT_ORIGIN_UNVERIFIED');
   assert.equal(
-    redirect.calls.some(c => c.name === 'fill'),
+    redirect.calls.some(c =>
+      ['fill', 'click', 'take_screenshot'].includes(c.name),
+    ),
     false,
   );
+  secretFree(report);
+});
+
+test('sensitivity changes before diagnostic capture prevent screenshots after timeout', async () => {
+  for (const alteration of [
+    {snapshot: root([field, button()]), hasSensitiveFields: true},
+    {snapshot: root([field, button()]), hasSensitiveFields: undefined},
+    {snapshot: root([{...field, protected: true}]), hasSensitiveFields: false},
+  ]) {
+    const f = browserFixture({
+      fail: true,
+      reply: ({name}, calls) =>
+        name === 'take_snapshot' &&
+        calls.some(
+          c =>
+            c.name === 'wait_for' &&
+            Array.isArray(c.args.text) &&
+            c.args.text[0] === 'Сохранено',
+        )
+          ? {data: alteration}
+          : undefined,
+    });
+    const report = await runScenario(f.bridge, plan);
+    assert.equal(report.status, 'blocked');
+    assert.equal(report.reason, 'WAIT_TIMEOUT');
+    assert.equal(
+      report.diagnosticError.message,
+      alteration.hasSensitiveFields === undefined
+        ? 'SENSITIVITY_UNVERIFIED'
+        : 'SENSITIVE_UI',
+    );
+    assert.equal(
+      f.calls.some(c => c.name === 'take_screenshot'),
+      false,
+    );
+    assert.equal(f.calls.at(-1)?.name, 'take_snapshot');
+    secretFree(report);
+  }
 });
 
 test('diagnostic failure does not erase timeout; denied screenshot halts without another call', async () => {
