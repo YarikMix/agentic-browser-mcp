@@ -816,6 +816,572 @@ export function selectNavigationDiagnostic(
   return report;
 }
 
+const clickRelation = navigationChoice(
+  'target',
+  'descendant',
+  'label',
+  'control',
+  'form',
+  'other',
+  'unknown',
+);
+const clickSubmitter = navigationChoice('target', 'control', 'other', 'none');
+const clickCoverage = navigationChoice('available', 'partial', 'unavailable');
+const clickOrigin = navigationChoice('same-origin', 'other-origin', 'unknown');
+const clickEvent = navigationRecord(
+  {
+    order: navigationInteger(32, 1),
+    type: navigationChoice(
+      'pointerdown',
+      'pointerup',
+      'pointercancel',
+      'mousedown',
+      'mouseup',
+      'click',
+      'dblclick',
+      'auxclick',
+      'contextmenu',
+      'focus',
+      'blur',
+      'input',
+      'change',
+      'invalid',
+      'submit',
+    ),
+    target: clickRelation,
+    elapsedMs: navigationTime,
+    trusted: navigationBoolean,
+    cancelable: navigationBoolean,
+    phase: navigationChoice('capture', 'bubble', 'complete'),
+  },
+  {
+    defaultPrevented: navigationBoolean,
+    bubbleObserved: navigationTrue,
+    button: navigationChoice(-1, 0, 1, 2, 3, 4),
+    count: navigationCount,
+    submitter: clickSubmitter,
+  },
+);
+const clickTarget = navigationRecord(
+  {},
+  {
+    kind: navigationChoice(
+      'button',
+      'input',
+      'select',
+      'textarea',
+      'label',
+      'link',
+      'other',
+    ),
+    controlType: navigationChoice('submit', 'reset', 'button', 'other'),
+    ...Object.fromEntries(
+      [
+        'connected',
+        'enabled',
+        'stable',
+        'scrolled',
+        'focused',
+        'documentFocused',
+      ].map(key => [key, navigationBoolean]),
+    ),
+    visibility: navigationChoice('visible', 'hidden'),
+    hit: clickRelation,
+    after: navigationRecord(
+      {},
+      {
+        connected: navigationBoolean,
+        focused: navigationBoolean,
+        documentFocused: navigationBoolean,
+      },
+    ),
+  },
+);
+const clickForm = navigationRecord(
+  {associated: navigationBoolean, submitControl: navigationBoolean},
+  {
+    invalid: navigationTrue,
+    submitObserved: navigationTrue,
+    submitter: clickSubmitter,
+    trusted: navigationBoolean,
+    defaultPrevented: navigationBoolean,
+  },
+);
+const clickRequest = navigationRecord(
+  {
+    order: navigationInteger(16, 1),
+    type: navigationChoice('document', 'fetch', 'xhr', 'beacon'),
+    method: navigationChoice(...METHODS, 'other'),
+    state: navigationChoice('pending', 'finished', 'failed'),
+    elapsedMs: navigationTime,
+  },
+  {
+    httpStatus: navigationStatus,
+    responseMs: navigationTime,
+    completedMs: navigationTime,
+    fromCache: navigationBoolean,
+    fromServiceWorker: navigationBoolean,
+    errorClass: navigationChoice(...Object.keys(navigationNetErrors)),
+    canceled: navigationBoolean,
+    blocked: navigationTrue,
+    redirects: navigationArray(
+      8,
+      navigationRecord(
+        {elapsedMs: navigationTime, origin: clickOrigin},
+        {httpStatus: navigationStatus},
+      ),
+    ),
+  },
+);
+const clickNetwork = navigationRecord(
+  {observation: clickCoverage, requests: navigationArray(16, clickRequest)},
+  {
+    observed: navigationCount,
+    dropped: navigationCount,
+    incomplete: navigationTrue,
+    truncated: navigationTrue,
+  },
+);
+const clickDialog = navigationRecord({
+  type: navigationChoice('dialog'),
+  elapsedMs: navigationTime,
+  dialog: navigationChoice('alert', 'confirm', 'prompt', 'beforeunload'),
+});
+const clickPopup = navigationRecord({
+  type: navigationChoice('popup'),
+  elapsedMs: navigationTime,
+  userGesture: navigationBoolean,
+});
+const clickTransition = navigationRecord({
+  type: navigationChoice(
+    'navigation-start',
+    'document-changed',
+    'same-document',
+  ),
+  elapsedMs: navigationTime,
+  mainFrame: navigationBoolean,
+  origin: clickOrigin,
+});
+function clickEffect(value) {
+  const type = ownData(value, 'type');
+  if (type === 'dialog') {
+    return clickDialog(value);
+  }
+  if (type === 'popup') {
+    return clickPopup(value);
+  }
+  return clickTransition(value);
+}
+const clickEffects = navigationRecord(
+  {observation: clickCoverage, events: navigationArray(8, clickEffect)},
+  {
+    dropped: navigationCount,
+    incomplete: navigationTrue,
+    truncated: navigationTrue,
+  },
+);
+const clickReport = navigationRecord(
+  {
+    stage: navigationChoice(
+      'setup',
+      'availability',
+      'queue',
+      'validation',
+      'admission',
+      'connection',
+      'page-initialization',
+      'resolve',
+      'preparation',
+      'dispatch',
+      'wait',
+      'complete',
+      'response',
+      'unknown',
+    ),
+    dispatch: navigationChoice('not-sent', 'attempted', 'returned', 'unknown'),
+    delivery: navigationChoice(
+      'observed',
+      'other-target',
+      'partial',
+      'not-observed',
+      'unknown',
+    ),
+  },
+  {
+    button: navigationChoice('left', 'right'),
+    count: navigationChoice(1, 2),
+    target: clickTarget,
+    events: navigationArray(32, clickEvent),
+    form: clickForm,
+    elapsedMs: navigationTime,
+    incomplete: navigationTrue,
+    truncated: navigationTrue,
+    network: clickNetwork,
+    effects: clickEffects,
+    late: navigationRecord(
+      {
+        state: navigationChoice('pending', 'updated', 'complete'),
+        elapsedMs: navigationTime,
+      },
+      {network: clickNetwork, effects: clickEffects},
+    ),
+  },
+);
+
+// Проверяем связь событий, а не доверяем заявлению о доставке
+function clickDelivery(report) {
+  const button = report.button === 'right' ? 2 : 0;
+  const events = report.events ?? [];
+  let type = 'click';
+  if (button === 2) {
+    type = events.some(
+      event =>
+        event.type === 'contextmenu' &&
+        event.trusted &&
+        event.button === button,
+    )
+      ? 'contextmenu'
+      : 'auxclick';
+  }
+  let matches = 0;
+  let first = false;
+  let second = false;
+  let other = false;
+  let partial = false;
+  for (const event of events) {
+    if (!event.trusted) {
+      continue;
+    }
+    const related = ['target', 'descendant', 'label', 'control'].includes(
+      event.target,
+    );
+    if (event.type === type && event.button === button) {
+      if (related) {
+        matches++;
+        first ||= event.count === 1;
+        second ||= event.count === 2;
+      } else if (['other', 'form'].includes(event.target)) {
+        other = true;
+      }
+    }
+    partial ||= related && (event.type === 'focus' || event.button === button);
+  }
+  if (
+    matches >= report.count &&
+    (report.count === 1 || button === 2 || (first && second))
+  ) {
+    return 'observed';
+  }
+  if (matches > 0) {
+    return 'partial';
+  }
+  if (other) {
+    return 'other-target';
+  }
+  if (partial) {
+    return 'partial';
+  }
+  // Неполнота сети не определяет доступность DOM; unknown допустим и без событий
+  return undefined;
+}
+
+function validClickCoverage(facts, collection) {
+  if (facts.observation === 'unavailable') {
+    return (
+      facts[collection].length === 0 &&
+      facts.observed === undefined &&
+      facts.dropped === undefined
+    );
+  }
+  if (facts.observation === 'partial') {
+    return facts.incomplete === true;
+  }
+  return facts.incomplete === undefined && facts.truncated === undefined;
+}
+
+export function selectClickDiagnostic(value, {allowLate = false} = {}) {
+  const report = clickReport(value);
+  if (!report || (report.late && !allowLate)) {
+    return;
+  }
+  if (report.dispatch === 'unknown') {
+    if (
+      !['response', 'unknown'].includes(report.stage) ||
+      report.delivery !== 'unknown' ||
+      Object.keys(report).some(
+        key => !['stage', 'dispatch', 'delivery'].includes(key),
+      )
+    ) {
+      return;
+    }
+    return report;
+  }
+  if (report.dispatch === 'not-sent') {
+    if (
+      ![
+        'setup',
+        'availability',
+        'queue',
+        'validation',
+        'admission',
+        'connection',
+        'page-initialization',
+        'resolve',
+        'preparation',
+      ].includes(report.stage) ||
+      report.delivery !== 'unknown' ||
+      ['events', 'network', 'effects', 'late'].some(key =>
+        Object.hasOwn(report, key),
+      )
+    ) {
+      return;
+    }
+    if (
+      !['resolve', 'preparation'].includes(report.stage) &&
+      Object.keys(report).some(
+        key => !['stage', 'dispatch', 'delivery'].includes(key),
+      )
+    ) {
+      return;
+    }
+  } else if (
+    (report.dispatch === 'attempted' && report.stage !== 'dispatch') ||
+    (report.dispatch === 'returned' &&
+      !['wait', 'complete'].includes(report.stage)) ||
+    !report.network ||
+    !report.effects ||
+    !report.button ||
+    !report.count
+  ) {
+    return;
+  }
+  let order = 0;
+  let time = -1;
+  for (const event of report.events ?? []) {
+    if (
+      event.order <= order ||
+      event.elapsedMs < time ||
+      (event.order !== order + 1 && !report.incomplete) ||
+      (event.type === 'submit') !== Object.hasOwn(event, 'submitter') ||
+      (event.defaultPrevented === true && !event.cancelable) ||
+      (event.phase === 'capture' && event.bubbleObserved !== undefined) ||
+      (event.phase === 'bubble' && event.bubbleObserved !== true) ||
+      (event.phase === 'complete'
+        ? event.defaultPrevented === undefined
+        : event.defaultPrevented === false || !report.incomplete)
+    ) {
+      return;
+    }
+    order = event.order;
+    time = event.elapsedMs;
+  }
+  if (report.dispatch !== 'not-sent') {
+    const delivery = clickDelivery(report);
+    if (
+      delivery
+        ? report.delivery !== delivery
+        : !['unknown', 'not-observed'].includes(report.delivery)
+    ) {
+      return;
+    }
+    if (
+      report.delivery === 'not-observed' &&
+      (!report.events || !report.target?.kind)
+    ) {
+      return;
+    }
+  }
+  const form = report.form;
+  if (form) {
+    if (
+      !form.associated &&
+      (form.submitControl || Object.keys(form).length !== 2)
+    ) {
+      return;
+    }
+    const submit = report.events?.findLast(
+      event => event.type === 'submit' && event.target === 'form',
+    );
+    const invalid = report.events?.some(
+      event =>
+        event.type === 'invalid' &&
+        !['other', 'unknown'].includes(event.target),
+    );
+    if (
+      (form.invalid && !invalid) ||
+      (!form.submitObserved &&
+        ['submitter', 'trusted', 'defaultPrevented'].some(key =>
+          Object.hasOwn(form, key),
+        )) ||
+      (form.submitObserved &&
+        (!submit ||
+          form.submitter !== submit.submitter ||
+          form.trusted !== submit.trusted ||
+          (form.defaultPrevented !== undefined &&
+            form.defaultPrevented !== submit.defaultPrevented)))
+    ) {
+      return;
+    }
+  }
+  const requests = new Map();
+  let transitions = 0;
+  for (const facts of [report, report.late]) {
+    if (!facts) {
+      continue;
+    }
+    const network = facts.network;
+    const effects = facts.effects;
+    if (network) {
+      if (
+        !validClickCoverage(network, 'requests') ||
+        (network.observed !== undefined &&
+          network.observed < network.requests.length)
+      ) {
+        return;
+      }
+      let previousOrder = 0;
+      let previousTime = -1;
+      for (const request of network.requests) {
+        if (
+          request.order <= previousOrder ||
+          request.elapsedMs < previousTime ||
+          (request.state === 'pending'
+            ? request.completedMs !== undefined
+            : request.completedMs === undefined) ||
+          (request.state !== 'failed' &&
+            ['errorClass', 'canceled', 'blocked'].some(key =>
+              Object.hasOwn(request, key),
+            )) ||
+          (request.responseMs !== undefined &&
+            request.completedMs !== undefined &&
+            request.responseMs > request.completedMs)
+        ) {
+          return;
+        }
+        previousOrder = request.order;
+        previousTime = request.elapsedMs;
+        let redirectTime = request.elapsedMs;
+        for (const redirect of request.redirects ?? []) {
+          if (redirect.elapsedMs < redirectTime) {
+            return;
+          }
+          redirectTime = redirect.elapsedMs;
+        }
+        const old = requests.get(request.order);
+        if (
+          old &&
+          (old.type !== request.type ||
+            old.method !== request.method ||
+            old.elapsedMs !== request.elapsedMs ||
+            (old.state !== 'pending' && old.state !== request.state) ||
+            [
+              'httpStatus',
+              'responseMs',
+              'completedMs',
+              'errorClass',
+              'canceled',
+              'blocked',
+            ].some(
+              key => Object.hasOwn(old, key) && old[key] !== request[key],
+            ) ||
+            (old.fromCache === true && request.fromCache !== true) ||
+            (old.redirects ?? []).some(
+              (redirect, index) =>
+                JSON.stringify(redirect) !==
+                JSON.stringify(request.redirects?.[index]),
+            ))
+        ) {
+          return;
+        }
+        if (
+          facts === report.late &&
+          (request.elapsedMs > facts.elapsedMs ||
+            (request.responseMs !== undefined &&
+              request.elapsedMs + request.responseMs > facts.elapsedMs) ||
+            (request.completedMs !== undefined &&
+              request.elapsedMs + request.completedMs > facts.elapsedMs))
+        ) {
+          return;
+        }
+        if (facts === report.late && !old && request.elapsedMs >= 5000) {
+          return;
+        }
+        requests.set(request.order, request);
+      }
+    }
+    if (effects) {
+      if (!validClickCoverage(effects, 'events')) {
+        return;
+      }
+      let previousTime = -1;
+      for (const event of effects.events) {
+        if (
+          event.elapsedMs < previousTime ||
+          (facts === report.late &&
+            (event.elapsedMs > facts.elapsedMs ||
+              event.elapsedMs < (report.effects.events.at(-1)?.elapsedMs ?? 0)))
+        ) {
+          return;
+        }
+        previousTime = event.elapsedMs;
+      }
+      transitions += effects.events.length;
+    }
+  }
+  if (requests.size > 16) {
+    return;
+  }
+  for (const request of requests.values()) {
+    transitions += request.redirects?.length ?? 0;
+  }
+  if (
+    transitions > 8 ||
+    [report.network, report.effects].some(
+      facts =>
+        facts &&
+        ((facts.observation !== 'available' && !report.incomplete) ||
+          (facts.truncated && !report.truncated)),
+    )
+  ) {
+    return;
+  }
+  if (report.late) {
+    const late = report.late;
+    if (late.state === 'pending' && (late.network || late.effects)) {
+      return;
+    }
+    for (const key of ['network', 'effects']) {
+      const initial = report[key];
+      const later = late[key];
+      if (
+        later &&
+        (!initial ||
+          initial.observation === 'unavailable' ||
+          (initial.observation === 'partial' &&
+            later.observation !== 'partial') ||
+          ['observed', 'dropped'].some(
+            field =>
+              initial[field] !== undefined &&
+              (later[field] === undefined || later[field] < initial[field]),
+          ))
+      ) {
+        return;
+      }
+    }
+    if (
+      late.state === 'complete' &&
+      (late.elapsedMs < 5000 ||
+        [...requests.values()].some(request => request.state === 'pending') ||
+        ['network', 'effects'].some(
+          key => (late[key] ?? report[key]).observation !== 'available',
+        ))
+    ) {
+      return;
+    }
+  }
+  return report;
+}
+
 function failureDiagnostic(operation, data, stage = 'tool', response) {
   const diagnostic = selectDiagnostic(
     data,
@@ -1041,6 +1607,15 @@ export async function runScenario(tools, input) {
     }
     if (data.reconnected === true) {
       stop('blocked', 'BROWSER_GENERATION_MISMATCH');
+    }
+    if (name === 'click') {
+      const clickDiagnostic = selectClickDiagnostic(
+        ownData(data, 'clickDiagnostic'),
+      );
+      if (clickDiagnostic) {
+        report.clickDiagnostics ??= [];
+        report.clickDiagnostics.push({step: report.step, clickDiagnostic});
+      }
     }
     if (name === 'new_page') {
       const navigationDiagnostic = selectNavigationDiagnostic(

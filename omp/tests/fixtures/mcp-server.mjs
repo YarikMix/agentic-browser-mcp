@@ -337,6 +337,9 @@ async function handle(request) {
         return reply(request.id, failure('BAD_FIXTURE_TARGET'));
       }
       scenarioClicked = true;
+      if (settings.scenario.clickDiagnostic) {
+        data = {clickDiagnostic: settings.scenario.clickDiagnostic};
+      }
     } else if (name === 'wait_for') {
       if (args.pageId !== 7 || args.visible !== true) {
         return reply(request.id, failure('BAD_FIXTURE_WAIT'));

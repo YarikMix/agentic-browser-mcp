@@ -30,6 +30,9 @@ function sourceModules() {
     'src/McpResponse.ts': true,
     'src/TabDiagnostics.ts': true,
     'src/NavigationDiagnostic.ts': true,
+    'src/ClickDiagnostic.ts': true,
+    'src/ClickNetwork.ts': true,
+    'src/utils/clickObservation.ts': true,
     'src/tools/ToolDefinition.ts': true,
     'src/tools/categories.ts': true,
     'src/tools/pages.ts': true,
@@ -57,7 +60,10 @@ function sourceModules() {
       };
     }
     if (relative === 'src/third_party/browser.ts') {
-      return {DevTools: {I18n: {ByteUtilities: {}}}};
+      return {
+        DevTools: {I18n: {ByteUtilities: {}}},
+        CDPSessionEvent: {Disconnected: 'disconnected'},
+      };
     }
     if (relative === 'src/ownership/session-state.mjs') {
       return state;
@@ -107,6 +113,8 @@ export function sourceResponseRuntime() {
     ...load(path.join(root, 'src/ToolHandler.ts')),
     ...load(path.join(root, 'src/McpResponse.ts')),
     ...load(path.join(root, 'src/NavigationDiagnostic.ts')),
+    ...load(path.join(root, 'src/ClickDiagnostic.ts')),
+    ...load(path.join(root, 'src/ClickNetwork.ts')),
     ...load(path.join(root, 'src/tools/snapshot.ts')),
     ...load(path.join(root, 'src/tools/pages.ts')),
     ...load(path.join(root, 'src/tools/ToolDefinition.ts')),
