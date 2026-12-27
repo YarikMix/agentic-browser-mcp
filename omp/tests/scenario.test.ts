@@ -175,7 +175,6 @@ function browserFixture(
                   ? [{id: 'alert', role: 'alert', name: 'SECRET_ALERT'}]
                   : []),
               ]),
-              ...(name === 'take_snapshot' ? {hasSensitiveFields: false} : {}),
             };
           }
           if (name === 'fill') {
@@ -235,11 +234,6 @@ function browserFixture(
           }
           data = {
             ...(override?.data ?? data),
-            ...(name === 'take_snapshot' &&
-            override?.data &&
-            !('hasSensitiveFields' in override.data)
-              ? {hasSensitiveFields: false}
-              : {}),
             agentBrowser: {...meta, ...override?.meta},
           };
           const error =
@@ -1713,7 +1707,6 @@ test('unique, enabled, top document AX match is mandatory, including Iframe and 
     [button('disabled', {disabled: true})],
     [{id: 'frame', role: 'Iframe', children: [button()]}],
     [root([button()], 'https://other.test')],
-    [button('secret', {protected: true})],
     [{...button(), id: undefined, uid: 'old-format'}],
   ]) {
     const f = browserFixture({
@@ -2246,52 +2239,62 @@ test('rendered scenario observations keep only trusted allowlisted exception cla
   secretFree(report);
 });
 
-test('positive or unknown server sensitivity blocks input and screenshots', async () => {
-  for (const signal of [true, undefined]) {
-    const f = browserFixture({
-      reply: ({name}) =>
-        name === 'take_snapshot'
-          ? {
-              data: {
-                snapshot: root([field, button()]),
-                hasSensitiveFields: signal,
-              },
-            }
-          : undefined,
-    });
-    const report = await runScenario(f.bridge, plan);
-    assert.equal(report.status, 'blocked');
-    assert.equal(
-      report.reason,
-      signal === true ? 'SENSITIVE_UI' : 'SENSITIVITY_UNVERIFIED',
-    );
-    assert.equal(
-      f.calls.some(c => ['fill', 'click', 'take_screenshot'].includes(c.name)),
-      false,
-    );
-    secretFree(report);
-  }
-});
+const unrelatedFields = [
+  {id: 'protected', role: 'textbox', name: 'Другое поле', protected: true},
+  {id: 'password-flag', role: 'textbox', name: 'Пароль', password: true},
+  {id: 'password-type', role: 'textbox', name: 'Пароль', inputType: 'password'},
+  {
+    id: 'upload',
+    role: 'button',
+    name: 'Загрузить',
+    inputType: 'file',
+    hidden: true,
+  },
+];
 
-test('structural protection blocks input and screenshots even with a false server signal', async () => {
-  for (const node of [
-    {id: 'password', role: 'textbox', name: 'Название', inputType: 'password'},
-    {id: 'password', role: 'textbox', name: 'Название', protected: true},
-    {id: 'password', role: 'textbox', name: 'Название', password: true},
-    {id: 'upload', role: 'button', name: 'Сохранить', inputType: 'file'},
-  ]) {
-    const f = browserFixture({
-      reply: ({name}) =>
-        name === 'take_snapshot' ? {data: {snapshot: root([node])}} : undefined,
-    });
-    const report = await runScenario(f.bridge, plan);
-    assert.equal(report.status, 'blocked');
-    assert.equal(report.reason, 'SENSITIVE_UI');
-    assert.equal(
-      f.calls.some(c => ['fill', 'click', 'take_screenshot'].includes(c.name)),
-      false,
-    );
-    secretFree(report);
+test('ordinary waits and actions ignore sensitivity hints and unrelated fields in snapshots and wait results', async () => {
+  for (const operation of ['take_snapshot', 'wait_for']) {
+    for (const signal of [undefined, true, false]) {
+      for (const input of [
+        {targetId: 'owned-target', steps: [{wait: 'Ready'}]},
+        plan,
+      ]) {
+        const f = browserFixture({
+          reply: ({name}) =>
+            name === operation
+              ? {
+                  data: {
+                    snapshot: root([field, button(), ...unrelatedFields]),
+                    ...(signal === undefined
+                      ? {}
+                      : {hasSensitiveFields: signal}),
+                  },
+                }
+              : undefined,
+        });
+        const report = await runScenario(f.bridge, input);
+        assert.equal(report.status, 'passed');
+        assert.equal(report.lastVerifiedStep, input.steps.length);
+        assert.equal(report.ui.expectedTextMatched, true);
+        assert.equal(f.clicked.length, input === plan ? 1 : 0);
+        assert.equal(
+          f.calls.filter(c => c.name === 'fill').length,
+          input === plan ? 1 : 0,
+        );
+        assert.equal(
+          f.calls.filter(c => c.name === 'wait_for').length,
+          input === plan ? 2 : 1,
+        );
+        for (const call of f.calls.filter(c => c.name === 'take_snapshot')) {
+          assert.equal(Object.hasOwn(call.args, 'checkSensitiveFields'), false);
+        }
+        assert.equal(
+          f.calls.some(c => c.name === 'take_screenshot'),
+          false,
+        );
+        secretFree(report);
+      }
+    }
   }
 });
 
@@ -2314,11 +2317,14 @@ test('login redirect in wait results stops further input and screenshots', async
   secretFree(report);
 });
 
-test('sensitivity changes before diagnostic capture prevent screenshots after timeout', async () => {
+test('sensitivity hints and unrelated fields do not replace timeout or prevent diagnostic screenshots', async () => {
   for (const alteration of [
     {snapshot: root([field, button()]), hasSensitiveFields: true},
-    {snapshot: root([field, button()]), hasSensitiveFields: undefined},
-    {snapshot: root([{...field, protected: true}]), hasSensitiveFields: false},
+    {snapshot: root([field, button()])},
+    {
+      snapshot: root([field, button(), ...unrelatedFields]),
+      hasSensitiveFields: false,
+    },
   ]) {
     const f = browserFixture({
       fail: true,
@@ -2334,19 +2340,19 @@ test('sensitivity changes before diagnostic capture prevent screenshots after ti
           : undefined,
     });
     const report = await runScenario(f.bridge, plan);
-    assert.equal(report.status, 'blocked');
+    assert.equal(report.status, 'failed');
     assert.equal(report.reason, 'WAIT_TIMEOUT');
+    assert.equal(report.error.operation, 'wait_for');
+    assert.equal(report.step, 4);
+    assert.equal(report.lastVerifiedStep, 1);
+    assert.equal(report.diagnosticError, undefined);
     assert.equal(
-      report.diagnosticError.message,
-      alteration.hasSensitiveFields === undefined
-        ? 'SENSITIVITY_UNVERIFIED'
-        : 'SENSITIVE_UI',
+      report.screenshot.path,
+      '/tmp/chrome-devtools-mcp-ABC123/screenshot.png',
     );
-    assert.equal(
-      f.calls.some(c => c.name === 'take_screenshot'),
-      false,
-    );
-    assert.equal(f.calls.at(-1)?.name, 'take_snapshot');
+    assert.equal(report.screenshot.privacy, 'may_contain_personal_data');
+    assert.equal(f.calls.filter(c => c.name === 'take_screenshot').length, 1);
+    assert.equal(f.calls.at(-1)?.name, 'take_screenshot');
     secretFree(report);
   }
 });
