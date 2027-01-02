@@ -1,0 +1,44 @@
+name: Browser snapshot tests
+on:
+  push:
+    branches: [ci/browser-failure-snapshots]
+permissions:
+  contents: read
+env:
+  BUN_VERSION: '1.4.4'
+  PUPPETEER_SKIP_DOWNLOAD: 'true'
+  NODE_TEST_REPORTER: spec
+  LC_ALL: C.UTF-8
+jobs:
+  probe:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: ./.github/actions/prepare-devtools
+      - name: Build exact parent snapshot
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = a9b16f14c9ee12e2308ab12861c96fceeb80f8f9
+          test "$(git rev-parse HEAD^^{tree})" = b7454737fe52e281262cb6864c0863b43d5990f5
+          git switch --detach a9b16f14c9ee12e2308ab12861c96fceeb80f8f9
+          git log -1 --format='%H %T'
+          npm run build
+          chrome_path=$(node node_modules/puppeteer/lib/puppeteer/node/cli.js browsers install chrome@stable --format '{{path}}')
+          test -x "$chrome_path"
+          echo "PUPPETEER_EXECUTABLE_PATH=$chrome_path" >> "$GITHUB_ENV"
+      - name: GN file checks
+        run: |
+          set -euo pipefail
+          export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--import=$GITHUB_WORKSPACE/build/devtools-frontend/scripts/node_modules_hook.mjs"
+          result=0
+          for path in tests/ToolHandler.test.ts tests/McpResponse.test.ts tests/McpContext.test.ts; do
+            status=0
+            xvfb-run -a npm run test:no-build -- "$path" || status=$?
+            echo "CHECK $path EXIT $status"
+            if [ "$status" -ne 0 ]; then result=1; fi
+          done
+          exit "$result"
