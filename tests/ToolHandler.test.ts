@@ -132,7 +132,13 @@ describe('ToolHandler', () => {
             () => {},
           ).handle(stage === 'validation' ? {unexpected: true} : {
             ...(operation === 'new_page' ? {url: 'https://fixture.test/'} : {}),
+            ...(operation === 'take_snapshot' && stage === 'connection'
+              ? {pageId: 1}
+              : {}),
           });
+          if (stage === 'connection') {
+            sinon.assert.calledOnce(context.ensureBrowser);
+          }
           assert.equal(result.isError, true);
           const data = result.structuredContent;
           assert.ok(data && typeof data === 'object');
@@ -345,7 +351,14 @@ describe('ToolHandler', () => {
         } else {
           context.assertTabListCurrent.onSecondCall().throws(failure);
         }
-        const result = await new ToolHandler(takeSnapshot(args), createMockServerConfig(args), async () => context, () => {}).handle();
+        const result = await new ToolHandler(takeSnapshot(args), createMockServerConfig(args), async () => context, () => {}).handle({pageId: 1});
+        if (phase === 'after-connection') {
+          sinon.assert.calledOnce(context.ensureBrowser);
+          sinon.assert.calledTwice(context.assertTabListCurrent);
+        } else {
+          sinon.assert.notCalled(context.ensureBrowser);
+          sinon.assert.calledOnce(context.assertTabListCurrent);
+        }
         assert.equal(result.isError, true);
         const data = result.structuredContent;
         assert.ok(data && typeof data === 'object');
