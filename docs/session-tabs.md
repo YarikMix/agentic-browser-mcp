@@ -46,6 +46,15 @@ SDK определяет grants и approval: strict workers остаются б�
 явные non-strict списки и root --tools/--no-tools не расширяются. Только обычный
 top-level CLI TUI без явного выбора tools сначала получает get_server_version;
 его успешный awaited tool_result раскрывает tools перед следующим model request.
+`agentBrowser.tools` — снимок grants на входе в вызов, не будущий набор
+Успешный холодный version может добавить `agentBrowser.activation=pending-tool-result`
+только при подтверждённом обычном CLI startup и исходном version-only browser grant
+Метка означает ожидание matching tool_result, не право вызвать list и не гарантию
+активации внутри той же Eval; наличие функции тоже не подтверждает успешный mine
+Параллельные version коррелируются по toolCallId текущего startup и активируют набор
+не более одного раза; agent_end очищает незавершённые заявки без выдачи grants,
+switch и shutdown отсекают старые результаты, host-added tools сохраняются
+Без метки или при отказе не угадывайте grants и не повторяйте операцию автоматически
 Явно выданный отдельный tool доступен без дополнительного version grant.
 При mcp.evalNamespaces маршрут может быть представлен как namespace, но вызывает
 тот же adapter/actor с прежним approval, а не второй generic MCP.

@@ -25,7 +25,7 @@ import {ClearcutLogger} from '../src/telemetry/ClearcutLogger.js';
 import {FilePersistence} from '../src/telemetry/persistence.js';
 import {McpClient, WatchdogMessageType} from '../src/telemetry/types.js';
 import {WatchdogClient} from '../src/telemetry/WatchdogClient.js';
-import {TimeoutError} from '../src/third_party/browser.js';
+import {TimeoutError, type Browser} from '../src/third_party/browser.js';
 import {
   ProtocolError,
   ProtocolErrorCode,
@@ -71,7 +71,7 @@ import {
 } from '../src/tools/ToolDefinition.js';
 import {createTools} from '../src/tools/tools.js';
 import {executeWebMcpTool} from '../src/tools/webmcp.js';
-import {formatToolDiagnostic} from '../src/utils/errorHandling.js';
+import {formatToolDiagnostic, markToolError} from '../src/utils/errorHandling.js';
 import {saveLogsToFile, flushLogs} from '../src/utils/logger.js';
 import {TaskRunner, type TaskQueue} from '../src/utils/TaskRunner.js';
 
@@ -100,6 +100,311 @@ import {
 } from './utils.js';
 
 describe('ToolHandler', () => {
+  for (const structured of [false, true]) {
+    for (const operation of ['list_pages', 'new_page', 'take_snapshot']) {
+      for (const stage of ['setup', 'queue', 'validation', 'connection']) {
+        it(`unmarked failures have bounded stages: ${operation}/${stage} (structured=${structured})`, async () => {
+          const args = createMockParsedArguments({
+            experimentalStructuredContent: structured,
+          });
+          const context = createMockMcpContext();
+          context.ensureBrowser.resolves(createMockPuppeteerBrowser());
+          const original = new Error('fixture failure', {
+            cause: new TypeError('fixture cause'),
+          });
+          if (stage === 'queue') {
+            sinon.stub(context.taskQueue, 'scheduleTask').rejects(original);
+          }
+          if (stage === 'connection') {
+            context.ensureBrowser.rejects(original);
+          }
+          const tool = createTools(args).find(tool => tool.name === operation);
+          assert.ok(tool);
+          const result = await new ToolHandler(
+            tool,
+            createMockServerConfig(args),
+            async () => {
+              if (stage === 'setup') {
+                throw original;
+              }
+              return context;
+            },
+            () => {},
+          ).handle(stage === 'validation' ? {unexpected: true} : {
+            ...(operation === 'new_page' ? {url: 'https://fixture.test/'} : {}),
+          });
+          assert.equal(result.isError, true);
+          const data = result.structuredContent;
+          assert.ok(data && typeof data === 'object');
+          const diagnostic = Reflect.get(data, 'diagnostic');
+          assert.ok(diagnostic && typeof diagnostic === 'object');
+          assert.equal(Reflect.get(diagnostic, 'stage'), stage);
+          if (stage !== 'validation') {
+            assert.match(getTextContent(result.content[0]), /fixture failure\nCause: TypeError: fixture cause/);
+          }
+          assert.equal(Reflect.get(data, 'errorCode'), undefined);
+          const codes: Record<string, string> = {
+            setup: 'SETUP_FAILED',
+            queue: 'QUEUE_FAILED',
+            validation: 'INVALID_BROWSER_ARGUMENTS',
+            connection: 'CONNECTION_FAILED',
+          };
+          assert.deepEqual(Reflect.get(data, 'browserFailure'), {
+            operation,
+            source: 'server',
+            stage,
+            code: codes[stage],
+            outcome: 'refused',
+            ...(operation === 'new_page' ? {creation: 'not-started'} : {}),
+          });
+          sinon.assert.notCalled(context.confirmTabList);
+        });
+      }
+    }
+
+    it(`unmarked admission is bounded and cancellation stays cancellation (structured=${structured})`, async () => {
+      const args = createMockParsedArguments({experimentalStructuredContent: structured});
+      const context = createMockMcpContext();
+      context.assertTabListCurrent.throws(new Error('TAB_LIST_REQUIRED'));
+      const handler = new ToolHandler(takeSnapshot(args), createMockServerConfig(args), async () => context, () => {});
+      const result = await handler.handle();
+      assert.equal(result.isError, true);
+      const data = result.structuredContent;
+      assert.ok(data && typeof data === 'object');
+      assert.equal(Reflect.get(data, 'errorCode'), undefined);
+      assert.deepEqual(Reflect.get(data, 'browserFailure'), {
+        operation: 'take_snapshot', source: 'server', stage: 'admission',
+        code: 'TOOL_UNAVAILABLE', outcome: 'refused',
+      });
+      const controller = new AbortController();
+      controller.abort();
+      await assert.rejects(handler.handle({}, {signal: controller.signal}), {name: 'AbortError'});
+    });
+
+    it(`disabled snapshot refuses admission without connecting (structured=${structured})`, async () => {
+      const args = createMockParsedArguments({
+        experimentalStructuredContent: structured,
+        categoryDebugging: false,
+      });
+      const context = createMockMcpContext();
+      const result = await new ToolHandler(
+        takeSnapshot(args),
+        createMockServerConfig(args),
+        async () => context,
+        () => {},
+      ).handle();
+      assert.equal(result.isError, true);
+      const data = result.structuredContent;
+      assert.ok(data && typeof data === 'object');
+      assert.deepEqual(Reflect.get(data, 'browserFailure'), {
+        operation: 'take_snapshot',
+        source: 'server',
+        stage: 'admission',
+        code: 'TOOL_UNAVAILABLE',
+        outcome: 'refused',
+      });
+      sinon.assert.notCalled(context.ensureBrowser);
+    });
+
+    it(`unknown execution site does not infer a typed reason (structured=${structured})`, async () => {
+      const args = createMockParsedArguments({experimentalStructuredContent: structured});
+      const context = createMockMcpContext();
+      context.ensureBrowser.resolves(createMockPuppeteerBrowser());
+      const tool = {...listPages(args), handler: async () => {
+        throw Object.assign(new Error('TARGET_LOST'), {code: 'TAB_NOT_FOUND'});
+      }};
+      const result = await new ToolHandler(tool, createMockServerConfig(args), async () => context, () => {}).handle();
+      assert.equal(result.isError, true);
+      const data = result.structuredContent;
+      assert.ok(data && typeof data === 'object');
+      assert.equal(Reflect.get(data, 'errorCode'), undefined);
+      assert.deepEqual(Reflect.get(data, 'browserFailure'), {
+        operation: 'list_pages', source: 'server', stage: 'response',
+        code: 'UNCLASSIFIED', outcome: 'failed',
+      });
+    });
+
+    for (const typed of [false, true]) {
+      for (const secondary of [false, true]) {
+        it(`connection ignores forged codes but preserves trusted legacy codes (typed=${typed}, secondary=${secondary}, structured=${structured})`, async () => {
+          const args = createMockParsedArguments({
+            experimentalStructuredContent: structured,
+          });
+          const context = createMockMcpContext();
+          const error = Object.assign(new Error('AGENT_CHROME_TIMEOUT'), {
+            code: 'AGENT_CHROME_TIMEOUT',
+          });
+          if (typed) {
+            markToolError(error, 'AGENT_CHROME_TIMEOUT');
+          }
+          context.ensureBrowser.rejects(error);
+          const formatting = secondary
+            ? sinon.stub(McpResponse.prototype, 'handle').rejects(new Error('secondary formatter'))
+            : undefined;
+          try {
+            const result = await new ToolHandler(
+              listPages(args),
+              createMockServerConfig(args),
+              async () => context,
+              () => {},
+            ).handle();
+            assert.equal(result.isError, true);
+            const data = result.structuredContent;
+            assert.ok(data && typeof data === 'object');
+            assert.equal(
+              Reflect.get(data, 'errorCode'),
+              typed ? 'AGENT_CHROME_TIMEOUT' : undefined,
+            );
+            assert.deepEqual(Reflect.get(data, 'diagnostic'), {
+              stage: 'connection', message: 'Error: AGENT_CHROME_TIMEOUT',
+            });
+            assert.deepEqual(Reflect.get(data, 'browserFailure'), {
+              operation: 'list_pages',
+              source: 'server',
+              stage: 'connection',
+              code: typed ? 'CONNECTION_TIMEOUT' : 'CONNECTION_FAILED',
+              outcome: 'refused',
+            });
+          } finally {
+            formatting?.restore();
+          }
+        });
+      }
+    }
+
+    for (const missing of [false, true]) {
+      it(`missing or untyped connection error cannot claim a timeout (missing=${missing}, structured=${structured})`, async () => {
+        const args = createMockParsedArguments({
+          experimentalStructuredContent: structured,
+        });
+        const context = createMockMcpContext();
+        let accesses = 0;
+        const untyped = Object.defineProperty(new Error('CONNECTION_TIMEOUT'), 'code', {
+          get() {
+            accesses++;
+            throw new Error('fixture code getter');
+          },
+        });
+        context.ensureBrowser.callsFake(async () => {
+          throw missing ? undefined : untyped;
+        });
+        const result = await new ToolHandler(
+          listPages(args), createMockServerConfig(args), async () => context, () => {},
+        ).handle();
+        assert.equal(result.isError, true);
+        const data = result.structuredContent;
+        assert.ok(data && typeof data === 'object');
+        assert.equal(Reflect.get(data, 'errorCode'), undefined);
+        assert.deepEqual(Reflect.get(data, 'browserFailure'), {
+          operation: 'list_pages', source: 'server', stage: 'connection',
+          code: 'CONNECTION_FAILED', outcome: 'refused',
+        });
+        assert.equal(accesses, 0);
+      });
+    }
+
+    it(`own connection deadline alone proves CONNECTION_TIMEOUT (structured=${structured})`, async () => {
+      const clock = sinon.useFakeTimers({toFake: ['setTimeout', 'clearTimeout', 'performance']});
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<Browser>();
+      const args = createMockParsedArguments({experimentalStructuredContent: structured});
+      const context = createMockMcpContext();
+      context.ensureBrowser.callsFake(() => {
+        entered.resolve();
+        return release.promise;
+      });
+      const abandon = sinon.spy();
+      try {
+        const pending = new ToolHandler(listPages(args), createMockServerConfig(args), async () => context, abandon).handle();
+        await entered.promise;
+        await clock.tickAsync(TOOL_CALL_TIMEOUT_MS);
+        const result = await pending;
+        assert.equal(result.isError, true);
+        const data = result.structuredContent;
+        assert.ok(data && typeof data === 'object');
+        assert.deepEqual(Reflect.get(data, 'browserFailure'), {
+          operation: 'list_pages', source: 'server', stage: 'connection',
+          code: 'CONNECTION_TIMEOUT', outcome: 'refused',
+        });
+        sinon.assert.calledOnce(abandon);
+        sinon.assert.notCalled(context.confirmTabList);
+      } finally {
+        release.resolve(createMockPuppeteerBrowser());
+        clock.restore();
+      }
+    });
+
+    for (const phase of ['before-connection', 'after-connection']) {
+      it(`admission preserves TAB_LIST_REQUIRED ${phase} (structured=${structured})`, async () => {
+        const args = createMockParsedArguments({experimentalStructuredContent: structured});
+        const context = createMockMcpContext();
+        context.ensureBrowser.resolves(createMockPuppeteerBrowser());
+        const failure = markToolError(new Error('fixture admission'), 'TAB_LIST_REQUIRED');
+        if (phase === 'before-connection') {
+          context.assertTabListCurrent.throws(failure);
+        } else {
+          context.assertTabListCurrent.onSecondCall().throws(failure);
+        }
+        const result = await new ToolHandler(takeSnapshot(args), createMockServerConfig(args), async () => context, () => {}).handle();
+        assert.equal(result.isError, true);
+        const data = result.structuredContent;
+        assert.ok(data && typeof data === 'object');
+        assert.equal(Reflect.get(data, 'errorCode'), 'TAB_LIST_REQUIRED');
+        assert.deepEqual(Reflect.get(data, 'browserFailure'), {
+          operation: 'take_snapshot', source: 'server', stage: 'admission',
+          code: 'TAB_LIST_REQUIRED', outcome: 'refused',
+        });
+        sinon.assert.notCalled(context.confirmTabList);
+      });
+    }
+
+    for (const notice of [false, true]) {
+      for (const fallback of [false, true]) {
+        for (const neighbor of [false, true]) {
+          it(`notice survives structured false and response fallback (structured=${structured}, notice=${notice}, fallback=${fallback}, neighbor=${neighbor})`, async () => {
+            const args = createMockParsedArguments({experimentalStructuredContent: structured});
+            const context = createMockMcpContext();
+            context.ensureBrowser.resolves(createMockPuppeteerBrowser());
+            context.consumeReconnectNotice.returns(notice);
+            const formatting = fallback ? sinon.stub(McpResponse.prototype, 'handle').rejects(new Error('fixture formatter')) : undefined;
+            try {
+              const tool = neighbor ? defineTool(() => ({
+                name: 'fixture_neighbor', description: 'Fixture',
+                annotations: {category: ToolCategory.NAVIGATION, readOnlyHint: true},
+                schema: {}, blockedByDialog: false, concurrency: 'exclusive',
+                handler: async (_request, response) => { response.appendResponseLine('fixture success'); },
+              }))(args) : listPages(args);
+              const result = await new ToolHandler(tool, createMockServerConfig(args), async () => context, () => {}).handle();
+              assert.equal(result.isError === true, fallback);
+              const data = result.structuredContent;
+              if (!structured && !fallback && !notice) {
+                assert.equal(data, undefined);
+              } else {
+                assert.ok(data && typeof data === 'object');
+                assert.equal(Reflect.get(data, 'reconnected'), notice ? true : undefined);
+                if (neighbor || !fallback) {
+                  assert.equal(Reflect.get(data, 'browserFailure'), undefined);
+                } else {
+                  assert.deepEqual(Reflect.get(data, 'browserFailure'), {
+                    operation: 'list_pages', source: 'server', stage: 'response',
+                    code: 'UNCLASSIFIED', outcome: 'failed',
+                  });
+                }
+                if (!structured && !fallback) {
+                  assert.deepEqual(data, {reconnected: true});
+                }
+              }
+              if (fallback) {
+                sinon.assert.notCalled(context.confirmTabList);
+              }
+            } finally {
+              formatting?.restore();
+            }
+          });
+        }
+      }
+    }
+  }
   for (const phase of ['devtools', 'response']) {
     for (const canceled of [false, true]) {
       it(`keeps cancellation bound to the exact click until ${phase} delivery (canceled=${canceled})`, async () => {

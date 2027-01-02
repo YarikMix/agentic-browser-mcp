@@ -801,6 +801,15 @@ Actions API должен подтвердить успех `verify` и всех 
   сначала доступен только version; успешный awaited tool_result активирует набор
   перед следующим model request, не agent_end. На switch снимается только
   собственная автоматическая активация; host-added tools остаются.
+  `agentBrowser.tools` сохраняет входной снимок grants даже у холодного version
+  Только ожидающий matching tool_result обычного startup получает
+  `agentBrowser.activation=pending-tool-result`, без обещания grants в той же Eval
+  Наличие функции не доказывает успешный mine и не разрешает повтор операции
+  Корреляция по startup и toolCallId не теряется при параллельных version,
+  набор добавляется один раз; agent_end очищает заявки без активации
+  Switch дожидается начатой смены набора перед удалением собственных имён,
+  старые результаты не открывают tools следующего диалога
+  Restricted/explicit grants и уже доступный list не получают эту метку
   Для исходников (`src/cli.ts`) и npm (`dist/cli.js`) путь запуска должен
   совпасть с объявленным самим CLI через `workerHostEntry()`. Плагин не ищет
   пакет SDK через Bun при старте. Упакованный standalone сохраняет пару `omp` +

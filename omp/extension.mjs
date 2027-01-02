@@ -268,29 +268,81 @@ async function agentBrowser(api) {
   let epoch = 0;
   let stopped = false;
   let startup;
-  let activation;
+  const changingTools = new Set();
   const versionName = createMCPToolName(
     'chrome-devtools',
     'get_server_version',
   );
+  const listName = createMCPToolName('chrome-devtools', 'list_pages');
+  const changeTools = async active => {
+    const changing = Promise.resolve(api.setActiveTools(active));
+    changingTools.add(changing);
+    try {
+      await changing;
+    } finally {
+      changingTools.delete(changing);
+    }
+  };
+  function pendingActivation(ctx, id, generation, toolCallId) {
+    return Boolean(
+      startup &&
+        !startup.committing &&
+        !stopped &&
+        startup.id === id &&
+        startup.epoch === generation &&
+        epoch === generation &&
+        id === ctx.sessionManager.getSessionId() &&
+        startup.pending.has(toolCallId) &&
+        ctx.agent.kind === 'main' &&
+        ctx.mode === 'tui',
+    );
+  }
   const names = await registerBrowserTools(
     api,
     {
       async execute(id, name, params, context) {
         const actorPool = pool;
         const invocationEpoch = epoch;
-        const result = await actorPool.execute(id, name, params, context);
-        if (
+        const candidate = startup;
+        const toolCallId = context.toolCallId;
+        const granted = context.tools;
+        const eligible =
           name === 'get_server_version' &&
-          !result.isError &&
-          !stopped &&
-          actorPool === pool &&
-          epoch === invocationEpoch &&
-          id === context.ctx.sessionManager.getSessionId()
-        ) {
-          activation = {id, epoch, toolCallId: context.toolCallId};
+          candidate &&
+          granted?.length === 1 &&
+          granted[0] === versionName;
+        if (eligible) {
+          candidate.pending.set(toolCallId, false);
         }
-        return result;
+        try {
+          const result = await actorPool.execute(id, name, params, context);
+          if (
+            eligible &&
+            !result.isError &&
+            actorPool === pool &&
+            pendingActivation(context.ctx, id, invocationEpoch, toolCallId) &&
+            (await ordinaryCliRoot(context.ctx)) &&
+            pendingActivation(context.ctx, id, invocationEpoch, toolCallId) &&
+            startup === candidate
+          ) {
+            const active = api.getActiveTools();
+            if (
+              active.includes(versionName) &&
+              !active.includes(listName) &&
+              candidate.base.every(entry => active.includes(entry))
+            ) {
+              candidate.pending.set(toolCallId, true);
+              result.details.structuredContent.agentBrowser.activation =
+                'pending-tool-result';
+              return result;
+            }
+          }
+          candidate?.pending.delete(toolCallId);
+          return result;
+        } catch (error) {
+          candidate?.pending.delete(toolCallId);
+          throw error;
+        }
       },
     },
     tools,
@@ -309,31 +361,45 @@ async function agentBrowser(api) {
     if (names.some(name => active.includes(name))) {
       return;
     }
-    startup = {id, epoch, base: active};
+    startup = {
+      id,
+      epoch,
+      base: active,
+      pending: new Map(),
+      committing: false,
+      writing: false,
+    };
     automatic.add(versionName);
-    await api.setActiveTools([...active, versionName]);
+    await changeTools([...active, versionName]);
   };
   api.on('session_start', (_event, ctx) => start(ctx, epoch));
   // tool_result ожидается до следующей сборки схем, agent_end завершает весь запрос.
   api.on('tool_result', async (event, ctx) => {
-    const pending = activation;
+    const pending = startup;
     if (
-      !pending ||
       event.toolName !== versionName ||
-      event.toolCallId !== pending.toolCallId
+      !pending?.pending.get(event.toolCallId)
     ) {
       return;
     }
-    activation = undefined;
+    const eligible = pendingActivation(
+      ctx,
+      pending.id,
+      pending.epoch,
+      event.toolCallId,
+    );
+    pending.pending.delete(event.toolCallId);
+    if (event.isError || !eligible) {
+      return;
+    }
+    // Один результат резервирует смену набора до первой асинхронной проверки
+    const committing = {};
+    pending.committing = committing;
     if (
-      event.isError ||
-      !startup ||
-      stopped ||
-      pending.epoch !== epoch ||
-      startup.epoch !== epoch ||
-      pending.id !== startup.id ||
-      pending.id !== ctx.sessionManager.getSessionId() ||
       !(await ordinaryCliRoot(ctx)) ||
+      pending.committing !== committing ||
+      startup !== pending ||
+      stopped ||
       pending.epoch !== epoch ||
       pending.id !== ctx.sessionManager.getSessionId()
     ) {
@@ -342,7 +408,8 @@ async function agentBrowser(api) {
     const active = api.getActiveTools();
     if (
       !active.includes(versionName) ||
-      !startup.base.every(name => active.includes(name))
+      active.includes(listName) ||
+      !pending.base.every(name => active.includes(name))
     ) {
       return;
     }
@@ -350,24 +417,42 @@ async function agentBrowser(api) {
     for (const name of added) {
       automatic.add(name);
     }
-    await api.setActiveTools([...active, ...added]);
-    startup = undefined;
+    pending.writing = true;
+    await changeTools([...active, ...added]);
+    if (startup === pending && pending.epoch === epoch) {
+      startup = undefined;
+    }
+  });
+  api.on('agent_end', () => {
+    if (startup) {
+      startup.pending.clear();
+      // Проверку отменяем, но начатая запись сохраняет singleflight до завершения
+      if (!startup.writing) {
+        startup.committing = false;
+      }
+    }
   });
   api.on('session_switch', async (_event, ctx) => {
     const generation = ++epoch;
-    activation = undefined;
     startup = undefined;
     const previous = pool;
     pool = new BrowserSessionPool(options);
     owned.add(pool);
-    const active = api.getActiveTools();
-    const removed = active.filter(name => !automatic.has(name));
-    automatic.clear();
     try {
-      if (removed.length !== active.length) {
-        await api.setActiveTools(removed);
+      // Отложенная запись старого набора должна завершиться до его удаления
+      await Promise.all(changingTools);
+      if (stopped || generation !== epoch) {
+        return;
       }
-      await start(ctx, generation);
+      const active = api.getActiveTools();
+      const removed = active.filter(name => !automatic.has(name));
+      automatic.clear();
+      if (removed.length !== active.length) {
+        await changeTools(removed);
+      }
+      if (!stopped && generation === epoch) {
+        await start(ctx, generation);
+      }
     } finally {
       try {
         await previous.close();
@@ -379,7 +464,8 @@ async function agentBrowser(api) {
   api.on('session_shutdown', async () => {
     stopped = true;
     epoch++;
-    activation = undefined;
+    startup = undefined;
+    await Promise.all(changingTools);
     await Promise.allSettled([...owned].map(entry => entry.close()));
     owned.clear();
   });

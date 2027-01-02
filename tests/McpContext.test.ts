@@ -38,6 +38,7 @@ import {
 import {TabOwnershipContext} from '../src/TabOwnershipContext.js';
 import {TabSwitchBridge} from '../src/TabSwitchBridge.js';
 import {TextSnapshot} from '../src/TextSnapshot.js';
+import {ToolHandler} from '../src/ToolHandler.js';
 import {
   type Browser,
   BrowserContext,
@@ -49,7 +50,7 @@ import {
   type Target,
   TargetType,
 } from '../src/third_party/browser.js';
-import {selectPage} from '../src/tools/pages.js';
+import {listPages, selectPage} from '../src/tools/pages.js';
 import {resolveCanonicalPath} from '../src/utils/files.js';
 import {stableIdSymbol} from '../src/utils/id.js';
 import {TAB_SWITCH_MARKER_URL} from '../src/utils/tabSwitchOrigin.js';
@@ -67,6 +68,7 @@ import {
   createMockCDPSession,
   createMockMcpPage,
   createMockMcpResponse,
+  createMockParsedArguments,
   createMockTabOwnershipContext,
   createMockWebWorker,
   createMockVisibilityDocument,
@@ -87,6 +89,152 @@ import {
   withMcpContext,
   stabilizeStructuredContent,
 } from './utils.js';
+
+describe('McpContext browser failure inventory', () => {
+  for (const structured of [false, true]) {
+    for (const warm of [false, true]) {
+      for (const vanished of [false, true]) {
+        it(`selected initialization fails at cold or warm inventory (warm=${warm}, vanished=${vanished}, structured=${structured})`, async () => {
+          const connection = createMockPuppeteerConnection();
+          const browser = createMockPuppeteerBrowser(connection);
+          const pptrPage = createMockPuppeteerPage();
+          const target = createMockPuppeteerTarget({page: pptrPage});
+          browser.targets.returns([target]);
+          connection.send.withArgs('Target.getTargets').resolves({
+            targetInfos: [target._getTargetInfo()],
+          });
+          const ownership = createMockTabOwnershipContext();
+          const args = createMockParsedArguments({
+            experimentalStructuredContent: structured,
+            performanceCrux: false,
+          });
+          const config = createMockServerConfig(args);
+          const context = McpContext.create(undefined, {
+            config,
+            taskRunner: new TaskRunner(),
+            getBrowser: async () => browser,
+            tabOwnership: ownership,
+            heapSnapshotManager: sinon.createStubInstance(HeapSnapshotManager),
+          });
+          sinon.stub(context, 'getDevToolsData').resolves(undefined);
+          const confirm = sinon.spy(context, 'confirmTabList');
+          const init = sinon.stub(McpPage.prototype, 'init').resolves();
+          const entered = Promise.withResolvers<void>();
+          const release = Promise.withResolvers<void>();
+          try {
+            if (warm) {
+              await context.ensureBrowser();
+            }
+            init.callsFake(async () => {
+              entered.resolve();
+              await release.promise;
+              throw new Error('fixture selected init failed');
+            });
+            const pending = new ToolHandler(
+              listPages(args), config, async () => context, () => {},
+            ).handle({ownership: 'mine'});
+            await entered.promise;
+            if (vanished) {
+              pptrPage.isClosed.returns(true);
+              browser.targets.returns([]);
+              browser.emit('targetdestroyed', target);
+            }
+            release.resolve();
+            const result = await pending;
+            assert.equal(result.isError, true);
+            const data = result.structuredContent;
+            assert.ok(data && typeof data === 'object');
+            assert.equal(Reflect.get(data, 'pages'), undefined);
+            assert.match(
+              JSON.stringify(Reflect.get(data, 'diagnostic')),
+              /fixture selected init failed/,
+            );
+            assert.deepEqual(Reflect.get(data, 'browserFailure'), {
+              operation: 'list_pages', source: 'server', stage: warm ? 'inventory' : 'connection',
+              code: vanished ? 'TARGET_LOST' : 'INVENTORY_FAILED', outcome: warm ? 'failed' : 'refused',
+            });
+            sinon.assert.notCalled(confirm);
+          } finally {
+            release.resolve();
+            context.dispose();
+            init.restore();
+          }
+        });
+      }
+    }
+
+    for (const timing of ['before-lookup', 'pending-lookup']) {
+      it(`mine separates vanished wrapper from store failure ${timing} (structured=${structured})`, async () => {
+        const connection = createMockPuppeteerConnection();
+        const browser = createMockPuppeteerBrowser(connection);
+        const target = createMockPuppeteerTarget();
+        browser.targets.returns([target]);
+        connection.send.withArgs('Target.getTargets').resolves({
+          targetInfos: [target._getTargetInfo()],
+        });
+        const ownership = createMockTabOwnershipContext();
+        ownership.sessionInfo.resolves({sessionId: 'fixture-owner'});
+        const init = sinon.stub(McpPage.prototype, 'init').resolves();
+        const args = createMockParsedArguments({
+          experimentalStructuredContent: structured,
+          performanceCrux: false,
+        });
+        const context = await createConnectedMcpContext(browser, {
+          config: createMockServerConfig(args),
+          tabOwnership: ownership,
+          heapSnapshotManager: sinon.createStubInstance(HeapSnapshotManager),
+        });
+        sinon.stub(context, 'getDevToolsData').resolves(undefined);
+        const page = context.getSelectedMcpPage();
+        const entered = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        const getPageOwnership = context.getPageOwnership.bind(context);
+        const lookup = sinon.stub(context, 'getPageOwnership').callThrough();
+        const confirm = sinon.spy(context, 'confirmTabList');
+        if (timing === 'before-lookup') {
+          lookup.callsFake(async pageId => {
+            entered.resolve();
+            await release.promise;
+            return await getPageOwnership(pageId);
+          });
+        } else {
+          ownership.getOwnership.callsFake(async () => {
+            entered.resolve();
+            await release.promise;
+            return {state: 'owned', sessionId: 'fixture-owner'};
+          });
+        }
+        const pending = new ToolHandler(
+          listPages(args),
+          createMockServerConfig(args),
+          async () => context,
+          () => {},
+        ).handle({ownership: 'mine'});
+        try {
+          await entered.promise;
+          browser.targets.returns([]);
+          browser.emit('targetdestroyed', target);
+          assert.throws(() => context.getPageById(page.id), /No page found/);
+          release.resolve();
+          const result = await pending;
+          assert.equal(result.isError, true);
+          const data = result.structuredContent;
+          assert.ok(data && typeof data === 'object');
+          assert.equal(Reflect.get(data, 'pages'), undefined);
+          assert.deepEqual(Reflect.get(data, 'browserFailure'), {
+            operation: 'list_pages', source: 'server', stage: 'ownership',
+            code: 'TARGET_LOST', outcome: 'failed',
+          });
+          sinon.assert.notCalled(confirm);
+        } finally {
+          release.resolve();
+          context.dispose();
+          init.restore();
+        }
+      });
+    }
+  }
+});
 
 describe('McpContext native tab pairs', () => {
   async function setupPair(options: Partial<ParsedArguments> = {}) {
@@ -460,6 +608,10 @@ describe('McpContext network override lifecycle', () => {
       const result = await response.handle(context);
       assert.ok(result.structuredContent);
       const pages = Reflect.get(result.structuredContent, 'pages');
+      assert.equal(
+        Reflect.get(result.structuredContent, 'browserFailure'),
+        undefined,
+      );
       assert.equal(pages[0].id, page.id);
       assert.equal(pages[0].navigationDiagnostic, undefined);
       assert.equal(pages[0].clickDiagnostic, undefined);

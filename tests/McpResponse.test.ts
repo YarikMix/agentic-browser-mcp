@@ -24,6 +24,7 @@ import {
 } from '../src/processors/PerformanceTrace.js';
 import {TabDiagnostics} from '../src/TabDiagnostics.js';
 import {TextSnapshot} from '../src/TextSnapshot.js';
+import {ToolHandler} from '../src/ToolHandler.js';
 import {DevTools} from '../src/third_party/browser.js';
 import {
   closePage,
@@ -65,6 +66,7 @@ import {
   createMockMcpWorker,
   createMockObjectInfo,
   createMockParsedArguments,
+  createMockPuppeteerBrowser,
   createMockPuppeteerTarget,
   createMockServerConfig,
   createMockWebMCPTool,
@@ -104,6 +106,125 @@ after(() => {
 });
 
 describe('McpResponse', () => {
+  for (const structured of [false, true]) {
+    for (const failure of [
+      'OWNERSHIP_BUSY',
+      'OWNERSHIP_STORE_UNAVAILABLE',
+      'BROWSER_ID_UNAVAILABLE',
+    ] satisfies Array<
+      'OWNERSHIP_BUSY' | 'OWNERSHIP_STORE_UNAVAILABLE' | 'BROWSER_ID_UNAVAILABLE'
+    >) {
+      it(`mine separates store failure from unverified ownership: ${failure} (structured=${structured})`, async () => {
+        const args = createMockParsedArguments({
+          experimentalStructuredContent: structured,
+        });
+        const own = createMockMcpPage({id: 1});
+        const unknown = createMockMcpPage({id: 2});
+        const context = createMockMcpContext({selectedPage: own});
+        context.ensureBrowser.resolves(createMockPuppeteerBrowser());
+        context.getPages.returns([own, unknown]);
+        context.getPageById.withArgs(1).returns(own);
+        context.getPageById.withArgs(2).returns(unknown);
+        context.getPageOwnership.withArgs(1).resolves({
+          state: 'self', ownerSessionId: 'fixture-owner', canClose: true,
+        });
+        context.getPageOwnership.withArgs(2).resolves({
+          state: 'unknown', canClose: false, errorCode: failure,
+        });
+        const result = await new ToolHandler(
+          listPages(args),
+          createMockServerConfig(args),
+          async () => context,
+          () => {},
+        ).handle({ownership: 'mine'});
+        assert.equal(result.isError, true);
+        const data = result.structuredContent;
+        assert.ok(data && typeof data === 'object');
+        assert.equal(Reflect.get(data, 'pages'), undefined);
+        assert.equal(Reflect.get(data, 'errorCode'), failure);
+        assert.deepEqual(Reflect.get(data, 'browserFailure'), {
+          operation: 'list_pages', source: 'server', stage: 'ownership',
+          code: failure === 'BROWSER_ID_UNAVAILABLE' ? 'OWNERSHIP_UNVERIFIED' : failure,
+          outcome: 'failed',
+        });
+        sinon.assert.notCalled(context.confirmTabList);
+      });
+    }
+
+    for (const replacement of [false, true]) {
+      it(`mine rejects vanished exact wrapper while ownership lookup is pending (replacement=${replacement}, structured=${structured})`, async () => {
+        const args = createMockParsedArguments({
+          experimentalStructuredContent: structured,
+        });
+        const page = createMockMcpPage({id: 7});
+        const next = createMockMcpPage({id: 7});
+        const context = createMockMcpContext({selectedPage: page});
+        context.ensureBrowser.resolves(createMockPuppeteerBrowser());
+        context.getPageById.withArgs(7).returns(page);
+        const entered = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        context.getPageOwnership.callsFake(async () => {
+          entered.resolve();
+          await release.promise;
+          return {state: 'self', ownerSessionId: 'fixture-owner', canClose: true};
+        });
+        const pending = new ToolHandler(
+          listPages(args),
+          createMockServerConfig(args),
+          async () => context,
+          () => {},
+        ).handle({ownership: 'mine'});
+        try {
+          await entered.promise;
+          if (replacement) {
+            context.getPageById.withArgs(7).returns(next);
+            context.getPages.returns([next]);
+          } else {
+            context.getPageById.withArgs(7).throws(new Error('No page found'));
+            context.getPages.returns([]);
+            page.isClosed.returns(true);
+          }
+          release.resolve();
+          const result = await pending;
+          assert.equal(result.isError, true);
+          const data = result.structuredContent;
+          assert.ok(data && typeof data === 'object');
+          assert.equal(Reflect.get(data, 'pages'), undefined);
+          assert.deepEqual(Reflect.get(data, 'browserFailure'), {
+            operation: 'list_pages', source: 'server', stage: 'ownership',
+            code: 'TARGET_LOST', outcome: 'failed',
+          });
+          sinon.assert.notCalled(context.confirmTabList);
+        } finally {
+          release.resolve();
+        }
+      });
+    }
+
+    it(`empty mine remains successful without browserFailure (structured=${structured})`, async () => {
+      const args = createMockParsedArguments({
+        experimentalStructuredContent: structured,
+      });
+      const page = createMockMcpPage({id: 7});
+      const context = createMockMcpContext({selectedPage: page});
+      context.getPageById.withArgs(7).returns(page);
+      const browser = createMockPuppeteerBrowser();
+      context.ensureBrowser.resolves(browser);
+      const result = await new ToolHandler(
+        listPages(args),
+        createMockServerConfig(args),
+        async () => context,
+        () => {},
+      ).handle({ownership: 'mine'});
+      assert.notEqual(result.isError, true);
+      const data = result.structuredContent;
+      if (data) {
+        assert.equal(Reflect.get(data, 'browserFailure'), undefined);
+        assert.equal(Reflect.get(data, 'pages'), undefined);
+      }
+      sinon.assert.calledOnceWithExactly(context.confirmTabList, browser);
+    });
+  }
   it('cancels only the exact observation and detaches cancellation on terminal cleanup', async () => {
     const first = await createMockClickObservation();
     const next = await createMockClickObservation();

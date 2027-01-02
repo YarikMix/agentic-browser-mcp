@@ -948,7 +948,264 @@ test('19.5 native loader and real Eval bridge', async () => {
   }
 });
 
-test('cold CLI exposes only version and preserves host tools through awaited activation and switch', async () => {
+interface ActivationGate {
+  promise: Promise<void>;
+  resolve: () => void;
+}
+
+function deferred(): ActivationGate {
+  return Promise.withResolvers<void>();
+}
+
+async function activationFixture() {
+  const f = await nativePluginFixture();
+  const argv = process.argv;
+  const execPath = process.execPath;
+  process.execPath = '/fixture/bin/omp-dev';
+  process.argv = [process.execPath, '/$bunfs/root/omp'];
+  type Handler = (event: object, context: typeof ctx) => unknown;
+  interface Tool {
+    name: string;
+    execute(id: string, params: object, signal: AbortSignal, update: undefined, context: typeof ctx): Promise<{
+      isError?: boolean;
+      details: {structuredContent: {agentBrowser: {tools?: string[]; activation?: string}}};
+    }>;
+  }
+  const handlers = new Map<string, Handler[]>();
+  const registered = new Map<string, Tool>();
+  let active = ['read'];
+  let pause: ActivationGate | undefined;
+  const entered = deferred();
+  const changes: string[][] = [];
+  const ctx = {
+    agent: {kind: 'main'}, mode: 'tui', hasUI: true,
+    sessionManager: {getSessionId: () => 'fixture-conversation'},
+  };
+  const api = {
+    on(name: string, handler: Handler) {
+      handlers.set(name, [...(handlers.get(name) ?? []), handler]);
+    },
+    registerTool(tool: Tool) { registered.set(tool.name, tool); },
+    registerTranscriptPresenter() {},
+    getActiveTools: () => [...active],
+    async setActiveTools(names: string[]) {
+      changes.push([...names]);
+      if (pause) {
+        const gate = pause;
+        pause = undefined;
+        entered.resolve();
+        await gate.promise;
+      }
+      active = [...names];
+    },
+  };
+  // Копия плагина выбирается fixture во время исполнения, не из установленного окружения
+  const {default: extension} = await import(f.entry);
+  await extension(api);
+  const versionName = native.createMCPToolName('chrome-devtools', 'get_server_version');
+  const listName = native.createMCPToolName('chrome-devtools', 'list_pages');
+  const emit = async (name: string, event = {}) => {
+    await Promise.all((handlers.get(name) ?? []).map(handler => handler(event, ctx)));
+  };
+  return {
+    ...f, api, ctx, versionName, listName, changes, entered,
+    emit,
+    active: () => [...active],
+    holdChange() { pause = deferred(); return pause; },
+    execute: (id: string) => {
+      const tool = registered.get(versionName);
+      assert.ok(tool);
+      return tool.execute(id, {}, new AbortController().signal, undefined, ctx);
+    },
+    result: (id: string, isError = false) => emit('tool_result', {toolName: versionName, toolCallId: id, isError}),
+    async close() {
+      await emit('session_shutdown');
+      process.argv = argv;
+      process.execPath = execPath;
+      await f.close();
+    },
+  };
+}
+
+test('cold version marks pending without predicting list grant', async () => {
+  const f = await activationFixture();
+  try {
+    await f.emit('session_start');
+    const result = await f.execute('cold');
+    assert.deepEqual(result.details.structuredContent.agentBrowser.tools, [f.versionName]);
+    assert.equal(result.details.structuredContent.agentBrowser.activation, 'pending-tool-result');
+    assert.equal(f.active().includes(f.listName), false);
+    assert.equal((await f.trace()).filter(entry => entry.params?.name === 'list_pages').length, 0);
+    await f.result('cold');
+    assert.equal(f.active().includes(f.listName), true);
+  } finally { await f.close(); }
+});
+
+test('concurrent version results commit activation once', async () => {
+  const f = await activationFixture();
+  try {
+    await f.emit('session_start');
+    await Promise.all([f.execute('first'), f.execute('second')]);
+    await f.result('foreign');
+    assert.equal(f.active().includes(f.listName), false);
+    await f.result('second', true);
+    await Promise.all([f.result('first'), f.result('first')]);
+    await f.result('second');
+    assert.equal(f.active().includes(f.listName), true);
+    assert.equal(f.changes.filter(names => names.includes(f.listName)).length, 1);
+  } finally { await f.close(); }
+});
+
+for (const phase of ['validation', 'setActiveTools']) {
+  test(`switch fences delayed activation during ${phase}`, async () => {
+    const f = await activationFixture();
+    let gate: ActivationGate | undefined;
+    try {
+      await f.emit('session_start');
+      await f.execute('old');
+      await f.api.setActiveTools([...f.active(), 'host-added']);
+      if (phase === 'setActiveTools') { gate = f.holdChange(); }
+      const activating = f.result('old');
+      if (gate) { await f.entered.promise; }
+      const switching = f.emit('session_switch');
+      gate?.resolve();
+      await Promise.all([activating, switching]);
+      await f.result('old');
+      assert.deepEqual(f.active(), ['read', 'host-added', f.versionName]);
+    } finally { gate?.resolve(); await f.close(); }
+  });
+}
+
+for (const namespaces of [false, true]) {
+  test(`nested Eval keeps the version input grant snapshot (${namespaces})`, async () => {
+    const f = await nativePluginFixture();
+    const host = await agentFixture();
+    const argv = process.argv;
+    const execPath = process.execPath;
+    process.execPath = '/fixture/bin/omp-dev';
+    process.argv = [process.execPath, '/$bunfs/root/omp'];
+    const versionName = native.createMCPToolName('chrome-devtools', 'get_server_version');
+    const listName = native.createMCPToolName('chrome-devtools', 'list_pages');
+    try {
+      const {session} = await sdk.createAgentSession({
+        ...host.options,
+        settings: sdk.Settings.isolated({'mcp.evalNamespaces': namespaces}),
+        additionalExtensionPaths: [f.entry],
+      });
+      try {
+        await startHost(session, 'tui');
+        const evaluate = session.getToolByName('eval');
+        assert.ok(evaluate);
+        const invoke = namespaces ? 'chrome_devtools.get_server_version' : `tool.${versionName}`;
+        const result = await evaluate.execute('nested-cold', {
+          language: 'js',
+          code: `
+            const value = await ${invoke}({});
+            const data = ${namespaces ? 'value.structured ?? value' : 'value.details?.structuredContent'};
+            if (JSON.stringify(data.agentBrowser.tools) !== ${JSON.stringify(JSON.stringify([versionName]))} ||
+                data.agentBrowser.activation !== "pending-tool-result") {
+              throw new Error("Version predicted grants or lost activation status");
+            }
+            console.log(typeof ${namespaces ? 'chrome_devtools.list_pages' : `tool.${listName}`});
+          `,
+        }, new AbortController().signal);
+        assert.equal(result.isError, undefined);
+        assert.equal((await f.trace()).filter(entry => entry.params?.name === 'list_pages').length, 0);
+      } finally { await session.dispose(); }
+    } finally {
+      process.argv = argv;
+      process.execPath = execPath;
+      await host.close();
+      await f.close();
+    }
+  });
+}
+
+test('restricted grants never imply pending', async () => {
+  const f = await activationFixture();
+  try {
+    const missing = await f.execute('missing-startup');
+    assert.equal(missing.details.structuredContent.agentBrowser.activation, undefined);
+    await f.emit('session_start');
+    await f.api.setActiveTools(['read', f.versionName, f.listName]);
+    const active = await f.execute('already-listed');
+    assert.equal(active.details.structuredContent.agentBrowser.activation, undefined);
+    await f.result('already-listed');
+    assert.deepEqual(f.active(), ['read', f.versionName, f.listName]);
+  } finally { await f.close(); }
+});
+
+for (const restriction of ['explicit', 'no-tools', 'worker', 'version-error']) {
+  test(`restricted version omits pending activation (${restriction})`, async () => {
+    const f = await activationFixture();
+    try {
+      await f.emit('session_start');
+      if (restriction === 'explicit') { process.argv.push('--tools', f.versionName); }
+      if (restriction === 'no-tools') { process.argv.push('--no-tools'); }
+      if (restriction === 'worker') { f.ctx.agent.kind = 'task'; }
+      if (restriction === 'version-error') {
+        await f.control({version: {...version, pluginVersion: '0.0.0-y.0000000'}});
+      }
+      const result = await f.execute('restricted');
+      if (restriction === 'version-error') { assert.equal(result.isError, true); }
+      assert.equal(result.details.structuredContent.agentBrowser.activation, undefined);
+      await f.result('restricted');
+      assert.deepEqual(f.active(), ['read', f.versionName]);
+    } finally { await f.close(); }
+  });
+}
+
+test('agent end preserves activation singleflight until the pending tool-set write finishes', async () => {
+  const f = await activationFixture();
+  let gate: ActivationGate | undefined;
+  let activating: Promise<void> | undefined;
+  let switching: Promise<void> | undefined;
+  try {
+    await f.emit('session_start');
+    await f.execute('version-a');
+    gate = f.holdChange();
+    activating = f.result('version-a');
+    await f.entered.promise;
+    await f.emit('agent_end');
+    const second = await f.execute('version-b');
+    await f.result('version-b');
+    switching = f.emit('session_switch');
+    gate.resolve();
+    await Promise.all([activating, switching]);
+    assert.equal(f.changes.filter(names => names.includes(f.listName)).length, 1);
+    assert.equal(second.details.structuredContent.agentBrowser.activation, undefined);
+    assert.deepEqual(f.active(), ['read', f.versionName]);
+  } finally {
+    gate?.resolve();
+    await Promise.all([activating, switching]);
+    await f.close();
+  }
+});
+
+test('agent end fences activation already awaiting validation', async () => {
+  const f = await activationFixture();
+  try {
+    await f.emit('session_start');
+    await f.execute('ending');
+    const activating = f.result('ending');
+    await f.emit('agent_end');
+    await activating;
+    assert.deepEqual(f.active(), ['read', f.versionName]);
+  } finally { await f.close(); }
+});
+
+test('agent end discards unmatched activation without adding grants', async () => {
+  const f = await activationFixture();
+  try {
+    await f.emit('session_start');
+    await f.execute('unmatched');
+    await f.emit('agent_end');
+    await f.result('unmatched');
+    assert.deepEqual(f.active(), ['read', f.versionName]);
+  } finally { await f.close(); }
+});
+
+test('cold CLI preserves a host-added list grant without expanding it through version or switch', async () => {
   const f = await nativePluginFixture();
   const host = await agentFixture();
   const argv = process.argv;
@@ -996,7 +1253,8 @@ test('cold CLI exposes only version and preserves host tools through awaited act
       );
       assert.equal(result.isError, undefined);
       assert.ok(session.extensionRunner);
-      assert.equal(session.getEnabledToolNames().includes(clickName), true);
+      assert.equal(session.getEnabledToolNames().includes(clickName), false);
+      assert.equal(result.details.structuredContent.agentBrowser.activation, undefined);
       assert.deepEqual(
         new Set(result.details.structuredContent.agentBrowser.tools),
         new Set([versionName, listName]),
@@ -1451,16 +1709,13 @@ test('CLI restrictions, no-tools and host-restricted activation never enable nei
         if (restriction.names.includes(versionName)) {
           const tool = session.getToolByName(versionName);
           assert.ok(tool);
-          assert.equal(
-            (
-              await tool.execute(
-                'restricted-version',
-                {},
-                new AbortController().signal,
-              )
-            ).isError,
-            undefined,
+          const result = await tool.execute(
+            'restricted-version',
+            {},
+            new AbortController().signal,
           );
+          assert.equal(result.isError, undefined);
+          assert.equal(result.details.structuredContent.agentBrowser.activation, undefined);
           assert.ok(session.extensionRunner);
           assert.equal(
             session.getEnabledToolNames().includes(clickName),
