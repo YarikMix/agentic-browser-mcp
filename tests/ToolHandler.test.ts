@@ -372,6 +372,7 @@ describe('ToolHandler', () => {
                 name: 'fixture_neighbor', description: 'Fixture',
                 annotations: {category: ToolCategory.NAVIGATION, readOnlyHint: true},
                 schema: {}, blockedByDialog: false, concurrency: 'exclusive',
+                verifyFilesSchema: {},
                 handler: async (_request, response) => { response.appendResponseLine('fixture success'); },
               }))(args) : listPages(args);
               const result = await new ToolHandler(tool, createMockServerConfig(args), async () => context, () => {}).handle();
